@@ -1,0 +1,36 @@
+# Authentication and owner binding
+
+The operator signs in to Proton through Bridge once. Independently, the operator selects `oauth`, `static-token` or `none` for the MCP server. Each mode can use the direct route or tunnel route. Configure exactly one mode at startup. Missing or invalid settings for that mode fail startup. An authentication failure must never fall back to another mode.
+
+| Credential | Presented by | Accepted by | Purpose |
+|---|---|---|---|
+| Proton sign-in details and second factor | Operator during interactive setup | Proton through Bridge | Establish the Proton session persisted in the Bridge volume in every variant. |
+| Bridge credential | Mail adapter after verified STARTTLS | Bridge IMAP listener | Access the configured Proton Mail account. |
+| MCP token | Direct MCP client or tunnel client | MCP server in static-token mode | Authenticate one shared credential mapped to the configured mailbox owner and `mail.read`. |
+| OAuth access token | MCP client, forwarded on the tunnel route | MCP server in OAuth mode | Establish the mailbox owner and permitted scopes for this request. |
+| Tunnel runtime key | Tunnel client | OpenAI tunnel control plane | Poll for work and post responses on the tunnel route. The MCP server never consumes this key. |
+
+## No-auth mode
+
+Select `none` explicitly. Each request uses the configured mailbox owner and a fixed `mail.read` permission. The MCP server does not establish an individual caller identity or trust an identity asserted in a header. Every caller able to reach the listener can read this mailbox. Use a controlled local route, a private access-controlled proxy, or an appropriately restricted tunnel connection. On the tunnel route, workspace/plugin access and local access to the shared namespace determine who may invoke tools. Discovery and tool calls require no bearer token. OAuth discovery routes are disabled.
+
+## Static-token mode
+
+Select `static-token` and provision a dedicated high-entropy MCP token. Validate it in constant time on every MCP request. Missing or incorrect credentials yield 401 with a Bearer challenge. In this mode there is no OAuth discovery metadata. On the direct route, configure Codex with the token via its environment. On the tunnel route, the tunnel client supplies the local bearer header, so ChatGPT can use **No authentication**. This token identifies the connection, and every user able to invoke it shares the same permissions. Rotate it at both ends. [Deployment credentials](deployment.md#provision-the-images-and-files) · [Direct Codex connection example](codex-plugin.md#direct-connection-for-the-private-pilot)
+
+## OAuth mode
+
+Configure the MCP server with its canonical HTTPS resource URL, the trusted issuer, and the subject allowed by the owner binding. Use an authorization server that supports authorization code with PKCE and a registration method supported by the target MCP client. Register its exact redirect URI when using a pre-registered client. [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth)
+
+On a direct deployment the flow is as follows.
+
+1. Codex contacts `https://proton.example.com/mcp`. Without a valid OAuth access token, the MCP server returns HTTP 401 and a Bearer challenge advertising `https://proton.example.com/.well-known/oauth-protected-resource/mcp`.
+2. Codex reads that public metadata to discover the authorization server, resource and `mail.read` scope. The mailbox owner completes browser login and consent. The client requests an OAuth access token for the exact MCP endpoint.
+3. Codex retries with the OAuth access token. For the proposed signed-token configuration, the MCP server validates the signature against the trusted issuer's keys, issuer, audience and expiry. It applies the owner binding to the verified `(issuer, subject)` and enforces `mail.read` before mail access.
+4. A missing, invalid, expired or wrong-audience credential yields 401. A valid credential for another subject or without the required scope yields 403. All these branches terminate before IMAP access. Publish the appropriate Bearer challenge for any scope the client can request. [MCP authorization specification](https://modelcontextprotocol.io/specification/latest/basic/authorization)
+
+On the tunnel route, the tunnel client forwards MCP discovery and the OAuth bearer. Keep the browser login endpoint reachable, configure the discovery origins, and match the issuer’s token audience to the resource advertised through the hosted connection. [Tunnel OAuth settings](deployment.md#secure-mcp-tunnel-setup)
+
+A successful OAuth login grants access to the already provisioned mailbox through the owner binding. A second installation of the Codex plugin does not create another Bridge account. Select one auth mode per deployment and reject invalid configuration at startup.
+
+[Documentation index](README.md) · [Shared glossary](glossary.md) · [MCP server](mcp-server.md)

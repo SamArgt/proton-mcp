@@ -1,0 +1,29 @@
+name: proton-mcp
+
+services:
+  bridge:
+    image: ${BRIDGE_IMAGE:?set a pinned Bridge wrapper image}
+    restart: unless-stopped
+    volumes:
+      - bridge-home:/home/bridge
+
+  proton-mcp:
+    image: ${MCP_IMAGE:?set a pinned MCP server image}
+    network_mode: "service:bridge"
+    command:
+      - serve
+      - --config
+      - /etc/proton-mcp/config.toml
+      - --auth-mode
+      - ${MCP_AUTH_MODE:?choose oauth, static-token, or none}
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./private/mcp
+        target: /etc/proton-mcp
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  bridge-home:

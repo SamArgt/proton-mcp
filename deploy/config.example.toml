@@ -1,0 +1,20 @@
+# Proposed Rust service configuration. Compose selects the auth mode and listener.
+mailbox_owner = "personal"
+reference_key_file = "/etc/proton-mcp/reference-key"
+
+[bridge]
+address = "127.0.0.1:1143"
+tls_server_name = "localhost" # Match the name on the exported Bridge certificate.
+certificate_file = "/etc/proton-mcp/bridge-cert.pem"
+credential_file = "/etc/proton-mcp/bridge-client.toml"
+
+# Read only in static-token mode. File contains the raw MCP token.
+[static_token]
+token_file = "/etc/proton-mcp/mcp-token"
+
+# Read only in OAuth mode. Replace these examples for the selected route.
+[oauth]
+issuer = "https://auth.example.com"
+subject = "example-owner"
+resource = "https://proton.example.com/mcp"
+metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
