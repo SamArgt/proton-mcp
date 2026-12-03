@@ -1,0 +1,114 @@
+name: Release images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - deploy/bridge/Dockerfile
+      - deploy/bridge/.dockerignore
+      - deploy/bridge/entrypoint.sh
+      - deploy/image-versions.json
+      - .github/workflows/release.yml
+      - .github/actions/build-image/**
+      - .github/scripts/automation.py
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release ${{ matrix.component }}
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [proton-mcp, proton-bridge]
+    # Serialize each version stream without replacing pending merges.
+    concurrency:
+      group: release-${{ matrix.component }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read release history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+      - name: Plan this image release
+        id: plan
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          python3 .github/scripts/automation.py plan --component "$COMPONENT" \
+            --head "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --releases "$RUNNER_TEMP/releases.json"
+      - name: Reserve the version with a draft release
+        if: steps.plan.outputs.changed == 'true' && steps.plan.outputs.draft_exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft \
+            --title "$RELEASE_TAG" --notes 'Image build and verification are pending.'
+      - name: Build and verify the release image
+        id: build
+        if: steps.plan.outputs.changed == 'true'
+        uses: ./.github/actions/build-image
+        with:
+          component: ${{ matrix.component }}
+          version: ${{ steps.plan.outputs.version }}
+      - name: Log in to GHCR
+        if: steps.plan.outputs.changed == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image and record its digest
+        if: steps.plan.outputs.changed == 'true'
+        env:
+          IMAGE: ${{ steps.plan.outputs.image }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          IMAGE_ID: ${{ steps.build.outputs.image-id }}
+        run: |
+          docker tag "$IMAGE_ID" "$IMAGE:$VERSION"
+          docker push "$IMAGE:$VERSION"
+          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' > "$RUNNER_TEMP/manifest.json"
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          digest = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'manifest.json').read_text())['digest']
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest), digest
+          image = os.environ['IMAGE']
+          version = os.environ['VERSION']
+          sha = os.environ['GITHUB_SHA']
+          repo = os.environ['GITHUB_REPOSITORY']
+          notes = f'''Image: `{image}:{version}`
+
+          Pinned image: `{image}:{version}@{digest}`
+
+          Platform: `linux/amd64`. Built and verified from [{sha}](https://github.com/{repo}/commit/{sha}).
+
+          Image release versions are independent of the bundled application version.
+          '''
+          pathlib.Path(os.environ['RUNNER_TEMP'], 'release-notes.md').write_text(notes)
+          PY
+      - name: Publish the release and source tag
+        if: steps.plan.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release edit "$RELEASE_TAG" --draft=false --latest=false \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"

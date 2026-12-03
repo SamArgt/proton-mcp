@@ -2,16 +2,16 @@
 
 The Codex plugin named `proton` tells Codex where to find the MCP endpoint and how to authenticate. On connection, Codex discovers the tool schemas from the MCP server. The plugin can package optional instructions for workflows such as finding an invoice. Mail access, limits and authorization are implemented by the MCP server.
 
-## Proposed package
+## Repository package
 
 | Repository path | Contents |
 |---|---|
 | `plugins/proton/plugin.json` | Portable plugin manifest with its name, version and description. |
 | `plugins/proton/mcp.json` | Streamable HTTP endpoint and authentication declaration. |
-| `plugins/proton/skills/` | Optional Codex workflow instructions. |
+| `plugins/proton/skills/search-mail/SKILL.md` | Search workflow, cursor handling and untrusted-message guidance. |
 | `.agents/plugins/marketplace.json` | Repository marketplace entry pointing to `./plugins/proton`, relative to the repository root. |
 
-An initial `plugin.json` could contain the following.
+The checked-in [plugin manifest](../plugins/proton/plugin.json) contains the following.
 
 ```json
 {
@@ -22,7 +22,7 @@ An initial `plugin.json` could contain the following.
 }
 ```
 
-For a **direct OAuth** deployment, the adjacent `mcp.json` declares the reachable MCP endpoint and its authentication method. Replace the example hostname. Supply credentials through the connection flow.
+The adjacent [mcp.json](../plugins/proton/mcp.json) is a **direct OAuth** template. Replace the example hostname with your deployed MCP endpoint before installation; `proton.example.com` is not a running service. Match the authentication declaration to your selected mode using the table below. Supply credentials through the connection flow, never through committed files.
 
 ```json
 {
@@ -39,7 +39,9 @@ For a **direct OAuth** deployment, the adjacent `mcp.json` declares the reachabl
 }
 ```
 
-Give the repository marketplace a name and display name. Register a local source with plugin name `proton`, path `./plugins/proton`, category `Productivity`, installation policy `AVAILABLE` and authentication policy `ON_INSTALL`. The plugin package can be versioned separately from compatible MCP server releases. [OpenAI plugin packaging and marketplace format](https://developers.openai.com/plugins/build/plugins)
+The [repository marketplace](../.agents/plugins/marketplace.json) registers plugin name `proton`, path `./plugins/proton`, category `Productivity`, installation policy `AVAILABLE` and authentication policy `ON_INSTALL`. The plugin package can be versioned separately from compatible MCP server releases. [OpenAI plugin packaging and marketplace format](https://developers.openai.com/plugins/build/plugins)
+
+PRs changing files under `plugins/proton/` must increment the manifest's stable `major.minor.patch` version and keep the JSON example above synchronized. CI rejects unchanged or decreased versions when the packaged content changes. A new package needs a valid initial version. Changes only to external documentation, the marketplace entry or a compatible server do not require a plugin version bump. [Version gate](ci-releases.md#plugin-version-gate)
 
 ## Match the plugin to the deployment
 
@@ -66,7 +68,7 @@ A local Codex process can use an endpoint reachable over a LAN or VPN. A hosted 
 ## Installation and verification
 
 1. Select the route and auth mode using the [deployment matrix](deployment.md#choose-a-variant). For OAuth, configure the authorization server for the target MCP client.
-2. Use a fresh profile. Install the direct package from the repository marketplace or install the private plugin created from the selected tunnel. Complete the credential step for that variant.
+2. Replace the template endpoint and auth declaration before installing. Use a fresh profile. Install the direct package from the repository marketplace or install the private plugin created from the selected tunnel. Complete the credential step for that variant.
 3. In a new conversation, request the filename on a known invoice. Verify that the client discovers the four tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone.
 4. Exercise the [acceptance checks](deployment.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
 

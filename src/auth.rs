@@ -1,0 +1,1207 @@
+//! Authenticate the HTTP request before an MCP session or mail operation can run.
+use std::{
+    fmt,
+    io::Read,
+    path::PathBuf,
+    str::FromStr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::sync::Mutex;
+use url::Url;
+
+const MAX_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_METADATA_BYTES: usize = 256 * 1024;
+const KEY_TTL: Duration = Duration::from_secs(300);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthMode {
+    None,
+    StaticToken,
+    OAuth,
+}
+
+impl FromStr for AuthMode {
+    type Err = AuthConfigError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "none" => Ok(Self::None),
+            "static-token" => Ok(Self::StaticToken),
+            "oauth" => Ok(Self::OAuth),
+            _ => Err(AuthConfigError(
+                "auth-mode must be oauth, static-token, or none",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaticTokenConfig {
+    pub token_file: PathBuf,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthConfig {
+    pub issuer: String,
+    pub subject: String,
+    pub resource: String,
+    pub metadata_url: String,
+}
+
+#[derive(Debug)]
+pub struct AuthConfigError(pub &'static str);
+impl fmt::Display for AuthConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for AuthConfigError {}
+
+/// Fixed access policy resolved by the server, never from tool input or identity headers.
+#[derive(Clone, Debug)]
+pub struct Access {
+    pub mailbox_owner: String,
+    pub mail_read: bool,
+}
+
+#[derive(Clone)]
+pub struct Auth {
+    owner: Arc<str>,
+    mode: Mode,
+}
+
+#[derive(Clone)]
+enum Mode {
+    None,
+    StaticToken([u8; 32]),
+    OAuth(Arc<OAuth>),
+}
+
+struct OAuth {
+    config: OAuthConfig,
+    client: Client,
+    jwks_url: Url,
+    keys: Mutex<KeyCache>,
+}
+
+struct KeyCache {
+    keys: Vec<TrustedKey>,
+    loaded_at: Instant,
+    attempted_at: Instant,
+}
+#[derive(Clone)]
+struct TrustedKey {
+    kid: Option<String>,
+    algorithm: Option<String>,
+    key: DecodingKey,
+}
+
+#[derive(Clone, Deserialize)]
+struct Claims {
+    sub: String,
+    #[serde(default)]
+    scope: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rejection {
+    Unauthorized,
+    Forbidden,
+    InsufficientScope,
+}
+
+impl Auth {
+    pub async fn new(
+        mode: AuthMode,
+        mailbox_owner: String,
+        static_token: Option<StaticTokenConfig>,
+        oauth: Option<OAuthConfig>,
+    ) -> Result<Self, AuthConfigError> {
+        if mailbox_owner.trim().is_empty() {
+            return Err(AuthConfigError("mailbox_owner must not be empty"));
+        }
+        let mode = match mode {
+            AuthMode::None => Mode::None,
+            AuthMode::StaticToken => {
+                let config = static_token
+                    .ok_or(AuthConfigError("static_token configuration is required"))?;
+                let file = std::fs::File::open(config.token_file)
+                    .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+                let mut bytes = Vec::new();
+                file.take(MAX_TOKEN_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+                if bytes.len() > MAX_TOKEN_BYTES {
+                    return Err(AuthConfigError(
+                        "static_token.token_file exceeds the size limit",
+                    ));
+                }
+                let token = std::str::from_utf8(&bytes)
+                    .map_err(|_| {
+                        AuthConfigError("static_token.token_file must contain a bearer token")
+                    })?
+                    .trim_end_matches(['\r', '\n']);
+                if token.len() < 32 || !token.bytes().all(is_bearer_byte) {
+                    return Err(AuthConfigError(
+                        "static_token.token_file must contain at least 32 bearer-token characters",
+                    ));
+                }
+                Mode::StaticToken(Sha256::digest(token.as_bytes()).into())
+            }
+            AuthMode::OAuth => {
+                let config = oauth.ok_or(AuthConfigError("oauth configuration is required"))?;
+                validate_oauth_config(&config)?;
+                let client = Client::builder()
+                    .https_only(true)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .map_err(|_| AuthConfigError("oauth HTTP client could not be initialized"))?;
+                Mode::OAuth(Arc::new(OAuth::load(config, client).await?))
+            }
+        };
+        Ok(Self {
+            owner: mailbox_owner.into(),
+            mode,
+        })
+    }
+
+    /// Local discovery route and its public RFC 9728 metadata, only in OAuth mode.
+    pub fn metadata(&self) -> Option<(String, Value)> {
+        let Mode::OAuth(oauth) = &self.mode else {
+            return None;
+        };
+        let config = &oauth.config;
+        let path = Url::parse(&config.metadata_url).ok()?.path().to_owned();
+        Some((
+            path,
+            json!({"resource": config.resource, "authorization_servers": [config.issuer], "scopes_supported": ["mail.read"], "bearer_methods_supported": ["header"]}),
+        ))
+    }
+
+    async fn check(&self, headers: &HeaderMap) -> Result<Access, Rejection> {
+        match &self.mode {
+            Mode::None => (),
+            Mode::StaticToken(expected) => {
+                let token = bearer(headers).ok_or(Rejection::Unauthorized)?;
+                let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+                if !bool::from(expected.ct_eq(&presented)) {
+                    return Err(Rejection::Unauthorized);
+                }
+            }
+            Mode::OAuth(oauth) => tokio::time::timeout(
+                Duration::from_secs(12),
+                oauth.verify(bearer(headers).ok_or(Rejection::Unauthorized)?),
+            )
+            .await
+            .map_err(|_| Rejection::Unauthorized)??,
+        }
+        Ok(Access {
+            mailbox_owner: self.owner.to_string(),
+            mail_read: true,
+        })
+    }
+
+    fn reject(&self, rejection: Rejection) -> Response {
+        let (status, error) = match rejection {
+            Rejection::Unauthorized => (StatusCode::UNAUTHORIZED, "invalid_token"),
+            Rejection::Forbidden => (StatusCode::FORBIDDEN, "access_denied"),
+            Rejection::InsufficientScope => (StatusCode::FORBIDDEN, "insufficient_scope"),
+        };
+        let mut challenge = format!("Bearer error=\"{error}\"");
+        if let Mode::OAuth(oauth) = &self.mode {
+            challenge.push_str(&format!(
+                ", resource_metadata=\"{}\"",
+                oauth.config.metadata_url
+            ));
+            if rejection == Rejection::InsufficientScope {
+                challenge.push_str(", scope=\"mail.read\"");
+            }
+        }
+        let mut response = (status, axum::Json(json!({"error": error}))).into_response();
+        // The metadata URL is validated at startup and cannot inject a header.
+        if let Ok(value) = HeaderValue::from_str(&challenge) {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        }
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+}
+
+pub async fn authorize(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
+    match auth.check(request.headers()).await {
+        Ok(access) => {
+            request.extensions_mut().insert(access);
+            next.run(request).await
+        }
+        Err(rejection) => auth.reject(rejection),
+    }
+}
+
+fn is_bearer_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() || value.len() > MAX_TOKEN_BYTES {
+        return None;
+    }
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Bearer")
+        || token.is_empty()
+        || !token.bytes().all(is_bearer_byte)
+    {
+        return None;
+    }
+    Some(token)
+}
+
+fn https_url(value: &str) -> Result<Url, ()> {
+    let url = Url::parse(value).map_err(|_| ())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
+        || value.contains(['"', '\\', '\r', '\n'])
+    {
+        return Err(());
+    }
+    Ok(url)
+}
+
+fn validate_oauth_config(config: &OAuthConfig) -> Result<(), AuthConfigError> {
+    https_url(&config.issuer).map_err(|_| {
+        AuthConfigError(
+            "oauth.issuer must be an absolute HTTPS URL without user info, query or fragment",
+        )
+    })?;
+    https_url(&config.resource).map_err(|_| {
+        AuthConfigError(
+            "oauth.resource must be an absolute HTTPS URL without user info, query or fragment",
+        )
+    })?;
+    if !config.metadata_url.is_ascii()
+        || config
+            .metadata_url
+            .contains(['"', '\\', '\r', '\n', '{', '}', '*'])
+    {
+        return Err(AuthConfigError("oauth.metadata_url is invalid"));
+    }
+    let metadata = Url::parse(&config.metadata_url)
+        .map_err(|_| AuthConfigError("oauth.metadata_url is invalid"))?;
+    if metadata
+        .path()
+        .split('/')
+        .any(|segment| segment.starts_with(':'))
+    {
+        return Err(AuthConfigError(
+            "oauth.metadata_url must use a literal discovery path",
+        ));
+    }
+    let loopback = match metadata.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    let mut secure_metadata = metadata.clone();
+    if metadata.scheme() == "http" && loopback {
+        secure_metadata
+            .set_scheme("https")
+            .map_err(|_| AuthConfigError("oauth.metadata_url is invalid"))?;
+    }
+    https_url(secure_metadata.as_str()).map_err(|_| {
+        AuthConfigError(
+            "oauth.metadata_url requires HTTPS, or HTTP on loopback for the tunnel route",
+        )
+    })?;
+    if !(metadata.path() == "/.well-known/oauth-protected-resource"
+        || metadata
+            .path()
+            .starts_with("/.well-known/oauth-protected-resource/"))
+    {
+        return Err(AuthConfigError(
+            "oauth.metadata_url must use a protected-resource discovery path",
+        ));
+    }
+    if config.subject.trim().is_empty() {
+        return Err(AuthConfigError("oauth.subject must not be empty"));
+    }
+    Ok(())
+}
+
+async fn bounded_json(client: &Client, url: Url) -> Result<Value, ()> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
+    if !response.status().is_success() {
+        return Err(());
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_METADATA_BYTES as u64)
+    {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
+            return Err(());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ())
+}
+
+async fn discover_keys(client: &Client, issuer: &str) -> Result<Url, AuthConfigError> {
+    let issuer_url = https_url(issuer).map_err(|_| AuthConfigError("oauth.issuer is invalid"))?;
+    let openid = Url::parse(&format!(
+        "{}/.well-known/openid-configuration",
+        issuer.trim_end_matches('/')
+    ))
+    .map_err(|_| AuthConfigError("oauth.issuer is invalid"))?;
+    let mut authorization = issuer_url.clone();
+    let issuer_path = if issuer_url.path() == "/" {
+        ""
+    } else {
+        issuer_url.path()
+    };
+    authorization.set_path(&format!(
+        "/.well-known/oauth-authorization-server{}",
+        issuer_path
+    ));
+    for url in [openid, authorization] {
+        if let Ok(metadata) = bounded_json(client, url).await {
+            if metadata.get("issuer").and_then(Value::as_str) != Some(issuer) {
+                continue;
+            }
+            if let Some(jwks) = metadata
+                .get("jwks_uri")
+                .and_then(Value::as_str)
+                .and_then(|value| https_url(value).ok())
+            {
+                return Ok(jwks);
+            }
+        }
+    }
+    Err(AuthConfigError(
+        "oauth issuer discovery failed or returned invalid metadata",
+    ))
+}
+
+async fn fetch_keys(client: &Client, url: &Url) -> Result<Vec<TrustedKey>, ()> {
+    let document = bounded_json(client, url.clone()).await?;
+    parse_keys(&document)
+}
+
+fn parse_keys(document: &Value) -> Result<Vec<TrustedKey>, ()> {
+    let values = document.get("keys").and_then(Value::as_array).ok_or(())?;
+    if values.len() > 64 {
+        return Err(());
+    }
+    let mut keys = Vec::new();
+    for value in values {
+        if !matches!(
+            value.get("kty").and_then(Value::as_str),
+            Some("RSA" | "EC" | "OKP")
+        ) {
+            continue;
+        }
+        if value
+            .get("use")
+            .is_some_and(|usage| usage.as_str() != Some("sig"))
+        {
+            continue;
+        }
+        if value.get("key_ops").is_some_and(|ops| {
+            !ops.as_array()
+                .is_some_and(|ops| ops.iter().any(|op| op.as_str() == Some("verify")))
+        }) {
+            continue;
+        }
+        let jwk = serde_json::from_value(value.clone()).map_err(|_| ())?;
+        let key = DecodingKey::from_jwk(&jwk).map_err(|_| ())?;
+        keys.push(TrustedKey {
+            kid: value.get("kid").and_then(Value::as_str).map(str::to_owned),
+            algorithm: value.get("alg").and_then(Value::as_str).map(str::to_owned),
+            key,
+        });
+    }
+    if keys.is_empty() {
+        return Err(());
+    }
+    Ok(keys)
+}
+
+impl OAuth {
+    async fn load(config: OAuthConfig, client: Client) -> Result<Self, AuthConfigError> {
+        let jwks_url = discover_keys(&client, &config.issuer).await?;
+        let keys = fetch_keys(&client, &jwks_url)
+            .await
+            .map_err(|_| AuthConfigError("oauth signing keys could not be loaded"))?;
+        let now = Instant::now();
+        Ok(Self {
+            config,
+            client,
+            jwks_url,
+            keys: Mutex::new(KeyCache {
+                keys,
+                loaded_at: now,
+                attempted_at: now,
+            }),
+        })
+    }
+
+    async fn verify(&self, token: &str) -> Result<(), Rejection> {
+        let header = decode_header(token).map_err(|_| Rejection::Unauthorized)?;
+        // This resource server implements no JOSE critical-header extensions.
+        if header
+            .crit
+            .as_ref()
+            .is_some_and(|fields| !fields.is_empty())
+        {
+            return Err(Rejection::Unauthorized);
+        }
+        if !matches!(
+            header.alg,
+            Algorithm::RS256
+                | Algorithm::RS384
+                | Algorithm::RS512
+                | Algorithm::PS256
+                | Algorithm::PS384
+                | Algorithm::PS512
+                | Algorithm::ES256
+                | Algorithm::ES384
+                | Algorithm::EdDSA
+        ) {
+            return Err(Rejection::Unauthorized);
+        }
+        let algorithm = format!("{:?}", header.alg);
+        let mut cache = self.keys.lock().await;
+        let matches_key = |key: &&TrustedKey| {
+            (header.kid.is_none() || key.kid.as_deref() == header.kid.as_deref())
+                && key.algorithm.as_ref().is_none_or(|alg| alg == &algorithm)
+        };
+        let stale = cache.loaded_at.elapsed() >= KEY_TTL;
+        let unknown = !cache.keys.iter().any(|key| matches_key(&key));
+        if (stale || unknown) && cache.attempted_at.elapsed() >= REFRESH_INTERVAL {
+            cache.attempted_at = Instant::now();
+            match fetch_keys(&self.client, &self.jwks_url).await {
+                Ok(keys) => {
+                    cache.keys = keys;
+                    cache.loaded_at = Instant::now();
+                }
+                Err(()) if stale => return Err(Rejection::Unauthorized),
+                Err(()) => (),
+            }
+        }
+        if cache.loaded_at.elapsed() >= KEY_TTL {
+            return Err(Rejection::Unauthorized);
+        }
+        let mut matches = cache.keys.iter().filter(matches_key);
+        let key = matches.next().ok_or(Rejection::Unauthorized)?.key.clone();
+        if matches.next().is_some() {
+            return Err(Rejection::Unauthorized);
+        }
+        drop(cache);
+        let mut validation = Validation::new(header.alg);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.set_audience(&[&self.config.resource]);
+        validation.validate_nbf = true;
+        validation.leeway = 0;
+        let claims = decode::<Claims>(token, &key, &validation)
+            .map_err(|_| Rejection::Unauthorized)?
+            .claims;
+        if claims.sub != self.config.subject {
+            return Err(Rejection::Forbidden);
+        }
+        if !claims
+            .scope
+            .split_ascii_whitespace()
+            .any(|scope| scope == "mail.read")
+        {
+            return Err(Rejection::InsufficientScope);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, extract::Extension, middleware, routing::get};
+    use jsonwebtoken::{EncodingKey, Header, encode};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tower::ServiceExt;
+
+    const TEST_KEY: &[u8] = include_bytes!("../tests/fixtures/auth/test-key.pem");
+    const TEST_JWKS: &str = include_str!("../tests/fixtures/auth/test-jwks.json");
+
+    fn config() -> OAuthConfig {
+        OAuthConfig {
+            issuer: "https://issuer.example.test".into(),
+            subject: "synthetic-owner".into(),
+            resource: "https://mail.example.test/mcp".into(),
+            metadata_url: "https://mail.example.test/.well-known/oauth-protected-resource/mcp"
+                .into(),
+        }
+    }
+
+    fn oauth() -> OAuth {
+        let now = Instant::now();
+        OAuth {
+            config: config(),
+            client: Client::new(),
+            jwks_url: Url::parse("https://issuer.example.test/keys").unwrap(),
+            keys: Mutex::new(KeyCache {
+                keys: parse_keys(&serde_json::from_str(TEST_JWKS).unwrap()).unwrap(),
+                loaded_at: now,
+                attempted_at: now,
+            }),
+        }
+    }
+
+    fn claims() -> Value {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        json!({"iss": "https://issuer.example.test", "sub": "synthetic-owner", "aud": "https://mail.example.test/mcp", "exp": now + 300, "scope": "profile mail.read"})
+    }
+
+    fn sign(claims: &Value) -> String {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("synthetic-test-key".into());
+        encode(
+            &header,
+            claims,
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// Synthetic HTTPS issuer: no external account, credentials, or network.
+    async fn issuer_fixture() -> (
+        String,
+        Client,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let certificate =
+            rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
+                .unwrap();
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der())
+                .into(),
+        )
+        .unwrap();
+        let client = Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .add_root_certificate(
+                reqwest::Certificate::from_pem(certificate.cert.pem().as_bytes()).unwrap(),
+            )
+            .build()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!(
+            "https://127.0.0.1:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let fixture_issuer = issuer.clone();
+        let rotated = Arc::new(AtomicBool::new(false));
+        let key_requests = Arc::new(AtomicUsize::new(0));
+        let fixture_rotated = rotated.clone();
+        let fixture_requests = key_requests.clone();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let issuer = fixture_issuer.clone();
+                let rotated = fixture_rotated.clone();
+                let key_requests = fixture_requests.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while request.len() < 16 * 1024 && !request.ends_with(b"\r\n\r\n") {
+                        if stream.read_exact(&mut byte).await.is_err() {
+                            return;
+                        }
+                        request.push(byte[0]);
+                    }
+                    let request = String::from_utf8_lossy(&request);
+                    let path = request.split_whitespace().nth(1).unwrap_or_default();
+                    let (status, body) = match path {
+                        // Force the supported RFC 8414 fallback instead of OpenID discovery.
+                        "/.well-known/openid-configuration" => ("404 Not Found", "{}".into()),
+                        "/.well-known/oauth-authorization-server" => (
+                            "200 OK",
+                            json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys")})
+                                .to_string(),
+                        ),
+                        "/keys" => {
+                            key_requests.fetch_add(1, Ordering::SeqCst);
+                            let mut jwks: Value = serde_json::from_str(TEST_JWKS).unwrap();
+                            if rotated.load(Ordering::SeqCst) {
+                                jwks["keys"][0]["kid"] = json!("rotated-key");
+                            }
+                            ("200 OK", jwks.to_string())
+                        }
+                        "/oversize" => ("200 OK", " ".repeat(MAX_METADATA_BYTES + 1)),
+                        "/redirect" => ("302 Found\r\nLocation: /keys", "{}".into()),
+                        _ => ("404 Not Found", "{}".into()),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (issuer, client, rotated, key_requests, task)
+    }
+
+    #[tokio::test]
+    async fn https_discovery_jwks_refresh_and_response_bounds() {
+        use std::sync::atomic::Ordering;
+        let (issuer, client, rotated, requests, task) = issuer_fixture().await;
+        let oauth = OAuth::load(
+            OAuthConfig {
+                issuer: issuer.clone(),
+                ..config()
+            },
+            client.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let mut token_claims = claims();
+        token_claims["iss"] = json!(issuer);
+        assert_eq!(oauth.verify(&sign(&token_claims)).await, Ok(()));
+
+        rotated.store(true, Ordering::SeqCst);
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("rotated-key".into());
+        let token = encode(
+            &header,
+            &token_claims,
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oauth.verify(&token).await, Err(Rejection::Unauthorized));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        oauth.keys.lock().await.attempted_at =
+            Instant::now() - REFRESH_INTERVAL - Duration::from_secs(1);
+        assert_eq!(oauth.verify(&token).await, Ok(()));
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        assert!(
+            bounded_json(&client, Url::parse(&format!("{issuer}/oversize")).unwrap())
+                .await
+                .is_err()
+        );
+        let redirect =
+            bounded_json(&client, Url::parse(&format!("{issuer}/redirect")).unwrap()).await;
+        assert!(redirect.is_err()); // No redirect followed, hence no extra key request.
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn oauth_checks_signature_issuer_audience_expiry_and_required_claims() {
+        let oauth = oauth();
+        assert_eq!(oauth.verify(&sign(&claims())).await, Ok(()));
+        for (field, invalid) in [
+            ("iss", json!("https://other.example.test")),
+            ("aud", json!("https://other.example.test/mcp")),
+            ("exp", json!(1)),
+            ("nbf", json!(u64::MAX / 2)),
+        ] {
+            let mut changed = claims();
+            changed[field] = invalid;
+            assert_eq!(
+                oauth.verify(&sign(&changed)).await,
+                Err(Rejection::Unauthorized),
+                "{field}"
+            );
+        }
+        for required in ["iss", "aud", "exp", "sub"] {
+            let mut changed = claims();
+            changed.as_object_mut().unwrap().remove(required);
+            assert_eq!(
+                oauth.verify(&sign(&changed)).await,
+                Err(Rejection::Unauthorized),
+                "{required}"
+            );
+        }
+        let mut tampered = sign(&claims()).into_bytes();
+        let position = tampered.len() - 10;
+        tampered[position] = if tampered[position] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
+        assert_eq!(
+            oauth.verify(std::str::from_utf8(&tampered).unwrap()).await,
+            Err(Rejection::Unauthorized)
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_oauth_credentials_still_require_the_owner_and_read_scope() {
+        let oauth = oauth();
+        let mut other_owner = claims();
+        other_owner["sub"] = json!("another-owner");
+        assert_eq!(
+            oauth.verify(&sign(&other_owner)).await,
+            Err(Rejection::Forbidden)
+        );
+        for scope in ["", "mail.read.extra", "mail.send", "MAIL.READ"] {
+            let mut changed = claims();
+            changed["scope"] = json!(scope);
+            assert_eq!(
+                oauth.verify(&sign(&changed)).await,
+                Err(Rejection::InsufficientScope)
+            );
+        }
+        let mut absent_scope = claims();
+        absent_scope.as_object_mut().unwrap().remove("scope");
+        assert_eq!(
+            oauth.verify(&sign(&absent_scope)).await,
+            Err(Rejection::InsufficientScope)
+        );
+    }
+
+    #[tokio::test]
+    async fn asymmetric_algorithm_allowlist_and_key_selection_are_enforced() {
+        let oauth = oauth();
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some("synthetic-test-key".into());
+        let confused = encode(
+            &header,
+            &claims(),
+            &EncodingKey::from_secret(include_bytes!("../tests/fixtures/auth/test-public.pem")),
+        )
+        .unwrap();
+        assert_eq!(oauth.verify(&confused).await, Err(Rejection::Unauthorized));
+        header.alg = Algorithm::RS256;
+        header.kid = Some("unknown-key".into());
+        let unknown = encode(
+            &header,
+            &claims(),
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oauth.verify(&unknown).await, Err(Rejection::Unauthorized));
+        header.kid = None;
+        let kidless = encode(
+            &header,
+            &claims(),
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oauth.verify(&kidless).await, Ok(()));
+        header.crit = Some(vec!["unsupported".into()]);
+        let critical = encode(
+            &header,
+            &claims(),
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oauth.verify(&critical).await, Err(Rejection::Unauthorized));
+        let mut keys = oauth.keys.lock().await;
+        keys.keys[0].algorithm = Some("RS512".into());
+        drop(keys);
+        assert_eq!(
+            oauth.verify(&sign(&claims())).await,
+            Err(Rejection::Unauthorized)
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_key_cache_fails_closed_during_refresh_backoff() {
+        let oauth = oauth();
+        oauth.keys.lock().await.loaded_at = Instant::now() - KEY_TTL - Duration::from_secs(1);
+        assert_eq!(
+            oauth.verify(&sign(&claims())).await,
+            Err(Rejection::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn jwks_rejects_non_signing_and_symmetric_keys() {
+        for change in [
+            json!({"use":"enc"}),
+            json!({"key_ops":["encrypt"]}),
+            json!({"kty":"oct","k":"c3ludGhldGlj"}),
+        ] {
+            let mut document: Value = serde_json::from_str(TEST_JWKS).unwrap();
+            for (key, value) in change.as_object().unwrap() {
+                document["keys"][0][key] = value.clone();
+            }
+            assert!(parse_keys(&document).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn none_uses_configured_owner_and_ignores_asserted_identity() {
+        let auth = Auth::new(AuthMode::None, "configured-owner".into(), None, None)
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mailbox-owner", HeaderValue::from_static("someone-else"));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer arbitrary"),
+        );
+        let access = auth.check(&headers).await.unwrap();
+        assert_eq!(access.mailbox_owner, "configured-owner");
+        assert!(access.mail_read);
+        assert!(auth.metadata().is_none());
+    }
+
+    #[tokio::test]
+    async fn static_token_authenticates_every_http_request_before_handler() {
+        let token = "synthetic-test-token-at-least-thirty-two-characters";
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{token}\n")).unwrap();
+        let auth = Auth::new(
+            AuthMode::StaticToken,
+            "configured-owner".into(),
+            Some(StaticTokenConfig {
+                token_file: file.path().into(),
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(auth.metadata().is_none());
+        let app = Router::new()
+            .route(
+                "/mcp",
+                get(|Extension(access): Extension<Access>| async move { access.mailbox_owner }),
+            )
+            .layer(middleware::from_fn_with_state(auth, authorize));
+        for authorization in [None, Some("Bearer wrong"), Some("Basic invalid")] {
+            let mut request = Request::builder().uri("/mcp");
+            if let Some(value) = authorization {
+                request = request.header(header::AUTHORIZATION, value);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+        }
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"configured-owner");
+    }
+
+    #[test]
+    fn bearer_rejects_ambiguous_headers_and_other_credential_locations() {
+        let mut headers = HeaderMap::new();
+        assert!(bearer(&headers).is_none());
+        for invalid in [
+            "Bearer",
+            "Bearer ",
+            "Bearer one two",
+            "Basic abc",
+            "Bearer \tabc",
+        ] {
+            headers.insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_str(invalid).unwrap(),
+            );
+            assert!(bearer(&headers).is_none());
+        }
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer token"),
+        );
+        assert_eq!(bearer(&headers), Some("token"));
+        headers.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer another"),
+        );
+        assert!(bearer(&headers).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_configuration_does_not_fall_back_to_none() {
+        assert!("".parse::<AuthMode>().is_err());
+        assert!("automatic".parse::<AuthMode>().is_err());
+        assert!(
+            Auth::new(AuthMode::StaticToken, "owner".into(), None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            Auth::new(AuthMode::OAuth, "owner".into(), None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            Auth::new(AuthMode::None, " ".into(), None, None)
+                .await
+                .is_err()
+        );
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for token in [
+            "short".to_owned(),
+            "spaces are not a valid token even when long".into(),
+            "a".repeat(MAX_TOKEN_BYTES + 1),
+        ] {
+            std::fs::write(file.path(), token).unwrap();
+            assert!(
+                Auth::new(
+                    AuthMode::StaticToken,
+                    "owner".into(),
+                    Some(StaticTokenConfig {
+                        token_file: file.path().into()
+                    }),
+                    None
+                )
+                .await
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn oauth_configuration_permits_tunnel_discovery_only_on_loopback_http() {
+        assert!(validate_oauth_config(&config()).is_ok());
+        for metadata_url in [
+            "http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp",
+            "http://[::1]:8765/.well-known/oauth-protected-resource/mcp",
+            "http://localhost:8765/.well-known/oauth-protected-resource/mcp",
+        ] {
+            assert!(
+                validate_oauth_config(&OAuthConfig {
+                    metadata_url: metadata_url.into(),
+                    ..config()
+                })
+                .is_ok()
+            );
+        }
+        for metadata_url in [
+            "http://mail.example.test/.well-known/oauth-protected-resource/mcp",
+            "https://mail.example.test/mcp",
+            "https://mail.example.test/.well-known/oauth-protected-resourceevil",
+            "https://mail.example.test/.well-known/oauth-protected-resource/{wildcard}",
+            "https://mail.example.test/.well-known/oauth-protected-resource/:wildcard",
+            "https://mail.example.test/.well-known/oauth-protected-resource/mcp?query=1",
+            "https://mail.example.test/.well-known/oauth-protected-resource/\"bad",
+        ] {
+            assert!(
+                validate_oauth_config(&OAuthConfig {
+                    metadata_url: metadata_url.into(),
+                    ..config()
+                })
+                .is_err(),
+                "{metadata_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn oauth_discovery_and_challenges_advertise_the_selected_resource() {
+        let auth = Auth {
+            owner: "owner".into(),
+            mode: Mode::OAuth(Arc::new(oauth())),
+        };
+        let (path, metadata) = auth.metadata().unwrap();
+        assert_eq!(path, "/.well-known/oauth-protected-resource/mcp");
+        assert_eq!(metadata["resource"], "https://mail.example.test/mcp");
+        let response = auth.reject(Rejection::InsufficientScope);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let challenge = response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap();
+        assert!(challenge.contains("scope=\"mail.read\""));
+        assert!(challenge.contains("resource_metadata=\"https://mail.example.test/.well-known/oauth-protected-resource/mcp\""));
+    }
+
+    #[tokio::test]
+    async fn oauth_http_router_exposes_public_metadata_and_protects_mcp() {
+        use crate::{
+            mail::{BridgeConfig, MailAdapter},
+            mcp::ProtonMcp,
+            server,
+        };
+        let files = tempfile::tempdir().unwrap();
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate_file = files.path().join("certificate.pem");
+        let credential_file = files.path().join("credential.toml");
+        std::fs::write(&certificate_file, certificate.cert.pem()).unwrap();
+        std::fs::write(
+            &credential_file,
+            "username = 'synthetic'\npassword = 'synthetic-test-only'\n",
+        )
+        .unwrap();
+        let mail = MailAdapter::new(
+            BridgeConfig {
+                address: "127.0.0.1:9".into(),
+                tls_server_name: "localhost".into(),
+                certificate_file,
+                credential_file,
+            },
+            "configured-owner".into(),
+            vec![7; 32],
+        )
+        .unwrap();
+        let auth = Auth {
+            owner: "configured-owner".into(),
+            mode: Mode::OAuth(Arc::new(oauth())),
+        };
+        let app = server::router(
+            ProtonMcp::new(Arc::new(mail), "configured-owner".into()),
+            auth,
+            vec!["localhost".into()],
+            vec![],
+            tokio_util::sync::CancellationToken::new(),
+        );
+
+        let discovery = app
+            .clone()
+            .oneshot(
+                Request::get("/.well-known/oauth-protected-resource/mcp")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(discovery.status(), StatusCode::OK);
+        let metadata: Value = serde_json::from_slice(
+            &axum::body::to_bytes(discovery.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            metadata["authorization_servers"],
+            json!(["https://issuer.example.test"])
+        );
+        let anonymous = app
+            .clone()
+            .oneshot(Request::post("/mcp").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            anonymous.headers()[header::WWW_AUTHENTICATE]
+                .to_str()
+                .unwrap()
+                .contains("resource_metadata=")
+        );
+
+        for (claim, value, error) in [
+            ("sub", "other-owner", "access_denied"),
+            ("scope", "mail.send", "insufficient_scope"),
+        ] {
+            let mut denied = claims();
+            denied[claim] = json!(value);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/mcp")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", sign(&denied)))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(
+                response.headers()[header::WWW_AUTHENTICATE]
+                    .to_str()
+                    .unwrap()
+                    .contains(error)
+            );
+        }
+        let response = app
+            .oneshot(
+                Request::post("/mcp")
+                    .header("host", "localhost")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("content-type", "application/json")
+                    .header("mcp-protocol-version", "2025-03-26")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", sign(&claims())))
+                    .body(Body::from(
+                        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 4);
+    }
+}

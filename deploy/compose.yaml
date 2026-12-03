@@ -2,13 +2,19 @@ name: proton-mcp
 
 services:
   bridge:
-    image: ${BRIDGE_IMAGE:?set a pinned Bridge wrapper image}
+    image: ${BRIDGE_IMAGE:-proton-bridge:local}
+    platform: linux/amd64
+    build:
+      context: ./bridge
+    init: true
     restart: unless-stopped
     volumes:
       - bridge-home:/home/bridge
 
   proton-mcp:
-    image: ${MCP_IMAGE:?set a pinned MCP server image}
+    image: ${MCP_IMAGE:-proton-mcp:local}
+    build:
+      context: ..
     network_mode: "service:bridge"
     command:
       - serve
@@ -17,6 +23,10 @@ services:
       - --auth-mode
       - ${MCP_AUTH_MODE:?choose oauth, static-token, or none}
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - type: bind
         source: ./private/mcp

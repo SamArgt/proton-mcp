@@ -1,0 +1,48 @@
+name: Build and verify image
+description: Cache an amd64 image build and verify it locally before publication.
+inputs:
+  component:
+    description: proton-mcp or proton-bridge
+    required: true
+  version:
+    description: Image release version, independent of the application version
+    default: dev
+outputs:
+  image-id:
+    description: The exact locally tested image ID
+    value: ${{ steps.build.outputs.imageid }}
+runs:
+  using: composite
+  steps:
+    - id: context
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+      run: |
+        case "$COMPONENT" in
+          proton-mcp) echo 'path=.' >> "$GITHUB_OUTPUT" ;;
+          proton-bridge) echo 'path=deploy/bridge' >> "$GITHUB_OUTPUT" ;;
+          *) echo 'Unknown image component' >&2; exit 1 ;;
+        esac
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ steps.context.outputs.path }}
+        platforms: linux/amd64
+        load: true
+        tags: ${{ inputs.component }}:ci
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          org.opencontainers.image.version=${{ inputs.version }}
+        cache-from: type=gha,scope=${{ inputs.component }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.component }}
+    - name: Check server startup interface
+      if: inputs.component == 'proton-mcp'
+      shell: bash
+      run: docker run --rm --network none proton-mcp:ci --help
+    - name: Check Bridge persistence without a Proton account
+      if: inputs.component == 'proton-bridge'
+      shell: bash
+      run: python3 deploy/bridge/check.py proton-bridge:ci

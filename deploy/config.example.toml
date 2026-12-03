@@ -1,10 +1,16 @@
-# Proposed Rust service configuration. Compose selects the auth mode and listener.
+# Rust service configuration. Compose selects the auth mode and listener.
 mailbox_owner = "personal"
 reference_key_file = "/etc/proton-mcp/reference-key"
+# Hostnames accepted by /mcp. Add the public hostname when a proxy preserves Host.
+allowed_hosts = ["localhost", "127.0.0.1", "::1"]
+# Browser requests carrying Origin are rejected unless explicitly allowed here.
+# Entries require a port, including defaults: ["https://client.example.com:443"].
+allowed_origins = []
 
 [bridge]
 address = "127.0.0.1:1143"
-tls_server_name = "localhost" # Match the name on the exported Bridge certificate.
+tls_server_name = "127.0.0.1" # Match the IP/DNS SAN on the exported Bridge certificate.
+# Exported public server certificate pin(s), never a private key or system CA bundle.
 certificate_file = "/etc/proton-mcp/bridge-cert.pem"
 credential_file = "/etc/proton-mcp/bridge-client.toml"
 

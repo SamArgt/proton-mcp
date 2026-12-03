@@ -4,7 +4,7 @@ services:
       PROTON_MCP_LISTEN_ADDR: "127.0.0.1:8765"
 
   tunnel-client:
-    image: ${TUNNEL_IMAGE:?set a pinned ghcr.io/openai/tunnel-client image}
+    image: ${TUNNEL_IMAGE:-ghcr.io/openai/tunnel-client:v0.0.22@sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9}
     network_mode: "service:bridge"
     depends_on:
       - proton-mcp

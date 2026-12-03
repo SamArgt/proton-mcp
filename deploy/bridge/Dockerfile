@@ -1,0 +1,31 @@
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS verified
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg debsig-verify \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /package
+# Pin the package and signing material independently; fail before installation.
+RUN curl --fail --location --proto '=https' --tlsv1.2 \
+      https://github.com/ProtonMail/proton-bridge/releases/download/v3.27.2/protonmail-bridge_3.27.2-1_amd64.deb -o bridge.deb \
+    && curl --fail --location --proto '=https' https://proton.me/download/bridge/bridge_pubkey.gpg -o bridge_pubkey.gpg \
+    && curl --fail --location --proto '=https' https://proton.me/download/bridge/bridge.pol -o bridge.pol \
+    && echo 'cf08332dcc4a332c3592476855e2007e6daadbcdac11fab6af83470a3255a8dc  bridge.deb' | sha256sum -c - \
+    && echo 'd5279ed2dc52ffad8875569df0bcca45bd7448bf737fe79722762337e204c221  bridge_pubkey.gpg' | sha256sum -c - \
+    && echo '560533c0c001501218569b8fc39b3f28c79adec025df327cac341f20cfd89cfa  bridge.pol' | sha256sum -c - \
+    && mkdir -p /usr/share/debsig/keyrings/E2C75D68E6234B07 /etc/debsig/policies/E2C75D68E6234B07 \
+    && gpg --batch --dearmor --output /usr/share/debsig/keyrings/E2C75D68E6234B07/debsig.gpg bridge_pubkey.gpg \
+    && cp bridge.pol /etc/debsig/policies/E2C75D68E6234B07/bridge.pol \
+    && debsig-verify bridge.deb
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+COPY --from=verified /package/bridge.deb /tmp/bridge.deb
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/bridge.deb ca-certificates gnupg pass openssl util-linux \
+    && rm -rf /var/lib/apt/lists/* /tmp/bridge.deb \
+    && groupadd --gid 10002 bridge \
+    && useradd --uid 10002 --gid 10002 --create-home --home-dir /home/bridge bridge \
+    && chmod 700 /home/bridge
+COPY --chmod=755 entrypoint.sh /usr/local/bin/bridge-entrypoint
+ENV HOME=/home/bridge GNUPGHOME=/home/bridge/.gnupg PASSWORD_STORE_DIR=/home/bridge/.password-store
+USER 10002:10002
+WORKDIR /home/bridge
+ENTRYPOINT ["bridge-entrypoint"]

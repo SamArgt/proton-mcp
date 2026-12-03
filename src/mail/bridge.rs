@@ -1,0 +1,551 @@
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use async_imap::{
+    Client, Session,
+    imap_proto::{MessageSection, Response, SectionPath, Status},
+    types::{Fetch, NameAttribute},
+};
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use chrono::NaiveDate;
+use futures_util::TryStreamExt;
+use rustls::{ClientConfig, pki_types::ServerName};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::TcpStream,
+};
+use tokio_rustls::{TlsConnector, client::TlsStream};
+
+use super::{
+    refs::{Reference, References},
+    *,
+};
+
+type Connection =
+    Session<super::wire::GuardStream<BudgetStream<TlsStream<BudgetStream<TcpStream>>>>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credential {
+    username: String,
+    password: String,
+}
+
+/// One configured mailbox owner. Each operation owns and drops its own session.
+#[derive(Clone)]
+pub struct MailAdapter {
+    config: BridgeConfig,
+    credential: Arc<Credential>,
+    tls: TlsConnector,
+    references: References,
+    limits: Limits,
+}
+
+impl MailAdapter {
+    pub fn new(
+        config: BridgeConfig,
+        owner: String,
+        reference_key: Vec<u8>,
+    ) -> Result<Self, String> {
+        let address: SocketAddr = config
+            .address
+            .parse()
+            .map_err(|_| "invalid bridge.address: require a loopback socket address")?;
+        if !address.ip().is_loopback() {
+            return Err("invalid bridge.address: require loopback".into());
+        }
+        ServerName::try_from(config.tls_server_name.clone())
+            .map_err(|_| "invalid bridge.tls_server_name")?;
+        let pem = crate::config::read_bounded(
+            &config.certificate_file,
+            1024 * 1024,
+            "bridge.certificate_file",
+        )?;
+        let verifier = super::tls::BridgeCertificate::from_pem(&pem)?;
+        let credential_bytes = crate::config::read_bounded(
+            &config.credential_file,
+            16 * 1024,
+            "bridge.credential_file",
+        )?;
+        let credential: Credential = toml::from_str(
+            std::str::from_utf8(&credential_bytes).map_err(|_| "invalid bridge.credential_file")?,
+        )
+        .map_err(|_| "invalid bridge.credential_file")?;
+        if credential.username.is_empty()
+            || credential.password.is_empty()
+            || credential.username.len() > 4096
+            || credential.password.len() > 4096
+            || credential.username.contains(['\r', '\n', '\0'])
+            || credential.password.contains(['\r', '\n', '\0'])
+        {
+            return Err("invalid bridge.credential_file".into());
+        }
+        let tls =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|_| "invalid Bridge TLS configuration")?
+                .dangerous()
+                .with_custom_certificate_verifier(verifier)
+                .with_no_client_auth();
+        Ok(Self {
+            config,
+            credential: Arc::new(credential),
+            tls: TlsConnector::from(Arc::new(tls)),
+            references: References::new(owner, reference_key)?,
+            limits: Limits::default(),
+        })
+    }
+
+    async fn bounded<T>(
+        &self,
+        future: impl Future<Output = Result<T, MailError>>,
+    ) -> Result<T, MailError> {
+        tokio::time::timeout(self.limits.deadline, async {
+            let _permit = self
+                .limits
+                .semaphore
+                .acquire()
+                .await
+                .map_err(|_| MailError::Unavailable)?;
+            future.await
+        })
+        .await
+        .map_err(|_| MailError::Unavailable)?
+    }
+
+    async fn connect(&self) -> Result<Connection, MailError> {
+        let stream = TcpStream::connect(&self.config.address)
+            .await
+            .map_err(unavailable)?;
+        let mut client = Client::new(super::wire::GuardStream::new(BudgetStream::new(stream)));
+        let greeting = client
+            .read_response()
+            .await
+            .map_err(unavailable)?
+            .ok_or(MailError::Unavailable)?;
+        if !matches!(
+            greeting.parsed(),
+            Response::Data {
+                status: Status::Ok,
+                ..
+            }
+        ) {
+            return Err(MailError::Unavailable);
+        }
+        client
+            .run_command_and_check_ok("STARTTLS", None)
+            .await
+            .map_err(unavailable)?;
+        let name =
+            ServerName::try_from(self.config.tls_server_name.clone()).map_err(unavailable)?;
+        let tls = self
+            .tls
+            .connect(name, client.into_inner().into_inner().map_err(unavailable)?)
+            .await
+            .map_err(unavailable)?;
+        Client::new(super::wire::GuardStream::new(BudgetStream::new(tls)))
+            .login(&self.credential.username, &self.credential.password)
+            .await
+            .map_err(|_| MailError::Unavailable)
+    }
+
+    pub async fn list_folders(&self) -> Result<Folders, MailError> {
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            let names = session
+                .list(Some(""), Some("*"))
+                .await
+                .map_err(unavailable)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(unavailable)?;
+            if names.len() > 4096 {
+                return Err(MailError::Unavailable);
+            }
+            let mut folders = Vec::new();
+            for name in names {
+                if name.attributes().contains(&NameAttribute::NoSelect) {
+                    continue;
+                }
+                if name.name().len() > 1024 || name.name().contains(['\0', '\r', '\n']) {
+                    return Err(MailError::Unavailable);
+                }
+                folders.push(Folder {
+                    folder_ref: self.references.sign(Reference::Folder {
+                        folder: name.name().into(),
+                    }),
+                    name: decode_folder(name.name())?,
+                });
+            }
+            Ok(Folders { folders })
+        })
+        .await
+    }
+
+    pub async fn search(&self, input: SearchInput) -> Result<SearchResult, MailError> {
+        let folder = self.references.folder(input.folder_ref.as_deref())?;
+        let (filters, digest, limit) = search_filters(&input)?;
+        let cursor = input
+            .cursor
+            .as_deref()
+            .map(|c| self.references.verify(c))
+            .transpose()?;
+        let previous = match cursor {
+            Some(Reference::Cursor {
+                folder: ref cursor_folder,
+                generation,
+                ref filter,
+                next_uid,
+            }) if *cursor_folder == folder && *filter == digest && next_uid > 0 => {
+                Some((generation, next_uid))
+            }
+            None => None,
+            _ => return Err(MailError::InvalidReference),
+        };
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            let mailbox = session.examine(&folder).await.map_err(unavailable)?;
+            let generation = mailbox
+                .uid_validity
+                .filter(|g| *g > 0)
+                .ok_or(MailError::Unavailable)?;
+            let mut next = match previous {
+                Some((old_generation, next)) if old_generation == generation => next,
+                Some(_) => return Err(MailError::StaleReference),
+                None if mailbox.exists == 0 => 0,
+                None => mailbox
+                    .uid_next
+                    .ok_or(MailError::Unavailable)?
+                    .saturating_sub(1),
+            };
+            let mut messages = Vec::new();
+            for _ in 0..SCAN_RANGES {
+                if next == 0 || messages.len() == limit {
+                    break;
+                }
+                let low = next.saturating_sub(SCAN_RANGE - 1).max(1);
+                let query = format!("CHARSET UTF-8 UID {low}:{next} {filters}");
+                let mut uids: Vec<_> = session
+                    .uid_search(query)
+                    .await
+                    .map_err(unavailable)?
+                    .into_iter()
+                    .filter(|uid| *uid >= low && *uid <= next)
+                    .collect();
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                // Only fetch the page's candidate headers; disappeared UIDs are harmless.
+                let mut reached_limit = false;
+                let mut candidate = 0;
+                while candidate < uids.len() {
+                    let count = (limit - messages.len()).min(10).min(uids.len() - candidate);
+                    let batch = &uids[candidate..candidate + count];
+                    candidate += count;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let set = batch
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{HEADER_BYTES}>)");
+                    let mut fetched = fetch(&mut session, &set, &query).await?;
+                    fetched.sort_unstable_by_key(|f| std::cmp::Reverse(f.uid.unwrap_or(0)));
+                    for entry in fetched {
+                        let uid = entry.uid.ok_or(MailError::Unavailable)?;
+                        if !batch.contains(&uid) {
+                            return Err(MailError::Unavailable);
+                        }
+                        let header = entry.header().ok_or(MailError::Unavailable)?;
+                        if header.len() > HEADER_BYTES {
+                            return Err(MailError::Unavailable);
+                        }
+                        let envelope = mime::envelope(header);
+                        messages.push(SearchMessage {
+                            message_ref: self.references.sign(Reference::Message {
+                                folder: folder.clone(),
+                                generation,
+                                uid,
+                            }),
+                            sender: envelope.sender,
+                            subject: envelope.subject,
+                            received_at: entry.internal_date().map(|d| d.to_rfc3339()),
+                        });
+                        if messages.len() == limit {
+                            next = uid.saturating_sub(1);
+                            reached_limit = true;
+                            break;
+                        }
+                    }
+                    if reached_limit {
+                        break;
+                    }
+                }
+                if reached_limit {
+                    break;
+                }
+                next = low.saturating_sub(1);
+            }
+            let next_cursor = (next > 0).then(|| {
+                self.references.sign(Reference::Cursor {
+                    folder,
+                    generation,
+                    filter: digest,
+                    next_uid: next,
+                })
+            });
+            Ok(SearchResult {
+                messages,
+                next_cursor,
+            })
+        })
+        .await
+    }
+
+    pub async fn read(&self, input: MessageInput) -> Result<ReadResult, MailError> {
+        let (folder, generation, uid) = self.references.message(&input.message_ref)?;
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            check_generation(&mut session, &folder, generation).await?;
+            let entry = fetch_one(&mut session, uid, &format!("(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{HEADER_BYTES}>)")).await?;
+            let headers = entry.header().ok_or(MailError::Unavailable)?;
+            if headers.len() > HEADER_BYTES { return Err(MailError::Unavailable); }
+            let envelope = mime::envelope(headers);
+            let parts = mime::parts(entry.bodystructure().ok_or(MailError::Unavailable)?)?;
+            let mut text = String::new();
+            let mut truncated = headers.len() == HEADER_BYTES;
+            if let Some(part) = mime::selected_text(&parts) {
+                let path = part.path_string();
+                let entry = fetch_one(&mut session, uid, &format!("(UID BODY.PEEK[{path}.MIME]<0.{HEADER_BYTES}> BODY.PEEK[{path}]<0.{TEXT_FETCH_BYTES}>)")).await?;
+                let headers = entry.section(&SectionPath::Part(part.path.clone(), Some(MessageSection::Mime))).ok_or(MailError::Unavailable)?;
+                let body = entry.section(&SectionPath::Part(part.path.clone(), None)).ok_or(MailError::Unavailable)?;
+                if headers.len() > HEADER_BYTES || body.len() > TEXT_FETCH_BYTES { return Err(MailError::Unavailable); }
+                let (decoded, partial) = mime::text(headers, body);
+                text = decoded;
+                truncated |= partial || part.size as usize > body.len() || headers.len() == HEADER_BYTES;
+            }
+            Ok(ReadResult { message_ref: input.message_ref, envelope, text, truncated })
+        }).await
+    }
+
+    pub async fn list_attachments(&self, input: MessageInput) -> Result<Attachments, MailError> {
+        let (folder, generation, uid) = self.references.message(&input.message_ref)?;
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            check_generation(&mut session, &folder, generation).await?;
+            let entry = fetch_one(&mut session, uid, "(UID BODYSTRUCTURE)").await?;
+            let parts = mime::parts(entry.bodystructure().ok_or(MailError::Unavailable)?)?;
+            let mut attachments = Vec::new();
+            for part in parts.into_iter().filter(|p| p.attachment) {
+                let path = part.path_string();
+                let entry = fetch_one(
+                    &mut session,
+                    uid,
+                    &format!("(UID BODY.PEEK[{path}.MIME]<0.{HEADER_BYTES}>)"),
+                )
+                .await?;
+                let headers = entry
+                    .section(&SectionPath::Part(part.path, Some(MessageSection::Mime)))
+                    .ok_or(MailError::Unavailable)?;
+                if headers.len() >= HEADER_BYTES {
+                    return Err(MailError::Unavailable);
+                }
+                attachments.push(Attachment {
+                    part_ref: self.references.sign(Reference::Part {
+                        folder: folder.clone(),
+                        generation,
+                        uid,
+                        path,
+                    }),
+                    filename: mime::filename(headers),
+                    mime_type: part.mime_type,
+                    size_bytes: part.size,
+                });
+            }
+            Ok(Attachments { attachments })
+        })
+        .await
+    }
+}
+
+async fn check_generation(
+    session: &mut Connection,
+    folder: &str,
+    generation: u32,
+) -> Result<(), MailError> {
+    let mailbox = session.examine(folder).await.map_err(unavailable)?;
+    if mailbox.uid_validity.ok_or(MailError::Unavailable)? != generation {
+        return Err(MailError::StaleReference);
+    }
+    Ok(())
+}
+async fn fetch(session: &mut Connection, uids: &str, query: &str) -> Result<Vec<Fetch>, MailError> {
+    session
+        .uid_fetch(uids, query)
+        .await
+        .map_err(unavailable)?
+        .try_collect()
+        .await
+        .map_err(unavailable)
+}
+async fn fetch_one(session: &mut Connection, uid: u32, query: &str) -> Result<Fetch, MailError> {
+    fetch(session, &uid.to_string(), query)
+        .await?
+        .into_iter()
+        .find(|f| f.uid == Some(uid))
+        .ok_or(MailError::MessageNotFound)
+}
+fn unavailable<E>(_: E) -> MailError {
+    MailError::Unavailable
+}
+
+fn search_filters(input: &SearchInput) -> Result<(String, String, usize), MailError> {
+    let limit = input.limit.unwrap_or(20);
+    if !(1..=50).contains(&limit) {
+        return Err(MailError::InvalidArguments);
+    }
+    let mut filters = Vec::new();
+    for (field, value) in [("FROM", &input.sender), ("SUBJECT", &input.subject)] {
+        if let Some(value) = value {
+            filters.push(format!("{field} {}", quote(value)?));
+        }
+    }
+    if let Some(value) = &input.recipient {
+        let quoted = quote(value)?;
+        filters.push(format!("OR TO {quoted} CC {quoted}"));
+    }
+    let since = input.since.as_deref().map(date).transpose()?;
+    let before = input.before.as_deref().map(date).transpose()?;
+    if since.zip(before).is_some_and(|(s, b)| s >= b) {
+        return Err(MailError::InvalidArguments);
+    }
+    if let Some(date) = since {
+        filters.push(format!("SINCE {}", date.format("%d-%b-%Y")));
+    }
+    if let Some(date) = before {
+        filters.push(format!("BEFORE {}", date.format("%d-%b-%Y")));
+    }
+    if let Some(unread) = input.unread {
+        filters.push(if unread { "UNSEEN" } else { "SEEN" }.into());
+    }
+    if filters.is_empty() {
+        filters.push("ALL".into());
+    }
+    let filters = filters.join(" ");
+    let digest = STANDARD_NO_PAD.encode(Sha256::digest(filters.as_bytes()));
+    Ok((filters, digest, limit as usize))
+}
+fn quote(value: &str) -> Result<String, MailError> {
+    if value.is_empty() || value.len() > 1024 || value.contains(['\0', '\r', '\n']) {
+        return Err(MailError::InvalidArguments);
+    }
+    Ok(format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+fn date(value: &str) -> Result<NaiveDate, MailError> {
+    if value.len() != 10 {
+        return Err(MailError::InvalidArguments);
+    }
+    let date =
+        NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| MailError::InvalidArguments)?;
+    if date.format("%Y-%m-%d").to_string() != value {
+        return Err(MailError::InvalidArguments);
+    }
+    Ok(date)
+}
+
+// LIST returns IMAP modified UTF-7 unless UTF8=ACCEPT was negotiated. Keep the
+// original wire name in references and decode only the human-readable label.
+fn decode_folder(input: &str) -> Result<String, MailError> {
+    let mut rest = input;
+    let mut output = String::new();
+    while let Some(start) = rest.find('&') {
+        output.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let end = rest.find('-').ok_or(MailError::Unavailable)?;
+        if end == 0 {
+            output.push('&');
+        } else {
+            let bytes = STANDARD_NO_PAD
+                .decode(rest[..end].replace(',', "/"))
+                .map_err(unavailable)?;
+            if bytes.len() % 2 != 0 {
+                return Err(MailError::Unavailable);
+            }
+            let units: Vec<_> = bytes
+                .chunks_exact(2)
+                .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                .collect();
+            output.push_str(&String::from_utf16(&units).map_err(unavailable)?);
+        }
+        rest = &rest[end + 1..];
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
+/// Bound cumulative server bytes before the IMAP parser allocates from a literal.
+#[derive(Debug)]
+struct BudgetStream<T> {
+    inner: T,
+    remaining: usize,
+}
+impl<T> BudgetStream<T> {
+    fn new(inner: T) -> Self {
+        Self {
+            inner,
+            remaining: WIRE_BYTES,
+        }
+    }
+}
+impl<T: AsyncRead + Unpin> AsyncRead for BudgetStream<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.remaining == 0 {
+            return Poll::Ready(Err(io::Error::other("mail response limit exceeded")));
+        }
+        let max = buf.remaining().min(this.remaining);
+        let mut limited = ReadBuf::new(buf.initialize_unfilled_to(max));
+        match Pin::new(&mut this.inner).poll_read(cx, &mut limited) {
+            Poll::Ready(Ok(())) => {
+                let count = limited.filled().len();
+                buf.advance(count);
+                this.remaining -= count;
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+impl<T: AsyncWrite + Unpin> AsyncWrite for BudgetStream<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests;

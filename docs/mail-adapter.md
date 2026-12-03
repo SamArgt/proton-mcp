@@ -2,9 +2,13 @@
 
 The mail adapter translates typed operations into IMAP commands against Bridge. Use `async-imap` with its Tokio runtime feature and `tokio-rustls` for the TLS upgrade. Use `mail-parser` to decode bounded MIME headers and text. [Async IMAP and STARTTLS](https://docs.rs/async-imap/latest/async_imap/) · [Tokio TLS](https://docs.rs/tokio-rustls/latest/tokio_rustls/) · [MIME parser](https://docs.rs/mail-parser/latest/mail_parser/)
 
+## Bridge certificate verification
+
+Bridge's generated self-signed certificate has the CA flag set and an IP subject alternative name for `127.0.0.1`. A conventional Web PKI leaf validator rejects its CA flag. The adapter instead pins the exact DER bytes of the exported public certificate, checks its validity interval, configured IP/DNS subject alternative name and key usage constraints, and verifies TLS handshake signatures. The PEM file accepts one to eight pinned certificates to support a planned rotation. The adapter does not use OS trust roots, trust arbitrary certificates signed by a pin or offer a verification bypass. Set `tls_server_name` to a name present in the exported certificate; the supplied example uses `127.0.0.1`. Replace the pin and restart the server after a Bridge certificate change. [Bridge certificate generation](https://github.com/ProtonMail/proton-bridge/blob/master/internal/certs/tls.go)
+
 ## Session lifecycle
 
-Acquire a permit from a shared Tokio semaphore, connect to Bridge on loopback, upgrade with STARTTLS, and validate the expected server name and Bridge public certificate. Only then present the Bridge credential. Each tool call owns a fresh session. Folder selection in one call therefore cannot affect a concurrent read. Apply one deadline to the permit wait, connection, TLS upgrade and command execution. On completion, cancellation or timeout, release the permit and close the connection.
+Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configured numeric loopback address, upgrade with STARTTLS, and validate the expected server name and Bridge public certificate. Only then present the Bridge credential. Each tool call owns a fresh session. Folder selection in one call therefore cannot affect a concurrent read. Apply one deadline to the permit wait, connection, TLS upgrade and command execution. On completion, cancellation or timeout, release the permit and close the connection.
 
 | Operation | IMAP work | Data crossing into the MCP server |
 |---|---|---|
@@ -14,6 +18,14 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge on loopback, u
 | List attachments | Verify the message reference in the same folder and inspect `BODYSTRUCTURE`. Fetch individual MIME headers with `BODY.PEEK` if needed to resolve a filename. | MIME part paths, content types, names and transfer sizes. |
 
 Prefer the plain-text part of a multipart alternative. For HTML-only mail, extract readable text without loading external content. Enforce limits on fetched and decoded bytes and set `truncated` when the returned text is partial. An attachment's metadata should never require a full-message fetch. `EXAMINE` and `BODY.PEEK` preserve the unread flag. [IMAP specification](https://www.rfc-editor.org/rfc/rfc9051.html)
+
+## Resource limits
+
+Each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.
+
+Folder listings allow at most 4,096 folders. MIME traversal allows at most 128 leaf parts and 32 levels. Search scans at most eight UID ranges of 512 UIDs per call, so sparse searches can return an empty page with a continuation. Limits are fixed in the adapter for this release.
+
+Folder names returned by `LIST` are decoded from IMAP modified UTF-7 for display; references retain the original wire name. MIME text uses the declared charset and transfer encoding; encoded headers and attachment parameter names are decoded through `mail-parser`. The reference key is a raw file of 32–4,096 bytes and is independent of every login credential.
 
 ## Message identity and pagination
 

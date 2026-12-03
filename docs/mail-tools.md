@@ -1,6 +1,6 @@
 # Mail tool contract
 
-These are the proposed public inputs, outputs and error codes. All four tools require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
+These are the public inputs, outputs and error codes. All four tools require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
 
 | Tool | Input fields | Result fields |
 |---|---|---|
@@ -10,6 +10,8 @@ These are the proposed public inputs, outputs and error codes. All four tools re
 | `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
 
 A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to 20 and accepts 1–50. A continuation repeats the original folder and filters. A page may be empty and still have a `next_cursor` if the scan budget ran out before finding a match. Absence of `next_cursor` means the search is exhausted.
+
+Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1–1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
 
 ## Example lookup
 
@@ -47,6 +49,6 @@ Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the 
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
 | `mail_unavailable` | The mail adapter could not complete its read within the deadline or Bridge is unavailable. | Retry with backoff. Persistent failures need operator diagnosis. |
 
-Return tool execution failures with MCP's `isError` indication and a stable code. HTTP 401/403 belong to [authentication](authentication.md). Future attachment-content, draft or send tools would require their own contracts.
+Tool execution failures set MCP's `isError` indication and include `{"code":"invalid_reference","message":"..."}` in structured content (using the appropriate code from the table). HTTP 401/403 belong to [authentication](authentication.md). Future attachment-content, draft or send tools would require their own contracts.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail adapter](mail-adapter.md)

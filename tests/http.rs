@@ -1,0 +1,240 @@
+use std::{path::PathBuf, sync::Arc};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use proton_mcp::{
+    auth::{Auth, AuthMode, StaticTokenConfig},
+    mail::{BridgeConfig, MailAdapter},
+    mcp::ProtonMcp,
+    server,
+};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+const TOKEN: &str = "synthetic-test-token-with-at-least-32-characters";
+
+async fn app(mode: AuthMode) -> (tempfile::TempDir, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).unwrap();
+    std::fs::write(
+        dir.path().join("credential.toml"),
+        "username = 'synthetic'\npassword = 'synthetic-only'\n",
+    )
+    .unwrap();
+    let token_file = dir.path().join("token");
+    std::fs::write(&token_file, TOKEN).unwrap();
+    let auth = Auth::new(
+        mode,
+        "test-owner".into(),
+        Some(StaticTokenConfig { token_file }),
+        None,
+    )
+    .await
+    .unwrap();
+    let mail = MailAdapter::new(
+        BridgeConfig {
+            address: "127.0.0.1:9".into(),
+            tls_server_name: "localhost".into(),
+            certificate_file: dir.path().join("cert.pem"),
+            credential_file: dir.path().join("credential.toml"),
+        },
+        "test-owner".into(),
+        vec![7; 32],
+    )
+    .unwrap();
+    let router = server::router(
+        ProtonMcp::new(Arc::new(mail), "test-owner".into()),
+        auth,
+        vec!["localhost".into()],
+        vec![],
+        CancellationToken::new(),
+    );
+    (dir, router)
+}
+
+fn request(body: Value, token: Option<&str>) -> Request<Body> {
+    let mut request = Request::post("/mcp")
+        .header("host", "localhost")
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .header("mcp-protocol-version", "2025-03-26");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    request.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn json_response(app: Router, body: Value, token: Option<&str>) -> Value {
+    let response = app.oneshot(request(body, token)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn discovery_and_tools_use_the_official_transport_without_bridge() {
+    let (_files, app) = app(AuthMode::StaticToken).await;
+    let initialize = json_response(app.clone(), json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"synthetic-client", "version":"1"}}
+    }), Some(TOKEN)).await;
+    assert_eq!(initialize["result"]["serverInfo"]["name"], "proton-mcp");
+    let listing = json_response(
+        app.clone(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        Some(TOKEN),
+    )
+    .await;
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert!(
+            tool["inputSchema"]["properties"]
+                .get("mailbox_owner")
+                .is_none()
+        );
+    }
+    let read = json_response(app, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_read","arguments":{"message_ref":"fake"}}}), Some(TOKEN)).await;
+    assert_eq!(read["result"]["isError"], true);
+    assert_eq!(
+        read["result"]["structuredContent"]["code"],
+        "invalid_reference"
+    );
+}
+
+#[tokio::test]
+async fn authentication_is_applied_to_every_http_method_and_request() {
+    let (_files, app) = app(AuthMode::StaticToken).await;
+    for method in ["POST", "GET", "DELETE"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/mcp")
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers().contains_key("www-authenticate"));
+    }
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let unauthorized = app
+        .clone()
+        .oneshot(request(body.clone(), Some("wrong")))
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    json_response(app.clone(), body.clone(), Some(TOKEN)).await;
+    assert_eq!(
+        app.clone()
+            .oneshot(request(body, None))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.oneshot(
+            Request::get("/.well-known/oauth-protected-resource/mcp")
+                .body(Body::empty())
+                .unwrap()
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn no_auth_mode_rejects_bad_arguments_and_exposes_only_read_tools() {
+    let (_files, app) = app(AuthMode::None).await;
+    for (name, arguments) in [
+        ("mail_search", json!({"limit":51})),
+        ("mail_search", json!({"since":"not-a-date"})),
+        ("mail_read", json!({})),
+        (
+            "mail_list_folders",
+            json!({"mailbox_owner":"another-owner"}),
+        ),
+    ] {
+        let response = json_response(app.clone(), json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}), None).await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["code"],
+            "invalid_arguments"
+        );
+    }
+    let response = json_response(app, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}), None).await;
+    assert_eq!(response["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn host_origin_and_request_size_are_bounded() {
+    let (_files, app) = app(AuthMode::None).await;
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    for (header, value) in [
+        ("host", "attacker.example"),
+        ("origin", "https://attacker.example"),
+    ] {
+        let mut req = request(body.clone(), None);
+        req.headers_mut().insert(
+            axum::http::HeaderName::from_static(header),
+            value.parse().unwrap(),
+        );
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(request(json!({"padding":"x".repeat(65 * 1024)}), None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let response = app
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[test]
+fn cli_requires_an_explicit_auth_mode() {
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_proton-mcp"));
+    let output = std::process::Command::new(&binary)
+        .args(["serve", "--config", "not-used.toml"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-mode"));
+    let output = std::process::Command::new(binary)
+        .args([
+            "serve",
+            "--config",
+            "not-used.toml",
+            "--auth-mode",
+            "invalid",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}

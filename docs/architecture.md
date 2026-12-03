@@ -32,7 +32,9 @@ Choose one route and one MCP authentication mode. On the direct route the MCP cl
 | Fetched headers and decoded text | In MCP server memory during a call. Fields returned to the MCP client are visible to the client and the model processing them. |
 | Message references and cursors | Returned to the MCP client and verified on subsequent calls. The MCP server needs no application database for the read-only release. |
 
-## Delivery milestones
+## Deployment acceptance milestones
+
+The repository implements the four tools, all three authentication modes, Dockerfiles for the MCP server and Bridge, and a configurable direct plugin package. Unit and synthetic IMAP/HTTP tests run without Proton credentials. The following checks require a provisioned deployment and remain separate from those automated tests.
 
 1. **Mail adapter.** Read a synthetic unread message with a non-ASCII subject and a PDF attachment. On a provisioned test account, repeat after a Bridge restart and verify the message remains unread.
 2. **Remote MCP server.** Connect from another machine, discover the four tools, paginate a search and read one result. Exercise a stale message reference, an unavailable Bridge and the selected mode’s access checks.

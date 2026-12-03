@@ -1,2 +1,5 @@
 *.env
-./private/
+!deploy/tunnel/*.env
+private/
+/target/
+.DS_Store
