@@ -38,24 +38,26 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      RUST_VERSION: 1.97.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-1.97.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          key: rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
           restore-keys: |
-            rust-${{ runner.os }}-1.97.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
-      - run: cargo +1.97.1 fmt --check
-      - run: cargo +1.97.1 clippy --all-targets --locked
-      - run: cargo +1.97.1 test --locked
+            rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+      - run: cargo +"$RUST_VERSION" fmt --check
+      - run: cargo +"$RUST_VERSION" clippy --all-targets --locked
+      - run: cargo +"$RUST_VERSION" test --locked
 
   deployment:
     needs: changes
@@ -97,13 +99,17 @@ jobs:
       - run: python3 .github/scripts/automation.py validate
       - name: Install pinned actionlint
         working-directory: ${{ runner.temp }}
+        env:
+          # renovate: datasource=github-release-attachments depName=rhysd/actionlint
+          ACTIONLINT_VERSION: v1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           curl --fail --location --proto '=https' --tlsv1.2 \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o actionlint.tar.gz
-          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+            "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_amd64.tar.gz" -o actionlint.tar.gz
+          echo "$ACTIONLINT_SHA256  actionlint.tar.gz" | sha256sum -c -
           tar -xzf actionlint.tar.gz actionlint
       - name: Lint workflows
-        # GitHub supports queue: max; actionlint 1.7.12 has not added that key yet.
+        # Retain this compatibility exception until actionlint supports queue: max.
         run: '"$RUNNER_TEMP/actionlint" -ignore ''unexpected key "queue" for "concurrency" section'''
 
   images:

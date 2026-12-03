@@ -59,6 +59,30 @@ docker compose -f compose.yaml -f compose.tunnel.yaml up -d --no-build
 
 Use `compose.direct.yaml` instead for the direct route. Follow the [Bridge upgrade and backup procedure](bridge-image.md#backup-restore-and-upgrades) when replacing Bridge. Hosted-client compatibility and the [cold-restart acceptance test](deployment.md#cold-restart-test) still need a provisioned test deployment.
 
+## Dependency updates
+
+[Renovate configuration](../.github/renovate.json) uses the hosted Renovate GitHub App. Enable the app for the GitHub repository and merge this configuration into `main` to start updates. This checkout does not install the app or grant repository access. No bot token or scheduled workflow is needed in this repository when using the hosted app.
+
+Renovate opens pull requests for stable releases. Minor and patch updates automerge after checks pass, including updates to Bridge, the tunnel image and build tooling. Renovate performs the merge on a subsequent run (`platformAutomerge: false`), so GitHub's repository-level auto-merge feature is not required. These PRs rebase when behind `main`; keep **CI required** mandatory in the branch ruleset as described above. Major updates, digest-only updates, new pins and lockfile-maintenance PRs remain manual.
+
+The Dependency Dashboard tracks pending updates. Weekly lockfile maintenance refreshes transitive Cargo dependencies; ordinary crate updates also update `Cargo.lock`. Merging an update can publish a new image through the release workflow, but deployment acceptance checks still apply before using it.
+
+| Dependency | Update source and files |
+|---|---|
+| Rust crates and development dependencies | Native Cargo manager for `Cargo.toml` and `Cargo.lock`. |
+| Rust compiler | Docker builder tag/digest and CI's `RUST_VERSION`, grouped with the version in the root README and agent instructions. `Cargo.toml`'s `rust-version` remains the minimum supported compiler, not the CI pin. |
+| Rust and Debian base images | Native Dockerfile manager; release tags and SHA-256 digests stay pinned across both Dockerfiles. |
+| External tunnel image | Custom Docker manager for the `${TUNNEL_IMAGE:-…}` Compose fallback and the commented example override; both pins update in the same PR. |
+| GitHub Actions | Native Actions manager, including the composite build action; commit pins and version comments update together. |
+| Proton Mail Bridge | GitHub release attachments update `BRIDGE_VERSION` and `BRIDGE_SHA256` together; Docker expands the release into its amd64 Debian asset URL. |
+| actionlint | GitHub release attachments update the CI download version and SHA-256 together. |
+
+The [release-attachment datasource](https://docs.renovatebot.com/modules/datasource/github-release-attachments/) identifies an upstream asset from its existing checksum and resolves the matching asset for the new release. Package checksum and signature checks remain mandatory during the Bridge build. A missing/renamed asset or changed package revision needs maintainer investigation; never remove a hash or signature check to make an update pass. Bridge signing-key and verification-policy hashes are trust pins and require explicit upstream verification when changed. Debian packages installed with `apt-get` follow the selected Debian suite at image build time; they have no separately versioned repository pins.
+
+Local `proton-mcp:local` and `proton-bridge:local` tags, our image release floors, and plugin/application versions are project outputs rather than upstream dependencies. Operator overrides in ignored `deploy/.env` and private configuration are outside Renovate's scope. Updates use the existing PR checks and independent image releases. A Bridge update still needs the [cold-restart acceptance test](deployment.md#cold-restart-test) on a provisioned test account before deployment; a tunnel update needs hosted-client verification.
+
+Validate the config with Renovate's `renovate-config-validator --strict .github/renovate.json` when changing its rules. Also run the automation and deployment checks below. Review extraction with a Renovate dry run after changing custom-manager patterns, especially the Bridge package/checksum pair and both tunnel pins.
+
 ## Maintain and verify the automation
 
 When changing Docker build inputs, update `IMAGE_PATHS` in [automation.py](../.github/scripts/automation.py) and the release workflow's `push.paths` together. Tests use synthetic Git repositories to cover independent versions, skipped changes, failed releases, retries, queued older commits, deletions, renames and plugin version enforcement.
@@ -70,6 +94,6 @@ python3 deploy/check.py
 actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 ```
 
-The pinned actionlint 1.7.12 does not yet recognize `concurrency.queue`; the exact diagnostic for that key is suppressed. GitHub supports [`queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), with up to 100 pending runs per group. All other workflow lint checks remain enabled. The actions and linter download are pinned to verified commits or checksums.
+The actionlint compatibility exception covers older releases that do not recognize `concurrency.queue`; the exact diagnostic for that key is suppressed. GitHub supports [`queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), with up to 100 pending runs per group. All other workflow lint checks remain enabled. The actions and linter download are pinned to verified commits or checksums.
 
 [Documentation index](README.md) · [Deployment guide](deployment.md) · [Bridge image](bridge-image.md) · [Codex plugin](codex-plugin.md)

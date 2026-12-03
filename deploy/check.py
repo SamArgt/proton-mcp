@@ -29,9 +29,10 @@ def check_documents():
             for part in target.relative_to(ROOT).parts:
                 assert part in {entry.name for entry in current.iterdir()}, f"Wrong filename case: {link}"
                 current /= part
-    for path in [*ROOT.glob("plugins/**/*.json"), ROOT / ".agents/plugins/marketplace.json"]:
+    for path in [*ROOT.glob("plugins/**/*.json"), ROOT / ".agents/plugins/marketplace.json",
+                 ROOT / ".github/renovate.json"]:
         json.loads(path.read_text())
-    print(f"Checked relative links, filename case and JSON examples in {len(pages)} pages; plugin JSON parsed.")
+    print(f"Checked relative links, filename case and JSON examples in {len(pages)} pages; plugin and Renovate JSON parsed.")
 
 
 def check_compose():

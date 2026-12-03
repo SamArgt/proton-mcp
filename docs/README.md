@@ -13,6 +13,6 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Deployment and recovery](deployment.md) | A step-by-step quickstart for all six variants, followed by networking, credentials, tunnel setup and recovery details. |
 | [Bridge image](bridge-image.md) | Bundled image, interactive login, unattended keychain, backup and package upgrades. |
 | [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |
-| [CI and image releases](ci-releases.md) | Selective PR checks, plugin version enforcement, independent image versions and GHCR publishing. |
+| [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, independent image versions and GHCR publishing. |
 
 To understand a read, follow the [mail tool contract](mail-tools.md) into the [mail adapter](mail-adapter.md). To connect a remote Codex client, follow [deployment](deployment.md), [authentication](authentication.md), then the [Codex plugin](codex-plugin.md). The [project README](../README.md) provides the quickstart. [Repository instructions](../AGENTS.md) cover builds and maintenance.

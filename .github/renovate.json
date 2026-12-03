@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "automerge": false,
+  "pinDigests": true,
+  "lockFileMaintenance": { "enabled": true },
+  "packageRules": [
+    {
+      "description": "Track Debian release codenames while retaining the slim image variant",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["debian"],
+      "versioning": "debian",
+      "versionCompatibility": "^(?<version>[^-]+)(?<compatibility>-slim)$"
+    },
+    {
+      "description": "Keep the CI compiler and Docker builder on the same Rust release",
+      "matchDatasources": ["docker", "rust-version"],
+      "matchPackageNames": ["rust"],
+      "groupName": "Rust toolchain",
+      "groupSlug": "rust-toolchain"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "rangeStrategy": "update-lockfile"
+    },
+    {
+      "matchPackageNames": ["ProtonMail/proton-bridge"],
+      "prBodyNotes": ["Before deploying, run the Bridge cold-restart acceptance test with a provisioned test account. Keep package, signing-key and policy verification enabled."]
+    },
+    {
+      "description": "Automerge minor and patch PRs after checks pass on an up-to-date branch",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "rebaseWhen": "behind-base-branch"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update GitHub release downloads and their SHA-256 pins together",
+      "managerFilePatterns": ["/^deploy/bridge/Dockerfile$/", "/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>[^\\s]+)\\s+(?:ARG )?[A-Z_]+_VERSION[=:] ?(?<currentValue>v[0-9.]+)\\s+(?:ARG )?[A-Z_]+_SHA256[=:] ?(?<currentDigest>[a-f0-9]{64})"
+      ],
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the tunnel image inside the Compose fallback and example override",
+      "managerFilePatterns": ["/^deploy/compose\\.tunnel\\.yaml$/", "/^deploy/\\.env\\.example$/"],
+      "matchStrings": [
+        "(?<depName>ghcr\\.io/openai/tunnel-client):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the CI Rust compiler and its documented requirement",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/", "/^(?:README|AGENTS)\\.md$/"],
+      "matchStrings": ["(?:RUST_VERSION: |Rust )(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
+    }
+  ]
+}

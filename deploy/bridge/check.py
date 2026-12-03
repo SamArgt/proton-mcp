@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the wrapper on an isolated volume, offline and without Proton login."""
 import json
+from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -23,7 +25,9 @@ def run(*args, **kwargs):
 
 try:
     docker("volume", "create", volume)
-    assert "3.27.2" in run(image, "--version")
+    dockerfile = Path(__file__).with_name("Dockerfile").read_text()
+    expected_version = re.search(r"^ARG BRIDGE_VERSION=v(\d+\.\d+\.\d+)$", dockerfile, re.M).group(1)
+    assert re.search(r"(?<![\d.])" + re.escape(expected_version) + r"(?![\d.])", run(image, "--version"))
     assert run(image, "--check-keychain") == "Bridge keychain ready"
     first = run("--entrypoint", "sh", image, "-c", 'cat "$PASSWORD_STORE_DIR/.gpg-id"')
     run("--entrypoint", "sh", image, "-c",

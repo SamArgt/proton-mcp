@@ -3,11 +3,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /package
 # Pin the package and signing material independently; fail before installation.
+# renovate: datasource=github-release-attachments depName=ProtonMail/proton-bridge
+ARG BRIDGE_VERSION=v3.27.2
+ARG BRIDGE_SHA256=cf08332dcc4a332c3592476855e2007e6daadbcdac11fab6af83470a3255a8dc
 RUN curl --fail --location --proto '=https' --tlsv1.2 \
-      https://github.com/ProtonMail/proton-bridge/releases/download/v3.27.2/protonmail-bridge_3.27.2-1_amd64.deb -o bridge.deb \
+      "https://github.com/ProtonMail/proton-bridge/releases/download/${BRIDGE_VERSION}/protonmail-bridge_${BRIDGE_VERSION#v}-1_amd64.deb" -o bridge.deb \
     && curl --fail --location --proto '=https' https://proton.me/download/bridge/bridge_pubkey.gpg -o bridge_pubkey.gpg \
     && curl --fail --location --proto '=https' https://proton.me/download/bridge/bridge.pol -o bridge.pol \
-    && echo 'cf08332dcc4a332c3592476855e2007e6daadbcdac11fab6af83470a3255a8dc  bridge.deb' | sha256sum -c - \
+    && echo "$BRIDGE_SHA256  bridge.deb" | sha256sum -c - \
     && echo 'd5279ed2dc52ffad8875569df0bcca45bd7448bf737fe79722762337e204c221  bridge_pubkey.gpg' | sha256sum -c - \
     && echo '560533c0c001501218569b8fc39b3f28c79adec025df327cac341f20cfd89cfa  bridge.pol' | sha256sum -c - \
     && mkdir -p /usr/share/debsig/keyrings/E2C75D68E6234B07 /etc/debsig/policies/E2C75D68E6234B07 \
