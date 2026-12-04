@@ -3,105 +3,187 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Proton MCP · Account</title>
     <link rel="stylesheet" href="/dashboard.css" />
     <script defer src="/dashboard.js"></script>
   </head>
   <body>
-    <main>
-      <header>
-        <span class="mark" aria-hidden="true">P</span
-        ><strong>Proton MCP</strong>
-      </header>
-      <h1>Account dashboard</h1>
-      <section aria-labelledby="status-title">
-        <h2 id="status-title">Service status</h2>
-        <dl>
-          <div>
-            <dt>Proton account</dt>
-            <dd id="account">Checking…</dd>
-          </div>
-          <div>
-            <dt>Mail sync</dt>
-            <dd id="sync">Checking…</dd>
-          </div>
-          <div>
-            <dt>MCP endpoint</dt>
-            <dd id="mcp">Checking…</dd>
-          </div>
-        </dl>
-      </section>
-      <section aria-labelledby="manage-title">
-        <h2 id="manage-title">Manage account</h2>
-        <p id="info" role="status">Connecting to Bridge…</p>
-        <form id="login" hidden>
-          <label id="user-label"
-            >Proton email or username<input
-              id="username"
-              autocomplete="username"
-              maxlength="320" /></label
-          ><label
-            ><span id="secret-label">Proton password</span
-            ><input
-              id="secret"
-              type="password"
-              maxlength="4096"
-              required
-              autocomplete="current-password"
-          /></label>
-          <div class="actions">
-            <button id="submit">Connect Proton Mail</button>
-          </div>
-        </form>
-        <div class="actions">
-          <button id="adopt" hidden>Use signed-in account</button
-          ><button id="cancel" class="secondary" hidden>Cancel sign-in</button
-          ><button id="logout" class="secondary" hidden>
-            Sign out of Proton
-          </button>
-        </div>
-      </section>
-      <details data-mode="{{auth_mode}}" id="connection">
-        <summary>Connect an MCP client</summary>
-        <label
-          >Connection route
-          <select id="route">
-            <option value="direct">Direct</option>
-            <option value="tunnel">OpenAI tunnel</option>
-          </select></label
-        >
-        <p id="client-help"></p>
-        <div id="token-controls" hidden>
-          <label for="mcp-token">MCP token</label>
-          <input
-            id="mcp-token"
-            type="password"
-            placeholder="••••••••••••••••"
-            readonly
-            autocomplete="off"
-            spellcheck="false"
-            aria-describedby="token-status"
-          />
-          <div class="actions token-actions">
-            <button
-              id="reveal-token"
-              type="button"
-              class="secondary"
-              aria-controls="mcp-token"
-              aria-pressed="false"
-            >
-              Reveal
-            </button>
-            <button id="copy-token" type="button" class="secondary">Copy</button>
-          </div>
-          <p id="token-status" role="status"></p>
-        </div>
-        <code id="client-command" hidden></code>
-        <p>
-          Verify the connection by calling <code>mail_list_folders</code> from
-          your client.
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Proton MCP home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M4 7h16v12H4z" />
+            <path d="m4 7 8 6 8-6M8 3h8" />
+          </svg>
+        </span>
+        <span>Proton <strong>MCP</strong></span>
+      </a>
+      <span class="deployment-label">Self-hosted</span>
+    </header>
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="Dashboard navigation">
+        <p class="sidebar-heading">Account dashboard</p>
+        <nav aria-label="On this page">
+          <a href="#service-status">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 13h4l3-7 3 12 3-5h3" />
+            </svg>
+            Service status
+          </a>
+          <a href="#manage-account">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="8" r="3" />
+              <path d="M5 20v-2a7 7 0 0 1 14 0v2" />
+            </svg>
+            Manage account
+          </a>
+          <a href="#connection" id="client-nav">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <path d="M8 21h8m-4-5v5" />
+            </svg>
+            MCP clients
+          </a>
+        </nav>
+        <p class="sidebar-note">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3 4 6v5c0 5 8 10 8 10s8-5 8-10V6z" />
+            <path d="m8 12 3 3 5-6" />
+          </svg>
+          Read-only mail access
         </p>
-      </details>
-    </main>
+      </aside>
+      <main id="main" tabindex="-1">
+        <div class="page-heading">
+          <h1>Account dashboard</h1>
+          <p>Manage your Proton Mail connection and MCP clients.</p>
+        </div>
+        <section
+          class="panel"
+          id="service-status"
+          aria-labelledby="status-title"
+        >
+          <div class="section-heading">
+            <h2 id="status-title">Service status</h2>
+            <span class="section-caption">Updates automatically</span>
+          </div>
+          <dl class="status-list">
+            <div>
+              <dt>Proton account</dt>
+              <dd id="account" class="status-value">Checking…</dd>
+            </div>
+            <div>
+              <dt>Mail sync</dt>
+              <dd id="sync" class="status-value">Checking…</dd>
+            </div>
+            <div>
+              <dt>MCP endpoint</dt>
+              <dd id="mcp" class="status-value">Checking…</dd>
+            </div>
+          </dl>
+        </section>
+        <section
+          class="panel"
+          id="manage-account"
+          aria-labelledby="manage-title"
+        >
+          <div class="section-heading">
+            <h2 id="manage-title">Manage account</h2>
+          </div>
+          <p id="info" class="notice" role="status">Connecting to Bridge…</p>
+          <form id="login" hidden>
+            <label id="user-label" for="username"
+              >Proton email or username
+              <input id="username" autocomplete="username" maxlength="320" />
+            </label>
+            <label for="secret"
+              ><span id="secret-label">Proton password</span>
+              <input
+                id="secret"
+                type="password"
+                maxlength="4096"
+                required
+                autocomplete="current-password"
+              />
+            </label>
+            <div class="actions">
+              <button id="submit">Connect Proton Mail</button>
+            </div>
+          </form>
+          <div class="actions account-actions">
+            <button id="adopt" hidden>Use signed-in account</button>
+            <button id="cancel" class="secondary" hidden>Cancel sign-in</button>
+            <button id="logout" class="secondary" hidden>
+              Sign out of Proton
+            </button>
+          </div>
+        </section>
+        <details
+          class="panel connection-panel"
+          data-mode="{{auth_mode}}"
+          id="connection"
+          open
+        >
+          <summary>
+            <span>
+              <span class="summary-title">Connect an MCP client</span>
+              <span class="summary-description"
+                >Set up a client to access your mail tools.</span
+              >
+            </span>
+            <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </summary>
+          <div class="connection-content">
+            <label for="route"
+              >Connection route
+              <select id="route">
+                <option value="direct">Direct</option>
+                <option value="tunnel">OpenAI tunnel</option>
+              </select>
+            </label>
+            <p id="client-help" class="help-text"></p>
+            <div id="token-controls" hidden>
+              <label for="mcp-token">MCP token</label>
+              <div class="token-field">
+                <input
+                  id="mcp-token"
+                  type="text"
+                  placeholder="••••••••••••••••"
+                  readonly
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-describedby="token-status"
+                />
+                <div class="actions token-actions">
+                  <button
+                    id="reveal-token"
+                    type="button"
+                    class="secondary"
+                    aria-controls="mcp-token"
+                    aria-pressed="false"
+                  >
+                    Reveal
+                  </button>
+                  <button id="copy-token" type="button">Copy</button>
+                </div>
+              </div>
+              <p id="token-status" class="help-text" role="status"></p>
+            </div>
+            <details id="client-command-details" class="command-details" hidden>
+              <summary>Codex CLI setup</summary>
+              <code id="client-command" hidden></code>
+            </details>
+            <p class="verification-hint">
+              Verify the connection by calling
+              <code>mail_list_folders</code> from your client.
+            </p>
+          </div>
+        </details>
+      </main>
+    </div>
   </body>
 </html>

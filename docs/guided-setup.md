@@ -22,6 +22,14 @@ A single existing connected account requires **Use signed-in account** before pu
 
 The visible page polls every three seconds. The helper supplies account state and sync progress with its observation time. Stale active progress becomes **Unknown**. MCP **Reachable** reports HTTP liveness. A client call to `mail_list_folders` verifies mailbox access.
 
+## Interface
+
+The dashboard follows the visual tokens and component conventions of [Proton's web design system](https://design-system.protontech.ch/): purple primary actions, neutral settings panels, 8 px control radii and compact typography. Local HTML and CSS implement these styles with a system-font fallback; no external stylesheets, fonts or scripts are loaded. The layout adapts to narrow screens and the browser's light/dark preference, with visible keyboard focus and status text alongside color indicators.
+
+Page navigation links to service status, account management and MCP clients. **Connect an MCP client** starts expanded; the Docker-host command is under **Codex CLI setup** in direct static-token mode. Closing the connection panel still clears a revealed token.
+
+The masked token field contains only a bullet placeholder until Reveal is requested; Hide empties the field rather than retaining a secret behind a password mask.
+
 ## Runtime behavior
 
 - **Access** comes from the private admin route. Exact Host/Origin checks and JSON-only state changes protect browser requests. The browser receives status and fixed action results.

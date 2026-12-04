@@ -26,7 +26,8 @@ const messages = {
   conflict:
     "The Bridge account differs from the saved mailbox, or multiple accounts exist. Check the Bridge volume.",
   pin: "The public certificate changed. Follow certificate recovery in the deployment guide.",
-  settings: "Bridge could not publish mailbox settings. A usable address and IMAP STARTTLS are required.",
+  settings:
+    "Bridge could not publish mailbox settings. A usable address and IMAP STARTTLS are required.",
   provisioning: "Preparing the MCP mailbox…",
   offline: "Bridge is unavailable. Status will refresh automatically.",
   busy: "An account operation is already in progress.",
@@ -40,6 +41,14 @@ function render(s) {
   if (phase !== next) el("secret").value = "";
   phase = next;
   el("account").textContent = accountLabels[s.account] || "Unknown";
+  el("account").dataset.tone =
+    {
+      connected: "success",
+      existing: "warning",
+      locked: "warning",
+      conflict: "danger",
+      unavailable: "warning",
+    }[s.account] || "neutral";
   el("mcp").textContent =
     s.account === "unavailable"
       ? "Unknown"
@@ -48,6 +57,14 @@ function render(s) {
         : s.provision === "waiting"
           ? "Waiting for setup"
           : "Unreachable";
+  el("mcp").dataset.tone =
+    s.account === "unavailable"
+      ? "neutral"
+      : s.mcp
+        ? "success"
+        : s.provision === "waiting"
+          ? "warning"
+          : "danger";
   const sync =
     s.sync === "active"
       ? s.progress == null
@@ -59,7 +76,16 @@ function render(s) {
   el("sync").textContent =
     sync +
     (s.updated ? " · " + new Date(s.updated * 1000).toLocaleTimeString() : "");
+  el("sync").dataset.tone = s.sync === "active" ? "info" : "neutral";
   el("info").textContent = messages[s.notice] || messages[next] || "";
+  el("info").dataset.tone =
+    s.notice === "ready"
+      ? "success"
+      : ["rejected", "conflict", "pin", "settings"].includes(s.notice)
+        ? "danger"
+        : ["offline", "locked", "expired", "unsupported"].includes(s.notice)
+          ? "warning"
+          : "neutral";
   const challenge = ["totp", "mailbox_password"].includes(next);
   const login = next === "idle" && s.account === "signed_out";
   el("login").hidden = !(login || challenge);
@@ -145,7 +171,6 @@ function clearToken() {
   tokenController?.abort();
   tokenController = undefined;
   tokenPending = false;
-  el("mcp-token").type = "password";
   el("mcp-token").value = "";
   el("reveal-token").textContent = "Reveal";
   el("reveal-token").setAttribute("aria-pressed", "false");
@@ -167,7 +192,7 @@ async function fetchToken(signal) {
 }
 async function useToken(copy) {
   if (tokenPending) return;
-  if (!copy && el("mcp-token").type === "text") {
+  if (!copy && el("mcp-token").value !== "") {
     clearToken();
     return;
   }
@@ -208,12 +233,12 @@ async function useToken(copy) {
       } else {
         await navigator.clipboard.writeText(await secret);
       }
-      if (generation === tokenRevision) el("token-status").textContent = "Copied.";
+      if (generation === tokenRevision)
+        el("token-status").textContent = "Copied.";
     } else {
       const value = await secret;
       if (generation !== tokenRevision) return;
       el("mcp-token").value = value;
-      el("mcp-token").type = "text";
       el("reveal-token").textContent = "Hide";
       el("reveal-token").setAttribute("aria-pressed", "true");
       el("token-status").textContent = "";
@@ -241,6 +266,9 @@ el("copy-token").onclick = () => useToken(true);
 el("connection").addEventListener("toggle", () => {
   if (!el("connection").open) clearToken();
 });
+el("client-nav").addEventListener("click", () => {
+  el("connection").open = true;
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearToken();
 });
@@ -255,7 +283,7 @@ function connectionHelp() {
   el("token-controls").hidden = mode !== "static-token";
   if (direct && mode === "static-token") {
     el("client-help").textContent =
-      "Copy the MCP token into your client’s bearer-token setting. For Codex on the Docker host, you can also use this command.";
+      "Copy the MCP token into your client’s bearer-token setting. Codex CLI instructions are below.";
     command.textContent =
       'export PROTON_MCP_TOKEN="$(docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token)"\ncodex mcp add proton --url http://127.0.0.1:8765/mcp --bearer-token-env-var PROTON_MCP_TOKEN';
     command.hidden = false;
@@ -274,6 +302,8 @@ function connectionHelp() {
         ? " The tunnel client supplies the local MCP authorization header."
         : "");
   }
+  el("client-command-details").hidden = command.hidden;
+  if (command.hidden) el("client-command-details").open = false;
 }
 el("route").onchange = connectionHelp;
 connectionHelp();
