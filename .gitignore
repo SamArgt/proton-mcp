@@ -1,5 +1,18 @@
+# Local deployment settings and secrets.
 *.env
-!deploy/tunnel/*.env
+.env.*
+!deploy/.env.example
+!deploy/tunnel/none.env
+!deploy/tunnel/oauth.env
+!deploy/tunnel/static-token.env
 private/
+
+# Rust build output.
 /target/
+
+# Python validation and automation scripts.
+__pycache__/
+*.py[cod]
+
+# macOS metadata.
 .DS_Store
