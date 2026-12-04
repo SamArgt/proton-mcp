@@ -7,6 +7,8 @@ allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 # Entries require a port, including defaults: ["https://client.example.com:443"].
 allowed_origins = []
 
+# Compose replaces these standalone Bridge settings with the helper's published
+# snapshot. No manual certificate export or credential file is needed in Compose.
 [bridge]
 address = "127.0.0.1:1143"
 tls_server_name = "127.0.0.1" # Match the IP/DNS SAN on the exported Bridge certificate.

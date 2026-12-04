@@ -21,7 +21,6 @@ def write_file(path, data, mode):
 
 class Handoff:
     def __init__(self, home, output):
-        self.home = home
         self.output = output
         self.current = output / "current"
         self.binding_path = home / ".proton-mcp-owner.json"

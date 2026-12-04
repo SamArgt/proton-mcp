@@ -11,7 +11,7 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || fail 'only one mode is allowed'
 [ -w /home/bridge ] || fail 'the Bridge volume must be writable by UID/GID 10002:10002'
-# Prevent two processes (including bootstrap) from modifying one Bridge home.
+# Prevent the service and maintenance commands from modifying one Bridge home concurrently.
 exec 9>/home/bridge/.wrapper.lock
 flock -n 9 || fail 'this Bridge volume is already in use; stop its service before opening the CLI'
 

@@ -13,7 +13,7 @@ docker compose build bridge proton-mcp
 docker compose up -d
 ```
 
-The example `.env` selects the dashboard with **direct + static-token**. For an existing `.env`, use `COMPOSE_FILE=compose.yaml:compose.direct.yaml:compose.dashboard.yaml` and `MCP_AUTH_MODE=static-token`. Released image digests can replace the local build. [Image releases](ci-releases.md#use-a-published-image)
+The example `.env` selects **direct + static-token**. For an existing `.env`, use `COMPOSE_FILE=compose.yaml:compose.direct.yaml` and `MCP_AUTH_MODE=static-token`. The dashboard is included in the base Compose file; remove its former overlay from existing `COMPOSE_FILE` settings when upgrading. Released image digests can replace the local build. [Image releases](ci-releases.md#use-a-published-image)
 
 1. Open [the dashboard](http://127.0.0.1:8766) in your laptop's browser. Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
@@ -23,12 +23,12 @@ The dashboard stays available through sign-out and Bridge or MCP outages. Reconn
 
 ## Choose a variant
 
-Select one route in `deploy/.env`. Every deployment includes the dashboard overlay.
+Select one route in `deploy/.env`. The base Compose file defines Bridge, MCP, the dashboard and their persistent volumes. Add exactly one route overlay to select MCP exposure.
 
 | Route | `COMPOSE_FILE` | MCP exposure |
 |---|---|---|
-| Direct | `compose.yaml:compose.direct.yaml:compose.dashboard.yaml` | Host loopback port 8765, with HTTPS proxy access when configured. |
-| Tunnel | `compose.yaml:compose.tunnel.yaml:compose.dashboard.yaml` | Private loopback inside Bridge’s network namespace, reached by outbound tunnel polling. |
+| Direct | `compose.yaml:compose.direct.yaml` | Host loopback port 8765, with HTTPS proxy access when configured. |
+| Tunnel | `compose.yaml:compose.tunnel.yaml` | Private loopback inside Bridge’s network namespace, reached by outbound tunnel polling. |
 
 Set `MCP_AUTH_MODE` to match the client connection.
 

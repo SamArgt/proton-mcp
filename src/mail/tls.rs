@@ -1,6 +1,6 @@
 //! Bridge issues a self-signed CA certificate as its server certificate. WebPKI's
 //! normal CA-chain verifier rejects CA certificates used as leaves. For this
-//! local endpoint, authenticate the exact operator-exported certificate instead:
+//! local endpoint, authenticate the exact configured public certificate instead:
 //! verify its name, lifetime, permitted usage and the TLS handshake signature.
 //! No OS roots, trust-on-first-use, or verification-disable option is involved.
 use std::sync::Arc;

@@ -6,6 +6,8 @@ One deployment serves one Proton Mail account through four read-only MCP tools. 
 
 Each service runs in its own container. The direct and tunnel paths are deployment alternatives.
 
+The base [Compose file](../deploy/compose.yaml) defines Bridge, MCP and the dashboard. Add either the [direct overlay](../deploy/compose.direct.yaml) or the [tunnel overlay](../deploy/compose.tunnel.yaml) to select the route.
+
 ```mermaid
 flowchart TD
     Browser["Operator browser"]

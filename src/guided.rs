@@ -1,4 +1,4 @@
-//! Activate a complete Bridge export. The manual server path never waits for setup.
+//! Load published Bridge mailbox snapshots and maintain persistent MCP keys.
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},

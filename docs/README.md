@@ -7,6 +7,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Architecture](architecture.md) | Container topology, image mapping, access boundaries and state ownership. |
 | [Shared glossary](glossary.md) | Canonical names for components, credentials, folders, references and cursors. |
 | [MCP server](mcp-server.md) | Rust modules, request lifecycle, deadlines and error boundaries. |
+| [Development tools](development.md) | Install MCP Inspector and inspect the local server through its browser UI or CLI. |
 | [Authentication](authentication.md) | Bridge login, no-auth, static-token and OAuth modes, owner binding and discovery. |
 | [Mail tool contract](mail-tools.md) | Public tool names, inputs, outputs, pagination and tool errors. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |

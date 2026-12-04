@@ -40,7 +40,7 @@ cargo test --locked
 
 Exercise changed mail behavior with synthetic messages and a test IMAP server. Cover authentication rejection before IMAP access, read-only commands, UID generation changes, pagination and bounded MIME handling as relevant. Avoid tests that simply repeat implementation details.
 
-For docs, plugin or deployment changes run `python3 deploy/check.py`. It follows relative links with filename-case checks, parses JSON examples/manifests, and renders all six direct/tunnel × oauth/static-token/none combinations with and without the dashboard. Check listener exposure and secret mounts when changing topology. Keep plugin JSON examples synchronized with checked-in manifests; credentials never belong in the plugin.
+For docs, plugin or deployment changes run `python3 deploy/check.py`. It follows relative links and heading anchors with filename-case checks, parses JSON examples/manifests, verifies plugin examples match the manifests, and renders all six direct/tunnel × oauth/static-token/none combinations, each including the dashboard. Check listener exposure and secret mounts when changing topology. Keep plugin JSON examples synchronized with checked-in manifests; credentials never belong in the plugin.
 
 For Bridge wrapper changes run `python3 deploy/bridge/check.py` after building the image; this tests an isolated volume without Proton login. Keep package/hash/signature verification fail-closed and retain non-root startup and the persistent keychain.
 

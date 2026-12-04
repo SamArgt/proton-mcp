@@ -18,7 +18,7 @@ Select `none` explicitly. Each request uses the configured mailbox owner and a f
 
 ## Static-token mode
 
-MCP generates a random 64-character hexadecimal token on first start and reuses it from `guided-keys`. Authentication compares it in constant time on every MCP request. Missing or incorrect tokens yield 401 with a Bearer challenge. The token grants the deployment’s fixed `mail.read` policy. Direct clients receive it through their credential configuration. On the tunnel route, the tunnel client supplies it as a local authorization header. [Client setup](codex-plugin.md#direct-connection-for-the-private-pilot) · [Tunnel setup](deployment.md#secure-mcp-tunnel-setup)
+MCP generates a random 64-character hexadecimal token on first start and reuses it from `guided-keys`. Authentication compares it in constant time on every MCP request. Missing or incorrect tokens yield 401 with a Bearer challenge. The token grants the deployment’s fixed `mail.read` policy. Direct clients receive it through their credential configuration. On the tunnel route, the tunnel client supplies it as a local authorization header. [Client setup](codex-plugin.md#direct-connection) · [Tunnel setup](deployment.md#secure-mcp-tunnel-setup)
 
 ## OAuth mode
 

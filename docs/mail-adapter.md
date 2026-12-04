@@ -23,7 +23,7 @@ Prefer the plain-text part of a multipart alternative. For HTML-only mail, extra
 
 Each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.
 
-Folder listings allow at most 4,096 folders. MIME traversal allows at most 128 leaf parts and 32 levels. Search scans at most eight UID ranges of 512 UIDs per call, so sparse searches can return an empty page with a continuation. Limits are fixed in the adapter for this release.
+Folder listings allow at most 4,096 folders. MIME traversal allows at most 128 leaf parts and 32 levels. Search scans at most eight UID ranges of 512 UIDs per call, so sparse searches can return an empty page with a continuation. Limits are fixed in the adapter.
 
 Folder names returned by `LIST` are decoded from IMAP modified UTF-7 for display; references retain the original wire name. MIME text uses the declared charset and transfer encoding; encoded headers and attachment parameter names are decoded through `mail-parser`. The reference key is a raw file of 32–4,096 bytes and is independent of every login credential.
 

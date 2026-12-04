@@ -10,7 +10,7 @@
 | MCP image inputs in `Dockerfile`, `.dockerignore`, Cargo files and `src/` | Build and smoke-test the MCP image. |
 | Bridge image inputs in `deploy/bridge/` | Build Bridge and run offline persistence/login checks. |
 | Bridge check scripts | Rebuild/check Bridge in the PR. Image releases depend on image inputs. |
-| Documentation, deployment or plugin files | Relative links, JSON and all six Compose variants with and without the dashboard. |
+| Documentation, deployment or plugin files | Relative links and heading anchors, JSON, plugin example/manifest consistency and all six route/auth Compose variants, each including the dashboard. |
 | `plugins/` | Plugin version validation. |
 | `.github/` or `deploy/image-versions.json` | All checks, including automation tests and workflow linting. |
 
@@ -42,7 +42,7 @@ Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable
 
 ## Use a published image
 
-Set `MCP_IMAGE` and `BRIDGE_IMAGE` in `deploy/.env` to the exact digests from releases that include the dashboard. Keep the selected route and dashboard overlay in `COMPOSE_FILE`. From `deploy/`, pull the shared images and start the services.
+Set `MCP_IMAGE` and `BRIDGE_IMAGE` in `deploy/.env` to the exact digests from releases. Set `COMPOSE_FILE` to the base file and one route overlay as shown in [deployment variants](deployment.md#choose-a-variant). From `deploy/`, pull the shared images and start the services.
 
 ```sh
 docker compose pull bridge proton-mcp

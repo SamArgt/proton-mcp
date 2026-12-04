@@ -54,9 +54,9 @@ Package edits require a version bump and synchronized JSON examples. [Version ga
 
 For a deployment-specific marketplace entry choose a connection policy appropriate to the auth mode. The `ON_INSTALL` example above applies to direct OAuth. [Plugin authentication declarations](https://developers.openai.com/plugins/build/plugins) · [Tunnel registration](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
-## Direct connection for the private pilot
+## Direct connection
 
-After dashboard sign-in, open **Connect an MCP client** for the local Codex command and generated token. For a remote client, use the reachable HTTPS URL and supply the token through that client’s environment.
+After dashboard sign-in, open **Connect an MCP client** for the local Codex registration command and instructions to retrieve the generated token. Run the Docker Compose command from `deploy/`. For a remote client, use the reachable HTTPS URL and supply the token through that client’s environment.
 
 ```sh
 codex mcp add proton --url https://proton.example.com/mcp \

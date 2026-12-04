@@ -10,6 +10,10 @@ private/
 # Rust build output.
 /target/
 
+# Local Node development tools.
+/node_modules/
+npm-debug.log*
+
 # Python validation and automation scripts.
 __pycache__/
 *.py[cod]

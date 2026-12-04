@@ -16,7 +16,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
 | Mail adapter | The MCP server's Rust module that implements mail operations through IMAP and decodes MIME data. |
 | Proton Mail Bridge (Bridge) | Proton's process that authenticates to Proton Mail, decrypts mail on the deployment host and exposes local IMAP. The Compose service is `bridge`. |
-| Mailbox owner | The identity authorized to access the configured Proton Mail account. The first release serves one mailbox owner. |
+| Mailbox owner | The identity authorized to access the configured Proton Mail account. Each deployment serves one mailbox owner. |
 | Operator | The person who deploys the containers and manages Proton sign-in through the dashboard. One person can be both operator and mailbox owner. |
 | Authorization server | The OAuth service that authenticates the mailbox owner and issues OAuth access tokens. The MCP server is the OAuth resource server. |
 | Direct route | The MCP client connects to the MCP server through a local host mapping or a reachable HTTPS reverse proxy. |
