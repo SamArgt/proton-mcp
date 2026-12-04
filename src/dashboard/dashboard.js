@@ -98,7 +98,7 @@ async function submit(data) {
   pending = true;
   ++revision;
   document
-    .querySelectorAll("button")
+    .querySelectorAll("#login button, section .actions button")
     .forEach((button) => (button.disabled = true));
   try {
     const response = await fetch("/api/account", {
@@ -113,7 +113,7 @@ async function submit(data) {
   } finally {
     pending = false;
     document
-      .querySelectorAll("button")
+      .querySelectorAll("#login button, section .actions button")
       .forEach((button) => (button.disabled = false));
   }
 }
@@ -137,14 +137,125 @@ refresh();
 setInterval(refresh, 3000);
 document.addEventListener("visibilitychange", refresh);
 
+let tokenPending = false,
+  tokenRevision = 0,
+  tokenController;
+function clearToken() {
+  ++tokenRevision;
+  tokenController?.abort();
+  tokenController = undefined;
+  tokenPending = false;
+  el("mcp-token").type = "password";
+  el("mcp-token").value = "";
+  el("reveal-token").textContent = "Reveal";
+  el("reveal-token").setAttribute("aria-pressed", "false");
+  el("token-status").textContent = "";
+  el("reveal-token").disabled = el("copy-token").disabled = false;
+}
+async function fetchToken(signal) {
+  const response = await fetch("/api/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw Error("unavailable");
+  const data = await response.json();
+  if (typeof data.token !== "string" || !data.token) throw Error("unavailable");
+  return data.token;
+}
+async function useToken(copy) {
+  if (tokenPending) return;
+  if (!copy && el("mcp-token").type === "text") {
+    clearToken();
+    return;
+  }
+  if (copy && !navigator.clipboard?.writeText) {
+    el("token-status").textContent =
+      "Clipboard unavailable. Reveal the token and copy it manually.";
+    return;
+  }
+  tokenPending = true;
+  const generation = ++tokenRevision;
+  tokenController = new AbortController();
+  el("reveal-token").disabled = el("copy-token").disabled = true;
+  el("token-status").textContent = copy ? "Copying…" : "Loading…";
+  let unavailable = false;
+  const secret = fetchToken(tokenController.signal)
+    .catch(() => {
+      unavailable = true;
+      throw Error("unavailable");
+    })
+    .then((value) => {
+      if (generation !== tokenRevision) throw Error("cancelled");
+      return value;
+    });
+  // ClipboardItem keeps the write inside the click gesture in browsers that
+  // require user activation even when the token arrives asynchronously.
+  try {
+    if (copy) {
+      if (navigator.clipboard.write && window.ClipboardItem) {
+        const content = secret.then(
+          (value) => new Blob([value], { type: "text/plain" }),
+        );
+        content.catch(() => {});
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": content,
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(await secret);
+      }
+      if (generation === tokenRevision) el("token-status").textContent = "Copied.";
+    } else {
+      const value = await secret;
+      if (generation !== tokenRevision) return;
+      el("mcp-token").value = value;
+      el("mcp-token").type = "text";
+      el("reveal-token").textContent = "Hide";
+      el("reveal-token").setAttribute("aria-pressed", "true");
+      el("token-status").textContent = "";
+    }
+  } catch {
+    if (generation === tokenRevision) {
+      el("token-status").textContent =
+        copy && !unavailable
+          ? "Could not copy. Reveal the token and copy it manually."
+          : "MCP token unavailable. Check that the MCP service has started, then retry.";
+    }
+  } finally {
+    // A clipboard permission rejection can happen before the request settles.
+    secret.catch(() => {});
+    if (generation === tokenRevision) {
+      tokenController.abort();
+      tokenController = undefined;
+      tokenPending = false;
+      el("reveal-token").disabled = el("copy-token").disabled = false;
+    }
+  }
+}
+el("reveal-token").onclick = () => useToken(false);
+el("copy-token").onclick = () => useToken(true);
+el("connection").addEventListener("toggle", () => {
+  if (!el("connection").open) clearToken();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearToken();
+});
+window.addEventListener("pagehide", clearToken);
+
 function connectionHelp() {
+  clearToken();
   const mode = el("connection").dataset.mode;
   const direct = el("route").value === "direct";
   const command = el("client-command");
   command.hidden = true;
+  el("token-controls").hidden = mode !== "static-token";
   if (direct && mode === "static-token") {
     el("client-help").textContent =
-      "On the Docker host, give Codex the generated MCP token and register the endpoint.";
+      "Copy the MCP token into your client’s bearer-token setting. For Codex on the Docker host, you can also use this command.";
     command.textContent =
       'export PROTON_MCP_TOKEN="$(docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token)"\ncodex mcp add proton --url http://127.0.0.1:8765/mcp --bearer-token-env-var PROTON_MCP_TOKEN';
     command.hidden = false;

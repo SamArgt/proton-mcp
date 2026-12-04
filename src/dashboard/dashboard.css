@@ -137,3 +137,10 @@ select {
   font: inherit;
   margin-left: 0.4rem;
 }
+
+#mcp-token {
+  font-family: monospace;
+}
+.token-actions {
+  margin-top: 0.65rem;
+}

@@ -10,7 +10,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
 | Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
 | MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
-| Account dashboard | Private web UI for sign-in and status. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
+| Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |

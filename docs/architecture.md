@@ -40,7 +40,7 @@ flowchart TD
 
 ## Access boundaries
 
-The dashboard opens independently of Bridge and MCP. It trusts its private operator route and uses a restricted Unix socket for login/status actions. Bridge publishes the IMAP credential and public certificate to a volume mounted read-only by MCP. [Dashboard behavior](guided-setup.md)
+The dashboard opens independently of Bridge and MCP. It trusts its private operator route and uses a restricted Unix socket for login/status actions. In static-token mode it can reveal or copy the MCP token from a separate read-only token volume; it cannot access MCP's reference key. Bridge publishes the IMAP credential and public certificate to a volume mounted read-only by MCP. [Dashboard behavior](guided-setup.md)
 
 The direct route exposes MCP on host loopback, with HTTPS proxy access when configured. The tunnel route uses outbound polling. MCP independently enforces the selected mode. OAuth validates an external authorization server’s tokens and owner binding, static-token checks the deployment’s generated bearer token, and no-auth grants access to callers on the route. [Deployment variants](deployment.md#choose-a-variant) · [Authentication](authentication.md)
 
@@ -51,6 +51,7 @@ The direct route exposes MCP on host loopback, with HTTPS proxy access when conf
 | Proton session, keychain, cache and account/certificate binding | Bridge, persisted in `bridge-home`. |
 | Published IMAP credential, port and public certificate | Bridge login helper writes `guided-mail`. MCP loads one complete snapshot. |
 | MCP token and reference key | MCP generates and reuses them in `guided-keys`. |
+| Dashboard token copy | MCP publishes only the static MCP token in `dashboard-token`; the dashboard mounts it read-only. Recreated from the persistent token on startup. |
 | Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 

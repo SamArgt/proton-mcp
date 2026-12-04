@@ -17,7 +17,7 @@ The example `.env` selects **direct + static-token**. For an existing `.env`, us
 
 1. Open [the dashboard](http://127.0.0.1:8766) in your laptop's browser. Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
-3. Open **Connect an MCP client** and follow its instructions. Call `mail_list_folders` from that client to verify mailbox access.
+3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** to copy the masked MCP token or **Reveal** to view it, then enter it in your client's bearer-token setting. Call `mail_list_folders` from that client to verify mailbox access.
 
 The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and current limitations are described in [Account dashboard](guided-setup.md).
 
@@ -84,6 +84,8 @@ Stop the stack before backing up these volumes, preserving ownership and permiss
 | `guided-keys` | Reference key and optional MCP token. |
 
 Also save custom configuration and tunnel secrets. `dashboard-control` holds a disposable socket. `docker compose down -v` deletes persistent volumes.
+
+`dashboard-token` holds only a derived static-token copy and needs no separate backup. MCP recreates it from the configured persistent token on startup; the dashboard mounts it read-only. When upgrading to token controls, rebuild/pull the MCP image and recreate both MCP and dashboard with the updated Compose file so this volume is mounted. A token-unavailable message can mean MCP has not started successfully yet. The dashboard never mounts the reference-key volume.
 
 ## Troubleshooting
 

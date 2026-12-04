@@ -16,7 +16,7 @@ The committed [package-lock.json](../package-lock.json) pins the dependency tree
 
 Follow the [deployment quickstart](deployment.md#quickstart) using **direct + static-token** and an explicitly provisioned test account. Wait for the dashboard to show the MCP endpoint as reachable. Inspector connects to the running server; it does not start Bridge or the Rust service.
 
-Obtain the generated MCP token by running the following from `deploy/` in your own terminal:
+Obtain the generated MCP token with **Copy** under **Connect an MCP client** in the dashboard. Alternatively, run the following from `deploy/` in your own terminal:
 
 ```sh
 docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token

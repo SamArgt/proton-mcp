@@ -33,6 +33,9 @@ enum Command {
         /// Wait for the Bridge helper to publish a mailbox on this read-only mount.
         #[arg(long)]
         guided_mailbox: Option<PathBuf>,
+        /// Publish the static MCP token for the private dashboard on a separate volume.
+        #[arg(long, env = "DASHBOARD_TOKEN_FILE")]
+        dashboard_token_file: Option<PathBuf>,
         /// Explicitly select oauth, static-token, or none. There is no fallback.
         #[arg(long)]
         auth_mode: AuthMode,
@@ -58,17 +61,42 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let (config_path, auth_mode, listen_addr, guided_mailbox) = match cli.command {
-        #[cfg(unix)]
-        Command::Dashboard(options) => return dashboard::serve(options).await,
-        Command::Serve {
-            config,
-            auth_mode,
-            listen_addr,
-            guided_mailbox,
-        } => (config, auth_mode, listen_addr, guided_mailbox),
-    };
+    let (config_path, auth_mode, listen_addr, guided_mailbox, dashboard_token_file) =
+        match cli.command {
+            #[cfg(unix)]
+            Command::Dashboard(options) => return dashboard::serve(options).await,
+            Command::Serve {
+                config,
+                auth_mode,
+                listen_addr,
+                guided_mailbox,
+                dashboard_token_file,
+            } => (
+                config,
+                auth_mode,
+                listen_addr,
+                guided_mailbox,
+                dashboard_token_file,
+            ),
+        };
     let mut config = Config::load(&config_path)?;
+    if let Some(path) = &dashboard_token_file {
+        let is_same = |source: &PathBuf| {
+            path == source
+                || std::fs::canonicalize(path).ok().is_some_and(|resolved| {
+                    std::fs::canonicalize(source).ok().as_ref() == Some(&resolved)
+                })
+        };
+        if is_same(&config.reference_key_file)
+            || config
+                .static_token
+                .as_ref()
+                .is_some_and(|settings| is_same(&settings.token_file))
+        {
+            return Err("dashboard token must be separate from persistent MCP keys".into());
+        }
+        guided::publish_dashboard_token(None, path)?;
+    }
     if guided_mailbox.is_some() {
         guided::ensure_key(&config.reference_key_file)?;
         if let (AuthMode::StaticToken, Some(settings)) = (auth_mode, &config.static_token) {
@@ -76,6 +104,14 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
     }
     let reference_key = config.reference_key()?;
+    if let Some(path) = &dashboard_token_file
+        && auth_mode == AuthMode::StaticToken
+        && let Some(settings) = &mut config.static_token
+    {
+        guided::publish_dashboard_token(Some(settings), path)?;
+        // Authenticate against the exact snapshot the dashboard can reveal.
+        settings.token_file = path.clone();
+    }
     let auth = Auth::new(
         auth_mode,
         config.mailbox_owner.clone(),

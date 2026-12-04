@@ -72,7 +72,7 @@ def check_compose():
             services = config["services"]
             assert set(services) == ({"bridge", "proton-mcp", "dashboard"} if route == "direct" else
                                      {"bridge", "proton-mcp", "dashboard", "tunnel-client"})
-            assert set(config["volumes"]) == {"bridge-home", "dashboard-control", "guided-mail", "guided-keys"}
+            assert set(config["volumes"]) == {"bridge-home", "dashboard-control", "guided-mail", "guided-keys", "dashboard-token"}
             bridge, mcp, ui = services["bridge"], services["proton-mcp"], services["dashboard"]
             assert ui["image"] == mcp["image"]
             assert ui["command"] == ["dashboard"] and ui["read_only"]
@@ -81,7 +81,10 @@ def check_compose():
                 ("127.0.0.1", 8766, "8766")]
             assert ui["environment"]["MCP_AUTH_MODE"] == mode
             assert [(v["source"], v["target"], v["read_only"]) for v in ui["volumes"]] == [
-                ("dashboard-control", "/run/bridge-control", True)]
+                ("dashboard-control", "/run/bridge-control", True),
+                ("dashboard-token", "/run/dashboard-token", True)]
+            assert ui["volumes"][1].get("volume", {}).get("nocopy") is not True
+            assert mcp["environment"]["DASHBOARD_TOKEN_FILE"] == "/run/dashboard-token/mcp-token"
             assert bridge["command"] == ["--dashboard"]
             assert "10001" in bridge["group_add"]
             assert bridge["platform"] == "linux/amd64"
@@ -96,6 +99,7 @@ def check_compose():
             assert not mcp.get("ports")
             assert {(v["source"], v["target"], v.get("read_only", False)) for v in mcp["volumes"]} == {
                 ("guided-keys", "/etc/proton-mcp", False),
+                ("dashboard-token", "/run/dashboard-token", False),
                 (str(ROOT / "deploy/config.example.toml"), "/run/mcp-config.toml", True),
                 ("guided-mail", "/run/guided-mail", True)}
             assert {(v["source"], v["target"]) for v in bridge["volumes"]} == {

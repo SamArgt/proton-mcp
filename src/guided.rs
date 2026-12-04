@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use proton_mcp::config::Config;
+use proton_mcp::{auth::StaticTokenConfig, config::Config};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -30,6 +30,30 @@ pub fn ensure_key(path: &Path) -> Result<(), String> {
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(_) => Err("cannot publish guided key".into()),
     }
+}
+
+/// Publish only the MCP token to the dashboard's separate read-only volume.
+pub fn publish_dashboard_token(
+    config: Option<&StaticTokenConfig>,
+    path: &Path,
+) -> Result<(), String> {
+    let Some(config) = config else {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("cannot clear dashboard token".into()),
+        };
+    };
+    let token = config.read_token().map_err(|error| error.to_string())?;
+    let parent = path.parent().ok_or("invalid dashboard token path")?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|_| "cannot stage dashboard token")?;
+    tmp.write_all(token.as_bytes())
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| "cannot write dashboard token")?;
+    tmp.persist(path)
+        .map_err(|_| "cannot publish dashboard token")?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -93,6 +117,45 @@ pub async fn wait_for_replacement(root: &Path, loaded: &Path) {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn dashboard_copy_preserves_persistent_keys_and_tracks_token_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("keys");
+        let published = temp.path().join("dashboard");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&published).unwrap();
+        let reference = source.join("reference-key");
+        fs::write(&reference, b"synthetic-reference-key-not-for-dashboard").unwrap();
+        let config = StaticTokenConfig {
+            token_file: source.join("mcp-token"),
+        };
+        let target = published.join("mcp-token");
+        for token in [
+            "synthetic-first-mcp-token-at-least-32-chars",
+            "synthetic-replacement-mcp-token-at-least-32-chars",
+        ] {
+            fs::write(&config.token_file, format!("{token}\n")).unwrap();
+            publish_dashboard_token(Some(&config), &target).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), token);
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(fs::read_dir(&published).unwrap().count(), 1);
+            assert_eq!(
+                fs::read(&reference).unwrap(),
+                b"synthetic-reference-key-not-for-dashboard"
+            );
+        }
+        publish_dashboard_token(None, &target).unwrap();
+        publish_dashboard_token(None, &target).unwrap();
+        assert!(!target.exists());
+        assert!(config.token_file.exists());
+        fs::write(&config.token_file, "invalid secret").unwrap();
+        assert!(publish_dashboard_token(Some(&config), &target).is_err());
+        assert!(!target.exists());
+    }
 
     #[tokio::test]
     async fn repeated_start_preserves_keys_and_binds_references_to_the_exported_owner() {

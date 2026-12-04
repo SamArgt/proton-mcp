@@ -21,6 +21,10 @@ services:
         target: /run/bridge-control
         read_only: true
         volume: {nocopy: true}
+      - type: volume
+        source: dashboard-token
+        target: /run/dashboard-token
+        read_only: true
 
   bridge:
     image: ${BRIDGE_IMAGE:-proton-bridge:local}
@@ -54,8 +58,11 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    environment:
+      DASHBOARD_TOKEN_FILE: /run/dashboard-token/mcp-token
     volumes:
       - guided-keys:/etc/proton-mcp
+      - dashboard-token:/run/dashboard-token
       - type: bind
         source: "${DASHBOARD_CONFIG:-./config.example.toml}"
         target: /run/mcp-config.toml
@@ -75,3 +82,4 @@ volumes:
   dashboard-control:
   guided-mail:
   guided-keys:
+  dashboard-token:

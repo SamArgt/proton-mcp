@@ -71,6 +71,31 @@
           </select></label
         >
         <p id="client-help"></p>
+        <div id="token-controls" hidden>
+          <label for="mcp-token">MCP token</label>
+          <input
+            id="mcp-token"
+            type="password"
+            placeholder="••••••••••••••••"
+            readonly
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="token-status"
+          />
+          <div class="actions token-actions">
+            <button
+              id="reveal-token"
+              type="button"
+              class="secondary"
+              aria-controls="mcp-token"
+              aria-pressed="false"
+            >
+              Reveal
+            </button>
+            <button id="copy-token" type="button" class="secondary">Copy</button>
+          </div>
+          <p id="token-status" role="status"></p>
+        </div>
         <code id="client-command" hidden></code>
         <p>
           Verify the connection by calling <code>mail_list_folders</code> from

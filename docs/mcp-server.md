@@ -7,8 +7,8 @@
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | Parse CLI arguments, construct dependencies, start the HTTP listener and manage shutdown. |
-| `src/dashboard/` | Separate Axum command serving the private UI and constrained Bridge operations over a Unix socket. |
-| `src/guided.rs` | Generate persistent MCP keys, load the published Bridge snapshot and detect replacement snapshots. |
+| `src/dashboard/` | Separate Axum command serving the private UI, constrained Bridge operations over a Unix socket and on-demand access to the static MCP token copy. |
+| `src/guided.rs` | Generate persistent MCP keys, publish the dashboard token copy, load the published Bridge snapshot and detect replacement snapshots. |
 | `src/config.rs` | Load configuration and secret files and validate startup settings. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |

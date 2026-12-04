@@ -55,6 +55,32 @@ pub struct StaticTokenConfig {
     pub token_file: PathBuf,
 }
 
+impl StaticTokenConfig {
+    /// Read a bounded bearer secret without including its contents in diagnostics.
+    pub fn read_token(&self) -> Result<String, AuthConfigError> {
+        let file = std::fs::File::open(&self.token_file)
+            .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_TOKEN_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+        if bytes.len() > MAX_TOKEN_BYTES {
+            return Err(AuthConfigError(
+                "static_token.token_file exceeds the size limit",
+            ));
+        }
+        let token = std::str::from_utf8(&bytes)
+            .map_err(|_| AuthConfigError("static_token.token_file must contain a bearer token"))?
+            .trim_end_matches(['\r', '\n']);
+        if token.len() < 32 || !token.bytes().all(is_bearer_byte) {
+            return Err(AuthConfigError(
+                "static_token.token_file must contain at least 32 bearer-token characters",
+            ));
+        }
+        Ok(token.to_owned())
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OAuthConfig {
@@ -141,27 +167,7 @@ impl Auth {
             AuthMode::StaticToken => {
                 let config = static_token
                     .ok_or(AuthConfigError("static_token configuration is required"))?;
-                let file = std::fs::File::open(config.token_file)
-                    .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
-                let mut bytes = Vec::new();
-                file.take(MAX_TOKEN_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
-                if bytes.len() > MAX_TOKEN_BYTES {
-                    return Err(AuthConfigError(
-                        "static_token.token_file exceeds the size limit",
-                    ));
-                }
-                let token = std::str::from_utf8(&bytes)
-                    .map_err(|_| {
-                        AuthConfigError("static_token.token_file must contain a bearer token")
-                    })?
-                    .trim_end_matches(['\r', '\n']);
-                if token.len() < 32 || !token.bytes().all(is_bearer_byte) {
-                    return Err(AuthConfigError(
-                        "static_token.token_file must contain at least 32 bearer-token characters",
-                    ));
-                }
+                let token = config.read_token()?;
                 Mode::StaticToken(Sha256::digest(token.as_bytes()).into())
             }
             AuthMode::OAuth => {

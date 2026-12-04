@@ -12,7 +12,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Mail tool contract](mail-tools.md) | Public tool names, inputs, outputs, pagination and tool errors. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
 | [Deployment and recovery](deployment.md) | Dashboard quickstart, route/auth settings, recovery and acceptance checks. |
-| [Account dashboard](guided-setup.md) | The always-on operator UI for first sign-in, service status and reconnecting a mailbox. |
+| [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
 | [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |
 | [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, independent image versions and GHCR publishing. |
