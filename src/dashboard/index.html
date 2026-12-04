@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Proton MCP · Account</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script defer src="/dashboard.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="mark" aria-hidden="true">P</span
+        ><strong>Proton MCP</strong>
+      </header>
+      <h1>Account dashboard</h1>
+      <section aria-labelledby="status-title">
+        <h2 id="status-title">Service status</h2>
+        <dl>
+          <div>
+            <dt>Proton account</dt>
+            <dd id="account">Checking…</dd>
+          </div>
+          <div>
+            <dt>Mail sync</dt>
+            <dd id="sync">Checking…</dd>
+          </div>
+          <div>
+            <dt>MCP endpoint</dt>
+            <dd id="mcp">Checking…</dd>
+          </div>
+        </dl>
+      </section>
+      <section aria-labelledby="manage-title">
+        <h2 id="manage-title">Manage account</h2>
+        <p id="info" role="status">Connecting to Bridge…</p>
+        <form id="login" hidden>
+          <label id="user-label"
+            >Proton email or username<input
+              id="username"
+              autocomplete="username"
+              maxlength="320" /></label
+          ><label
+            ><span id="secret-label">Proton password</span
+            ><input
+              id="secret"
+              type="password"
+              maxlength="4096"
+              required
+              autocomplete="current-password"
+          /></label>
+          <div class="actions">
+            <button id="submit">Connect Proton Mail</button>
+          </div>
+        </form>
+        <div class="actions">
+          <button id="adopt" hidden>Use signed-in account</button
+          ><button id="cancel" class="secondary" hidden>Cancel sign-in</button
+          ><button id="logout" class="secondary" hidden>
+            Sign out of Proton
+          </button>
+        </div>
+      </section>
+      <details data-mode="{{auth_mode}}" id="connection">
+        <summary>Connect an MCP client</summary>
+        <label
+          >Connection route
+          <select id="route">
+            <option value="direct">Direct</option>
+            <option value="tunnel">OpenAI tunnel</option>
+          </select></label
+        >
+        <p id="client-help"></p>
+        <code id="client-command" hidden></code>
+        <p>
+          Verify the connection by calling <code>mail_list_folders</code> from
+          your client.
+        </p>
+      </details>
+    </main>
+  </body>
+</html>

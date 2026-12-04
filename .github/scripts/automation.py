@@ -14,7 +14,7 @@ IMAGE_PATHS = {
     "proton-mcp": ("Dockerfile", ".dockerignore", "Cargo.toml", "Cargo.lock", "src/",
                    ".github/actions/build-image/"),
     "proton-bridge": ("deploy/bridge/Dockerfile", "deploy/bridge/.dockerignore",
-                      "deploy/bridge/entrypoint.sh", ".github/actions/build-image/"),
+                      "deploy/bridge/entrypoint.sh", "deploy/bridge/guided/", ".github/actions/build-image/"),
 }
 VERSION_FILE = "deploy/image-versions.json"
 PLUGIN_MANIFEST = "plugins/proton/plugin.json"
@@ -46,7 +46,7 @@ def classify(paths):
         "README.md", "AGENTS.md", "Dockerfile", ".dockerignore")) for p in paths)
     images = [name for name, patterns in IMAGE_PATHS.items()
               if automation or any(matches(p, patterns) for p in paths)
-              or (name == "proton-bridge" and "deploy/bridge/check.py" in paths)]
+              or (name == "proton-bridge" and any(p in paths for p in ("deploy/bridge/check.py", "deploy/bridge/test_guided.py")))]
     return {"rust": rust, "docs": docs, "automation": automation,
             "plugin": automation or any(p.startswith("plugins/") for p in paths),
             "images": {"include": [{"component": name} for name in images]},

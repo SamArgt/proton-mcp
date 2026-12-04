@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS verified
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg debsig-verify \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg debsig-verify libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /package
 # Pin the package and signing material independently; fail before installation.
@@ -18,15 +18,27 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 \
     && cp bridge.pol /etc/debsig/policies/E2C75D68E6234B07/bridge.pol \
     && debsig-verify bridge.deb
 
+# Generate Python stubs from the same upstream release as the verified binary.
+RUN curl --fail --location --proto '=https' --tlsv1.2 \
+      "https://raw.githubusercontent.com/ProtonMail/proton-bridge/${BRIDGE_VERSION}/internal/frontend/grpc/bridge.proto" -o bridge.proto \
+    && echo '4a37280288048518e2a236d205110e94fa2cd073833264760d2828b1ee25f187  bridge.proto' | sha256sum -c - \
+    && mkdir /stubs \
+    && protoc -I. -I/usr/include --python_out=/stubs --grpc_out=/stubs \
+       --plugin=protoc-gen-grpc=/usr/bin/grpc_python_plugin bridge.proto
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 COPY --from=verified /package/bridge.deb /tmp/bridge.deb
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && apt-get update \
-    && apt-get install -y --no-install-recommends /tmp/bridge.deb ca-certificates gnupg pass openssl util-linux \
+    && apt-get install -y --no-install-recommends /tmp/bridge.deb ca-certificates gnupg pass openssl util-linux python3-grpcio python3-protobuf \
     && rm -rf /var/lib/apt/lists/* /tmp/bridge.deb \
     && groupadd --gid 10002 bridge \
     && useradd --uid 10002 --gid 10002 --create-home --home-dir /home/bridge bridge \
-    && chmod 700 /home/bridge
+    && chmod 700 /home/bridge \
+    && install -d -o 10002 -g 10001 -m 2750 /run/guided-mail /run/bridge-control \
+    && touch /run/guided-mail/.volume /run/bridge-control/.volume
+COPY --from=verified /stubs/ /opt/proton-dashboard/
+COPY guided/*.py /opt/proton-dashboard/
 COPY --chmod=755 entrypoint.sh /usr/local/bin/bridge-entrypoint
 ENV HOME=/home/bridge GNUPGHOME=/home/bridge/.gnupg PASSWORD_STORE_DIR=/home/bridge/.password-store
 USER 10002:10002

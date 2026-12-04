@@ -49,6 +49,6 @@ Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the 
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
 | `mail_unavailable` | The mail adapter could not complete its read within the deadline or Bridge is unavailable. | Retry with backoff. Persistent failures need operator diagnosis. |
 
-Tool execution failures set MCP's `isError` indication and include `{"code":"invalid_reference","message":"..."}` in structured content (using the appropriate code from the table). HTTP 401/403 belong to [authentication](authentication.md). Future attachment-content, draft or send tools would require their own contracts.
+Tool execution failures set MCP's `isError` indication and include `{"code":"invalid_reference","message":"..."}` in structured content (using the appropriate code from the table). HTTP 401/403 belong to [authentication](authentication.md).
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail adapter](mail-adapter.md)

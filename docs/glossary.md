@@ -9,13 +9,15 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP | Model Context Protocol, used for tool discovery and calls between an MCP client and the MCP server. |
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
 | Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
-| MCP server | Our Rust application, binary and Compose service named `proton-mcp`. It authorizes calls and exposes the mail tools. |
+| MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
+| Account dashboard | Private web UI for sign-in and status. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
+| Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
 | Mail adapter | The MCP server's Rust module that implements mail operations through IMAP and decodes MIME data. |
 | Proton Mail Bridge (Bridge) | Proton's process that authenticates to Proton Mail, decrypts mail on the deployment host and exposes local IMAP. The Compose service is `bridge`. |
 | Mailbox owner | The identity authorized to access the configured Proton Mail account. The first release serves one mailbox owner. |
-| Operator | The person who deploys the containers and signs in to Bridge. One person can be both operator and mailbox owner. |
+| Operator | The person who deploys the containers and manages Proton sign-in through the dashboard. One person can be both operator and mailbox owner. |
 | Authorization server | The OAuth service that authenticates the mailbox owner and issues OAuth access tokens. The MCP server is the OAuth resource server. |
 | Direct route | The MCP client connects to the MCP server through a local host mapping or a reachable HTTPS reverse proxy. |
 | Tunnel route | The deployment uses OpenAI Secure MCP Tunnel. Its `tunnel-client` service polls OpenAI outbound and forwards requests to the private MCP endpoint. |
@@ -30,7 +32,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | OAuth mode (`oauth`) | The deployment mode in which the MCP server authenticates requests using OAuth access tokens. |
 | PKCE | Proof Key for Code Exchange. It binds an OAuth authorization code to the client that initiated the authorization request. |
 | Bridge credential | The IMAP username and password provided by Bridge. The mail adapter presents it over verified STARTTLS. |
-| Bridge public certificate | The public certificate exported from Bridge and used to verify its local TLS endpoint. Its private key belongs to Bridge. |
+| Bridge public certificate | The public certificate the helper obtains from Bridge and publishes for MCP to verify the local TLS endpoint. Its private key belongs to Bridge. |
 | MCP token | A high-entropy bearer secret verified by the MCP server in static-token mode. |
 | Tunnel runtime key | The credential the tunnel client uses to poll OpenAI. It authenticates the tunnel process to the control plane. |
 | OAuth access token | A credential issued by the authorization server for the MCP endpoint. An access token for this deployment must identify the configured mailbox owner and grant the required scope. |

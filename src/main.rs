@@ -1,3 +1,7 @@
+#[cfg(unix)]
+mod dashboard;
+mod guided;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
@@ -19,10 +23,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the private account dashboard independently of MCP and Bridge.
+    #[cfg(unix)]
+    Dashboard(dashboard::Options),
     /// Serve the four read-only mail tools over Streamable HTTP.
     Serve {
         #[arg(long)]
         config: PathBuf,
+        /// Wait for the Bridge helper to publish a mailbox on this read-only mount.
+        #[arg(long)]
+        guided_mailbox: Option<PathBuf>,
         /// Explicitly select oauth, static-token, or none. There is no fallback.
         #[arg(long)]
         auth_mode: AuthMode,
@@ -48,22 +58,42 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let Command::Serve {
-        config,
-        auth_mode,
-        listen_addr,
-    } = cli.command;
-    let config = Config::load(&config)?;
+    let (config_path, auth_mode, listen_addr, guided_mailbox) = match cli.command {
+        #[cfg(unix)]
+        Command::Dashboard(options) => return dashboard::serve(options).await,
+        Command::Serve {
+            config,
+            auth_mode,
+            listen_addr,
+            guided_mailbox,
+        } => (config, auth_mode, listen_addr, guided_mailbox),
+    };
+    let mut config = Config::load(&config_path)?;
+    if guided_mailbox.is_some() {
+        guided::ensure_key(&config.reference_key_file)?;
+        if let (AuthMode::StaticToken, Some(settings)) = (auth_mode, &config.static_token) {
+            guided::ensure_key(&settings.token_file)?;
+        }
+    }
     let reference_key = config.reference_key()?;
     let auth = Auth::new(
         auth_mode,
         config.mailbox_owner.clone(),
-        config.static_token,
-        config.oauth,
+        config.static_token.take(),
+        config.oauth.take(),
     )
     .await
     .map_err(|error| error.to_string())?;
-    let mail = MailAdapter::new(config.bridge, config.mailbox_owner.clone(), reference_key)?;
+    let (reference_owner, generation) = if let Some(root) = guided_mailbox {
+        let (owner, name) = tokio::select! {
+            result = guided::activate(&mut config, &root) => result?,
+            _ = shutdown_signal() => return Ok(()),
+        };
+        (owner, Some((root, name)))
+    } else {
+        (config.mailbox_owner.clone(), None)
+    };
+    let mail = MailAdapter::new(config.bridge, reference_owner, reference_key)?;
     let shutdown = CancellationToken::new();
     let app = server::router(
         ProtonMcp::new(Arc::new(mail), config.mailbox_owner),
@@ -78,7 +108,16 @@ async fn run(cli: Cli) -> Result<(), String> {
     tracing::info!("MCP server listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            shutdown_signal().await;
+            if let Some((root, name)) = generation {
+                tokio::select! {
+                    _ = shutdown_signal() => {},
+                    _ = guided::wait_for_replacement(&root, &name) => {
+                        tracing::info!("Bridge mailbox settings changed; restarting MCP");
+                    }
+                }
+            } else {
+                shutdown_signal().await;
+            }
             shutdown.cancel();
         })
         .await

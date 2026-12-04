@@ -42,11 +42,33 @@ def check_compose():
     for route in ("direct", "tunnel"):
         for mode in ("oauth", "static-token", "none"):
             env["MCP_AUTH_MODE"] = mode
-            result = subprocess.run(
-                ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml", "-f",
-                 f"compose.{route}.yaml", "config", "--format", "json"],
-                cwd=ROOT / "deploy", env=env, check=True, capture_output=True, text=True)
-            config = json.loads(result.stdout)
+            command = ["docker", "compose", "--env-file", os.devnull, "-f", "compose.yaml",
+                       "-f", f"compose.{route}.yaml"]
+            def render(extra):
+                result = subprocess.run([*command, *extra, "config", "--format", "json"],
+                    cwd=ROOT / "deploy", env=env, check=True, capture_output=True, text=True)
+                return json.loads(result.stdout)
+            guided = render(["-f", "compose.dashboard.yaml"])["services"]
+            ui = guided["dashboard"]
+            assert ui["image"] == guided["proton-mcp"]["image"]
+            assert ui["command"] == ["dashboard"] and ui["read_only"]
+            assert set(ui["networks"]) == {"admin"} and not ui.get("depends_on")
+            assert [(p["host_ip"], p["target"]) for p in ui["ports"]] == [("127.0.0.1", 8766)]
+            assert ui["environment"]["MCP_AUTH_MODE"] == mode
+            assert [(v["source"], v["read_only"]) for v in ui["volumes"]] == [("dashboard-control", True)]
+            assert guided["bridge"]["command"] == ["--dashboard"]
+            assert {v["source"] for v in guided["bridge"]["volumes"]} == {"bridge-home", "guided-mail", "dashboard-control"}
+            mcp = guided["proton-mcp"]
+            assert mcp["command"][-2:] == ["--auth-mode", mode] and "--guided-mailbox" in mcp["command"]
+            assert mcp["network_mode"] == "service:bridge" and not mcp.get("ports")
+            assert [(v["target"], v.get("read_only", False)) for v in mcp["volumes"]] == [
+                ("/etc/proton-mcp", False), ("/run/mcp-config.toml", True), ("/run/guided-mail", True)]
+            admin_ports = guided["bridge"].get("ports", [])
+            assert [p["target"] for p in admin_ports] == ([8765] if route == "direct" else [])
+            if route == "tunnel":
+                assert [v["target"] for v in guided["tunnel-client"]["volumes"]] == ["/run/tunnel-secrets"]
+            print(f"Checked dashboard + {route} + {mode}: admin network, ports and credential mounts.")
+            config = render([])
             services = config["services"]
             assert set(services) == ({"bridge", "proton-mcp"} if route == "direct" else
                                      {"bridge", "proton-mcp", "tunnel-client"})

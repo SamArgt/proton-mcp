@@ -9,7 +9,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 proton-mcp \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin proton-mcp
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin proton-mcp \
+    && install -d -o 10001 -g 10001 -m 700 /etc/proton-mcp \
+    && touch /etc/proton-mcp/.volume
 COPY --from=build /build/target/release/proton-mcp /usr/local/bin/proton-mcp
 USER 10001:10001
 ENTRYPOINT ["proton-mcp"]

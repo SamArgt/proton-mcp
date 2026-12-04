@@ -1,0 +1,139 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f4;
+  --card: #fff;
+  --ink: #192a24;
+  --line: #cdd8d1;
+  --accent: #205c46;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+}
+main {
+  max-width: 680px;
+  margin: auto;
+  padding: 2rem 1.25rem 4rem;
+}
+header,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+.mark {
+  background: var(--accent);
+  color: white;
+  font-weight: 800;
+  padding: 0.12rem 0.58rem;
+  border-radius: 0.45rem;
+}
+h1 {
+  font-size: clamp(2rem, 6vw, 2.7rem);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+  margin: 2.5rem 0 1.35rem;
+}
+section,
+details {
+  padding: 1.25rem 1.45rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--card);
+  margin: 0.85rem 0;
+}
+h2,
+summary {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin: 0;
+}
+dl {
+  margin: 0.5rem 0 0;
+}
+dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1em;
+  padding: 0.6rem 0;
+}
+dl div + div {
+  border-top: 1px solid var(--line);
+}
+dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+}
+label {
+  display: block;
+  font-weight: 550;
+  margin: 0.75rem 0;
+}
+input,
+button {
+  font: inherit;
+  border-radius: 0.4rem;
+}
+input {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.55rem;
+  border: 1px solid var(--line);
+}
+button {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: white;
+  padding: 0.5rem 0.85rem;
+  cursor: pointer;
+}
+.secondary {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--line);
+}
+button:disabled {
+  opacity: 0.55;
+}
+.actions {
+  flex-wrap: wrap;
+}
+summary {
+  cursor: pointer;
+}
+[hidden] {
+  display: none !important;
+}
+code {
+  overflow-wrap: anywhere;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141c19;
+    --card: #1d2722;
+    --ink: #e7eee9;
+    --line: #415147;
+    --accent: #327658;
+  }
+}
+
+#client-command {
+  display: block;
+  white-space: pre-wrap;
+  padding: 0.75rem;
+  background: var(--bg);
+}
+select {
+  font: inherit;
+  margin-left: 0.4rem;
+}

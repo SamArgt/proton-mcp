@@ -1,49 +1,61 @@
 # Architecture
 
-The first release gives one mailbox owner remote, read-only access to one Proton Mail account. This repository owns the Rust MCP server and the Codex plugin. Proton Mail Bridge handles the Proton session, encryption and mailbox synchronization. Codex and other authorized MCP clients can use the same MCP endpoint.
+One deployment serves one Proton Mail account through four read-only MCP tools. Rust handles HTTP, authorization and IMAP access. Proton Mail Bridge owns the Proton session, decryption and synchronization.
+
+## Runtime architecture
+
+Each service runs in its own container. The direct and tunnel paths are deployment alternatives.
 
 ```mermaid
 flowchart TD
-    Client["MCP client"] -->|Direct HTTPS| Edge["Reverse proxy"]
-    Client -->|Tunnel connection| Hosted["OpenAI tunnel endpoint"]
-    Client -. OAuth login .-> Auth["Authorization server"]
-    subgraph Pair["Shared network namespace"]
-        Tunnel["Optional tunnel client"]
-        Server["Rust MCP server"]
-        Bridge["Proton Mail Bridge"]
-        Tunnel -->|Loopback HTTP| Server
-        Server -->|IMAP with STARTTLS| Bridge
+    Browser["Operator browser"]
+    Client["MCP client"]
+    Hosted["OpenAI tunnel endpoint"]
+    subgraph Host["Docker host"]
+        UI["dashboard container"]
+        subgraph Net["Shared network namespace"]
+            MCP["proton-mcp container"]
+            Bridge["bridge container"]
+            Tunnel["tunnel-client container, when enabled"]
+        end
     end
+    Browser -->|Private admin route on port 8766| UI
+    UI -->|Login and status over Unix socket| Bridge
+    Client -->|Direct route| MCP
+    Client -->|Tunnel route| Hosted
     Tunnel -->|Outbound HTTPS polling| Hosted
-    Edge --> Server
-    Server -. Signing keys .-> Auth
-    Bridge --> Proton["Proton Mail"]
-    Bridge --> Volume["Bridge volume"]
+    Tunnel -->|Loopback HTTP on port 8765| MCP
+    MCP -->|IMAP with verified STARTTLS| Bridge
+    Bridge -->|Account and mail sync| Proton["Proton Mail"]
 ```
 
-Choose one route and one MCP authentication mode. On the direct route the MCP client reaches a host mapping, typically behind HTTPS for remote access. The tunnel route adds an outbound tunnel client and keeps the MCP listener on loopback. The authorization server participates only in OAuth mode. In static-token mode the MCP server verifies one shared credential. In no-auth mode it selects the configured mailbox owner and grants the four read-only operations to any caller with access to the listener. All three modes use the same mail adapter, Bridge login and signed references. [Variant matrix and configuration](deployment.md#choose-a-variant)
+| Service | Image | Process |
+|---|---|---|
+| `dashboard` | `proton-mcp` | `proton-mcp dashboard` serves the private Axum UI. |
+| `proton-mcp` | `proton-mcp` | `proton-mcp serve` exposes the MCP endpoint. |
+| `bridge` | `proton-bridge` | Proton Mail Bridge and the Python login helper communicate over authenticated gRPC. |
+| `tunnel-client` | `ghcr.io/openai/tunnel-client` | Forwards hosted requests to MCP when the tunnel route is selected. |
 
-## Where data lives
+## Access boundaries
 
-| Data | Location and lifetime |
+The dashboard opens independently of Bridge and MCP. It trusts its private operator route and uses a restricted Unix socket for login/status actions. Bridge publishes the IMAP credential and public certificate to a volume mounted read-only by MCP. [Dashboard behavior](guided-setup.md)
+
+The direct route exposes MCP on host loopback, with HTTPS proxy access when configured. The tunnel route uses outbound polling. MCP independently enforces the selected mode. OAuth validates an external authorization server’s tokens and owner binding, static-token checks the deployment’s generated bearer token, and no-auth grants access to callers on the route. [Deployment variants](deployment.md#choose-a-variant) · [Authentication](authentication.md)
+
+## State ownership
+
+| State | Owner and lifetime |
 |---|---|
-| Proton session, keychain and synchronized mail | Bridge manages these in the Bridge volume across container restarts. |
-| Bridge credential, Bridge public certificate and reference key | Provisioned by the operator and mounted for the MCP server. Stable reference keys let valid references survive an MCP server restart. |
-| Fetched headers and decoded text | In MCP server memory during a call. Fields returned to the MCP client are visible to the client and the model processing them. |
-| Message references and cursors | Returned to the MCP client and verified on subsequent calls. The MCP server needs no application database for the read-only release. |
+| Proton session, keychain, cache and account/certificate binding | Bridge, persisted in `bridge-home`. |
+| Published IMAP credential, port and public certificate | Bridge login helper writes `guided-mail`. MCP loads one complete snapshot. |
+| MCP token and reference key | MCP generates and reuses them in `guided-keys`. |
+| Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. |
+| References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 
-## Deployment acceptance milestones
+Credential or port changes trigger an MCP restart. Persistent keys preserve valid references across normal restarts. [Backups and recovery](deployment.md#recovery-and-backups)
 
-The repository implements the four tools, all three authentication modes, Dockerfiles for the MCP server and Bridge, and a configurable direct plugin package. Unit and synthetic IMAP/HTTP tests run without Proton credentials. The following checks require a provisioned deployment and remain separate from those automated tests.
+## Verification
 
-1. **Mail adapter.** Read a synthetic unread message with a non-ASCII subject and a PDF attachment. On a provisioned test account, repeat after a Bridge restart and verify the message remains unread.
-2. **Remote MCP server.** Connect from another machine, discover the four tools, paginate a search and read one result. Exercise a stale message reference, an unavailable Bridge and the selected mode’s access checks.
-3. **Codex plugin.** Use a fresh client connection and repeat the same lookup across both routes. Exercise owner rejection with OAuth, missing credentials with static-token mode, and the intended access boundary with no-auth mode.
+The repository implements the dashboard, four mail tools, three auth modes, Compose variants and Codex plugin template. Synthetic tests cover their local contracts. Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. [Acceptance checks](deployment.md#cold-restart-test)
 
-## Extending the system
-
-A future Calendar or Drive module can register its own tools and scopes in the same MCP server. Give each service its own data-access implementation and credentials. A read-only Calendar module could consume an explicitly shared calendar feed. A Drive module would need a separate SDK and session integration. [Calendar sharing](https://proton.me/support/share-calendar-via-link) · [Proton Drive SDK](https://github.com/ProtonDriveApps/sdk)
-
-Drafts and sending would introduce distinct `mail.draft` and `mail.send` permissions. Sending also needs approval bound to the exact draft, sender and recipients, plus a durable operation ledger for ambiguous SMTP outcomes. For a second mailbox owner, the simplest initial topology is another isolated deployment. Sharing one instance among owners would require separate provisioning and routing.
-
-[Documentation index](README.md) · [Shared glossary](glossary.md) · [Deployment and recovery](deployment.md)
+[Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tools](mail-tools.md)

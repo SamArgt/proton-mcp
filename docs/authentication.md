@@ -1,10 +1,12 @@
 # Authentication and owner binding
 
-The operator signs in to Proton through Bridge once. Independently, the operator selects `oauth`, `static-token` or `none` for the MCP server. Each mode can use the direct route or tunnel route. Configure exactly one mode at startup. Missing or invalid settings for that mode fail startup. An authentication failure must never fall back to another mode.
+The operator signs in to Proton through the dashboard. Bridge persists that session. MCP independently enforces `oauth`, `static-token` or `none` on the selected direct or tunnel route. Missing or invalid configuration for the selected mode fails startup.
+
+The account dashboard trusts its private operator route in all three modes. Any browser on that route can manage Bridge login. The [deployment guide](deployment.md#quickstart) covers local dashboard access through the laptop's loopback interface.
 
 | Credential | Presented by | Accepted by | Purpose |
 |---|---|---|---|
-| Proton sign-in details and second factor | Operator during interactive setup | Proton through Bridge | Establish the Proton session persisted in the Bridge volume in every variant. |
+| Proton sign-in details and second factor | Operator in the dashboard | Proton through Bridge | Establish the Proton session persisted in the Bridge volume in every variant. |
 | Bridge credential | Mail adapter after verified STARTTLS | Bridge IMAP listener | Access the configured Proton Mail account. |
 | MCP token | Direct MCP client or tunnel client | MCP server in static-token mode | Authenticate one shared credential mapped to the configured mailbox owner and `mail.read`. |
 | OAuth access token | MCP client, forwarded on the tunnel route | MCP server in OAuth mode | Establish the mailbox owner and permitted scopes for this request. |
@@ -16,7 +18,7 @@ Select `none` explicitly. Each request uses the configured mailbox owner and a f
 
 ## Static-token mode
 
-Select `static-token` and provision a dedicated high-entropy MCP token of at least 32 ASCII bearer characters. `openssl rand -hex 32` produces a suitable value. The file may end with a newline; other whitespace is rejected. Validate it in constant time on every MCP request. Missing or incorrect credentials yield 401 with a Bearer challenge. In this mode there is no OAuth discovery metadata. On the direct route, configure Codex with the token via its environment. On the tunnel route, the tunnel client supplies the local bearer header, so ChatGPT can use **No authentication**. This token identifies the connection, and every user able to invoke it shares the same permissions. Rotate it at both ends. [Deployment credentials](deployment.md#provision-the-images-and-files) · [Direct Codex connection example](codex-plugin.md#direct-connection-for-the-private-pilot)
+MCP generates a random 64-character hexadecimal token on first start and reuses it from `guided-keys`. Authentication compares it in constant time on every MCP request. Missing or incorrect tokens yield 401 with a Bearer challenge. The token grants the deployment’s fixed `mail.read` policy. Direct clients receive it through their credential configuration. On the tunnel route, the tunnel client supplies it as a local authorization header. [Client setup](codex-plugin.md#direct-connection-for-the-private-pilot) · [Tunnel setup](deployment.md#secure-mcp-tunnel-setup)
 
 ## OAuth mode
 
@@ -35,6 +37,6 @@ OAuth verification, including waiting for a key refresh, has a 12-second per-req
 
 On the tunnel route, the tunnel client forwards MCP discovery and the OAuth bearer. Keep the browser login endpoint reachable, configure the discovery origins, and match the issuer’s token audience to the resource advertised through the hosted connection. [Tunnel OAuth settings](deployment.md#secure-mcp-tunnel-setup)
 
-A successful OAuth login grants access to the already provisioned mailbox through the owner binding. A second installation of the Codex plugin does not create another Bridge account. Select one auth mode per deployment and reject invalid configuration at startup.
+A successful OAuth login grants access to the deployment’s connected mailbox through its owner binding.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [MCP server](mcp-server.md)

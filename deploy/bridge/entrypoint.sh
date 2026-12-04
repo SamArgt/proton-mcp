@@ -6,8 +6,8 @@ fail() { echo "Bridge wrapper: $1" >&2; exit 1; }
 binary=/usr/lib/protonmail/bridge/bridge
 case "${1:-}" in
     --version) exec "$binary" --version ;;
-    ''|--cli|--check-keychain|--export-cert) ;;
-    *) fail 'supported modes: --cli, --check-keychain, --export-cert, --version, or no arguments' ;;
+    ''|--dashboard|--cli|--check-keychain|--export-cert) ;;
+    *) fail 'supported modes: --dashboard, --cli, --check-keychain, --export-cert, --version, or no arguments' ;;
 esac
 [ "$#" -le 1 ] || fail 'only one mode is allowed'
 [ -w /home/bridge ] || fail 'the Bridge volume must be writable by UID/GID 10002:10002'
@@ -44,6 +44,7 @@ case "${1:-}" in
     --export-cert)
         [ -f /home/bridge/export/cert.pem ] || fail 'use cert export in the Bridge CLI and choose /home/bridge/export first'
         openssl x509 -in /home/bridge/export/cert.pem -outform PEM ;;
+    --dashboard) exec python3 -B /opt/proton-dashboard/helper.py ;;
     --cli) exec "$binary" --cli --log-level panic ;;
     '')
         # Invoke the packaged binary directly, never a downloaded launcher update.

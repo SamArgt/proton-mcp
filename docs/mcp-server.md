@@ -7,6 +7,8 @@
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | Parse CLI arguments, construct dependencies, start the HTTP listener and manage shutdown. |
+| `src/dashboard/` | Separate Axum command serving the private UI and constrained Bridge operations over a Unix socket. |
+| `src/guided.rs` | Generate persistent MCP keys, load the published Bridge snapshot and detect replacement snapshots. |
 | `src/config.rs` | Load configuration and secret files and validate startup settings. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
@@ -22,7 +24,7 @@ The transport uses stateless requests and JSON responses; callers do not need a 
 
 ## Request lifecycle
 
-1. **Start up.** Require an explicit `--auth-mode oauth|static-token|none`, read the route’s `PROTON_MCP_LISTEN_ADDR`, and validate Bridge settings, common secrets and inputs for the selected mode before serving. Missing or unknown modes fail startup. Never fall back to no-auth mode on a validation error. A configuration error should say which setting failed without printing its value.
+1. **Start up.** Compose supplies the auth mode, listener and mailbox snapshot path. Generate missing MCP keys and validate the selected auth configuration. Wait for the first published mailbox, then load its credential and certificate before binding MCP. A replacement snapshot triggers shutdown so Compose restarts MCP with the new settings. Configuration errors identify the failed setting without exposing its value.
 2. **Resolve access.** In OAuth and static-token modes, Axum middleware checks the bearer credential and owner binding for each request. In no-auth mode it attaches the configured mailbox owner and fixed read-only permissions. Caller-supplied identity headers and tool arguments cannot change this selection. Tool discovery advertises schemas without opening an IMAP session.
 3. **Dispatch.** A `tools/call` request names a tool and supplies arguments. Deserialize into its typed input, enforce limits and `mail.read`, and pass the resolved mailbox owner to the mail adapter. No tool accepts identity or network configuration in its arguments.
 4. **Read.** The mail adapter acquires a permit, opens a verified IMAP session and executes the operation within the request deadline. The handler awaits that work within the request lifetime so cancellation discards the session.

@@ -52,6 +52,29 @@ try:
     docker("stop", "-t", "10", name)
     assert json.loads(docker("inspect", name))[0]["State"]["ExitCode"] != 137, "daemon needed SIGKILL"
     assert run(image, "--check-keychain") == "Bridge keychain ready"
+    # Exercise the actual pinned Linux gRPC handshake with an empty offline mailbox.
+    docker("rm", name)
+    check_file = Path(__file__).with_name("test_guided.py").resolve()
+    run("-e", "PYTHONPATH=/opt/proton-dashboard", "-v", str(check_file) + ":/tmp/test_guided.py:ro",
+        "--entrypoint", "python3", image, "-B", "/tmp/test_guided.py")
+    docker("run", "-d", "--name", name, "--init", "--platform", "linux/amd64",
+           "--network", "none", "-v", volume + ":/home/bridge", image, "--dashboard")
+    probe = (
+        "import json,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
+        "s.connect('/run/bridge-control/control.sock'); s.sendall(b'{\"action\":\"status\"}\\n'); "
+        "print(json.loads(s.makefile().readline())['status']['account'])"
+    )
+    for _ in range(60):
+        result = subprocess.run(["docker", "exec", "--user", "10001:10001", name,
+                                 "python3", "-c", probe], capture_output=True, text=True, timeout=6)
+        if result.returncode == 0 and result.stdout.strip() == "signed_out":
+            break
+        if docker("inspect", "-f", "{{.State.Running}}", name) != "true":
+            raise AssertionError("guided Bridge exited before the desktop handshake completed")
+        time.sleep(1)
+    else:
+        raise AssertionError("guided Bridge did not expose signed-out status to dashboard UID")
+    docker("stop", "-t", "15", name)
     # Deliberately break only this disposable test volume; startup must fail closed.
     run("--entrypoint", "sh", image, "-c", 'rm -f "$GNUPGHOME"/private-keys-v1.d/*')
     broken = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64",

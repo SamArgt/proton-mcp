@@ -12,6 +12,7 @@ on:
       - deploy/bridge/Dockerfile
       - deploy/bridge/.dockerignore
       - deploy/bridge/entrypoint.sh
+      - deploy/bridge/guided/**
       - deploy/image-versions.json
       - .github/workflows/release.yml
       - .github/actions/build-image/**

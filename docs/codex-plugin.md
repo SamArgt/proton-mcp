@@ -41,7 +41,7 @@ The adjacent [mcp.json](../plugins/proton/mcp.json) is a **direct OAuth** templa
 
 The [repository marketplace](../.agents/plugins/marketplace.json) registers plugin name `proton`, path `./plugins/proton`, category `Productivity`, installation policy `AVAILABLE` and authentication policy `ON_INSTALL`. The plugin package can be versioned separately from compatible MCP server releases. [OpenAI plugin packaging and marketplace format](https://developers.openai.com/plugins/build/plugins)
 
-PRs changing files under `plugins/proton/` must increment the manifest's stable `major.minor.patch` version and keep the JSON example above synchronized. CI rejects unchanged or decreased versions when the packaged content changes. A new package needs a valid initial version. Changes only to external documentation, the marketplace entry or a compatible server do not require a plugin version bump. [Version gate](ci-releases.md#plugin-version-gate)
+Package edits require a version bump and synchronized JSON examples. [Version gate](ci-releases.md#plugin-version-gate)
 
 ## Match the plugin to the deployment
 
@@ -56,7 +56,7 @@ For a deployment-specific marketplace entry choose a connection policy appropria
 
 ## Direct connection for the private pilot
 
-Once the MCP server is deployed in static-token mode, make the MCP token available to the local Codex process through `PROTON_MCP_TOKEN` and substitute the reachable HTTPS URL below. This tests the MCP endpoint before packaging the Codex plugin.
+After dashboard sign-in, open **Connect an MCP client** for the local Codex command and generated token. For a remote client, use the reachable HTTPS URL and supply the token through that client’s environment.
 
 ```sh
 codex mcp add proton --url https://proton.example.com/mcp \
@@ -67,7 +67,7 @@ A local Codex process can use an endpoint reachable over a LAN or VPN. A hosted 
 
 ## Installation and verification
 
-1. Select the route and auth mode using the [deployment matrix](deployment.md#choose-a-variant). For OAuth, configure the authorization server for the target MCP client.
+1. Connect the Proton account in the dashboard and select the client settings for your deployment. [Route and auth modes](deployment.md#choose-a-variant)
 2. Replace the template endpoint and auth declaration before installing. Use a fresh profile. Install the direct package from the repository marketplace or install the private plugin created from the selected tunnel. Complete the credential step for that variant.
 3. In a new conversation, request the filename on a known invoice. Verify that the client discovers the four tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone.
 4. Exercise the [acceptance checks](deployment.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
