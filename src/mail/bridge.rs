@@ -415,6 +415,69 @@ impl MailAdapter {
         })
         .await
     }
+
+    pub async fn get_attachment(&self, input: PartInput) -> Result<AttachmentFile, MailError> {
+        self.bounded(self.fetch_attachment(input)).await
+    }
+
+    pub async fn read_attachment(&self, input: PartInput) -> Result<AttachmentPreview, MailError> {
+        self.bounded(async {
+            let file = self.fetch_attachment(input).await?;
+            attachment::preview(file, &self.limits.settings).await
+        })
+        .await
+    }
+
+    async fn fetch_attachment(&self, input: PartInput) -> Result<AttachmentFile, MailError> {
+        let (folder, generation, uid, path) = self.references.part(&input.part_ref)?;
+        let limits = &self.limits.settings;
+        let mut session = self.connect().await?;
+        check_generation(&mut session, &folder, generation).await?;
+        let entry = fetch_one(&mut session, uid, "(UID BODYSTRUCTURE)").await?;
+        let parts =
+            mime::parts_configured(entry.bodystructure().ok_or(MailError::Unavailable)?, limits)?;
+        let part = parts
+            .into_iter()
+            .find(|p| p.attachment && p.path_string() == path)
+            .ok_or(MailError::InvalidReference)?;
+        if part.size as usize > limits.attachment_fetch_bytes {
+            return Err(MailError::AttachmentTooLarge);
+        }
+        let header_bytes = limits.header_bytes;
+        // Request one extra byte so a lying BODYSTRUCTURE cannot silently produce a partial file.
+        let fetch_bytes = part.size as usize + 1;
+        let entry = fetch_one(
+            &mut session,
+            uid,
+            &format!(
+                "(UID BODY.PEEK[{path}.MIME]<0.{header_bytes}> BODY.PEEK[{path}]<0.{fetch_bytes}>)"
+            ),
+        )
+        .await?;
+        let headers = entry
+            .section(&SectionPath::Part(
+                part.path.clone(),
+                Some(MessageSection::Mime),
+            ))
+            .ok_or(MailError::Unavailable)?;
+        let body = entry
+            .section(&SectionPath::Part(part.path, None))
+            .ok_or(MailError::Unavailable)?;
+        if headers.len() >= header_bytes || body.len() != part.size as usize {
+            return Err(MailError::InvalidAttachment);
+        }
+        let (bytes, charset) = attachment::decode(headers, body, limits.attachment_decoded_bytes)?;
+        Ok(AttachmentFile {
+            uri: attachment_uri(&input.part_ref),
+            part_ref: input.part_ref,
+            filename: mime::filename(headers),
+            mime_type: part.mime_type,
+            size_bytes: bytes.len(),
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            bytes,
+            charset,
+        })
+    }
 }
 
 async fn check_generation(

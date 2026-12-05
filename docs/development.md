@@ -1,5 +1,9 @@
 # Development tools
 
+## PDF extraction runtime
+
+PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. Linux PDF workers enforce an address-space limit; macOS workers enforce CPU, wall-time and output limits. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads)
+
 ## Install MCP Inspector
 
 The official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is a local development dependency in [package.json](../package.json). It provides a browser UI and CLI for inspecting tool schemas and calling the MCP server. Node and Inspector are not needed to build the Rust binary or run the deployment images.
@@ -55,7 +59,7 @@ npm run inspector -- --config deploy/private/inspector.json
 
 Open the local URL printed by Inspector, select `proton` and connect. The `http` transport means **Streamable HTTP**. Inspector reads this session configuration without rewriting it. Keep Inspector on its default loopback listener with its own authentication enabled; its UI/API credential is separate from the MCP token.
 
-Inspect the **Tools** list. It should contain `mail_list_folders`, `mail_search`, `mail_read` and `mail_list_attachments`. Discovery checks the connection and authorization without accessing IMAP. To verify the provisioned test mailbox, call `mail_list_folders` with `{}`, then follow the [mail tool contract](mail-tools.md) with synthetic test messages. Keep mailbox results out of fixtures, screenshots and logs.
+Inspect the **Tools** list. It should contain `mail_list_folders`, `mail_search`, `mail_read`, `mail_list_attachments`, `mail_read_attachment` and `mail_get_attachment`. The resource templates list includes `proton-mail://attachment/{part_ref}`. Discovery checks the connection and authorization without accessing IMAP. To verify the provisioned test mailbox, call `mail_list_folders` with `{}`, then follow the [mail tool contract](mail-tools.md) with synthetic test messages. Verify a downloaded synthetic attachment's SHA-256, its preview and preserved unread status. Keep mailbox results out of fixtures, screenshots and logs.
 
 Stop Inspector with **Ctrl-C**. The Compose stack continues running independently.
 

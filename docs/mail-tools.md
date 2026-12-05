@@ -1,6 +1,6 @@
 # Mail tool contract
 
-These are the public inputs, outputs and error codes. All four tools require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
+These are the public inputs, outputs and error codes. All six tools and attachment resource reads require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
 
 | Tool | Input fields | Result fields |
 |---|---|---|
@@ -8,6 +8,8 @@ These are the public inputs, outputs and error codes. All four tools require `ma
 | `mail_search` | Optional `query`, `folder_ref` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | `messages[]` with `message_ref`, `sender`, `subject` and `received_at`. An optional `next_cursor` continues the search. Indexed searches also return `index` coverage and optional per-message `snippet`. |
 | `mail_read` | Required `message_ref`. | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. |
 | `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
+| `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
+| `mail_get_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes` and `sha256`, plus an embedded binary MCP resource containing the complete original file. |
 
 A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to `mail.default_page_size` (20) and accepts 1 through `mail.max_page_size` (50 by default). A continuation repeats the original folder, query and filters.
 
@@ -51,6 +53,39 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 
 Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. This search returns headers; an indexed search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
 
+## Attachment reading and downloads
+
+First call `mail_list_attachments` with a message reference. It returns metadata and MCP `resource_link` content blocks without fetching attachment bodies. Each resource URI has the form `proton-mail://attachment/<part_ref>`. These URIs identify authenticated MCP resources, not public web links; the reference alone does not grant access.
+
+Pass the returned `part_ref` unchanged to either new tool:
+
+```json
+{"part_ref":"example-part-ref"}
+```
+
+`mail_read_attachment` supports `text/*`, JSON, XML, XHTML, PNG, JPEG, GIF, WebP and PDF text layers. Text uses the declared charset, defaulting to UTF-8. HTML/XHTML is converted to text without loading external content. Images are returned as MCP image blocks; rendering depends on the client. PDF extraction uses the local Poppler `pdftotext` executable. An empty PDF text layer sets `needs_ocr: true`; OCR is not implemented, and partially scanned PDFs may still contain unread visual content even when that flag is false. DOCX, archives and other formats return `unsupported_attachment` and remain available through `mail_get_attachment`.
+
+`mail_get_attachment` decodes MIME transfer encoding without changing the original file bytes or its character encoding. The embedded resource uses `blob` for base64 transport and includes the MIME type and resource URI. The structured result contains metadata, not another copy of the binary payload. `sha256` is the lowercase hexadecimal SHA-256 of the decoded original file. Filenames are untrusted metadata: clients choose a destination and sanitize filenames when saving. The server never accepts a destination path or writes attachments to persistent storage.
+
+Defaults are 3 MiB transferred MIME body, 2 MiB decoded file and 64 KiB preview text. PDF extraction has a 10-second wall/CPU limit and a 512 MiB address-space limit on Linux. All work, including waiting for the shared semaphore, also fits the normal 30-second mail deadline. Set the `mail.attachment_*` values in [config.example.toml](../deploy/config.example.toml); the shared wire budget must leave room for protocol and MIME headers. MCP base64 output is approximately one third larger than the decoded file. Complete-file retrieval fails on excessive size or an incomplete transfer; it never returns a truncated file. Only text previews may set `truncated: true`.
+
+### Attachment resources
+
+The server advertises the `resources` capability and the `proton-mail://attachment/{part_ref}` template. `resources/list` returns an empty list; discover individual attachments through `mail_list_attachments`. There are no resource subscriptions. `resources/read` retrieves the same original bytes as `mail_get_attachment` over the authenticated MCP connection:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "resources/read",
+  "params": {"uri": "proton-mail://attachment/example-part-ref"}
+}
+```
+
+This example shows the method and parameters; clients supply their negotiated protocol metadata. Resource reads revalidate permission, reference type/owner, folder generation and MIME part, and use the same size limits and cancellation handling as tool calls. Resource results use private cache scope with a zero freshness lifetime. Invalid, stale or missing references and excessive size produce JSON-RPC `-32602`; backend failures use `-32603`. Error `data.code` carries the stable mail error code below.
+
+The client saves the bytes or presents its own download UI. The server does not implement an MCP Apps download widget or public HTTP download endpoint. Direct/tunnel client support for resource reads, embedded blobs, image previews, PDF extraction results and local file saving must be verified with a provisioned test deployment. [Official MCP content types](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-result) · [Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources)
+
 ## Failure behavior
 
 | Tool error code | Meaning | MCP client action |
@@ -62,6 +97,10 @@ Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the 
 | `index_unavailable` | Indexing is disabled, not ready, at capacity or unavailable. | Check index status and configuration; retry after recovery. |
 | `search_too_broad` | The indexed match snapshot exceeds its configured result budget. | Narrow the text query. |
 | `cursor_expired` | The indexed search session expired, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
+| `attachment_too_large` | Attachment transfer or decoded file size exceeds its configured limit. | Use another mail client or ask the operator to review the limits. |
+| `unsupported_attachment` | Reading this format or character encoding is unsupported. | Retrieve the original with `mail_get_attachment`. |
+| `invalid_attachment` | MIME transfer decoding failed, transfer length disagrees with BODYSTRUCTURE, or content is invalid. | Retrieve through another mail client; never treat partial bytes as a complete file. |
+| `extraction_unavailable` | PDF extractor is missing, failed, or exceeded its time/memory limits. | Check the local Poppler installation/limits, or retrieve the original file. |
 | `mail_unavailable` | The mail adapter could not complete its read within the deadline or Bridge is unavailable. | Retry with backoff. Persistent failures need operator diagnosis. |
 
 Tool execution failures set MCP's `isError` indication and include `{"code":"invalid_reference","message":"..."}` in structured content (using the appropriate code from the table). HTTP 401/403 belong to [authentication](authentication.md).

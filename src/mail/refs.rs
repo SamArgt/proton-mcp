@@ -128,6 +128,29 @@ impl References {
             _ => Err(MailError::InvalidReference),
         }
     }
+
+    pub fn part(&self, input: &str) -> Result<(String, u32, u32, String), MailError> {
+        match self.verify(input)? {
+            Reference::Part {
+                folder,
+                generation,
+                uid,
+                path,
+            } if uid > 0
+                && generation > 0
+                && !path.is_empty()
+                && path.split('.').all(|segment| {
+                    segment.bytes().all(|b| b.is_ascii_digit())
+                        && segment
+                            .parse::<u32>()
+                            .is_ok_and(|n| n > 0 && n.to_string() == segment)
+                }) =>
+            {
+                Ok((folder, generation, uid, path))
+            }
+            _ => Err(MailError::InvalidReference),
+        }
+    }
 }
 
 #[cfg(test)]

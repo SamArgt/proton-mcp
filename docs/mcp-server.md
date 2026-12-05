@@ -12,7 +12,7 @@
 | `src/config.rs` | Load configuration and secret files and validate startup settings. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
-| `src/mcp.rs` | Register the four tools, expose typed schemas and map Rust results into MCP structured results and tool errors. |
+| `src/mcp.rs` | Register six tools and attachment resources, expose typed schemas and map Rust results into structured metadata, content blocks and tool/resource errors. |
 | `src/index.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/migrations.rs` and `src/index/migrations/` | Validate existing index schemas and account binding, then apply embedded versioned SQL migrations atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
@@ -22,6 +22,7 @@
 | `src/mail/tls.rs` | Verify exact Bridge certificate pins, names, validity, usage and TLS signatures. |
 | `src/mail/wire.rs` | Bound IMAP protocol lines, declared literals and nesting before parsing. |
 | `src/mail/mime.rs` | Select MIME parts, decode bounded text and extract attachment metadata. |
+| `src/mail/attachment.rs` | Decode original attachment bytes and produce bounded text, image and PDF previews. |
 
 The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited by `http.max_request_body_bytes` (64 KiB by default). Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment.md#direct-route-setup).
 
@@ -34,5 +35,7 @@ The transport uses stateless requests and JSON responses; callers do not need a 
 5. **Respond.** Return the documented fields in MCP structured content. A completed search with zero matches is a successful result. A backend failure is a tool error. Record duration, tool name, result count and error class. Keep subjects, addresses, bodies, filenames, search terms and credentials out of logs. The binary enables only sanitized `proton_mcp=info` events and disables dependency logging; `RUST_LOG` does not override this filter.
 
 HTTP authentication failures, MCP protocol errors and mail tool errors have different consumers. The [authentication page](authentication.md) defines HTTP responses. The SDK handles malformed MCP requests and unknown methods. The [mail tool contract](mail-tools.md) defines the tool-level errors callers can act on.
+
+Attachment `resources/read` requests apply the same authorization and cancellation boundary as tool calls, then invoke the same complete-file retrieval path. Resource discovery never scans IMAP: a template is advertised and individual links come from attachment listings. Binary resources contain MIME-decoded bytes encoded as base64, while readable previews use text or image content. Resource errors use JSON-RPC errors with stable mail codes in `data.code`. The client owns file saving; no public download route is added.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail adapter](mail-adapter.md)

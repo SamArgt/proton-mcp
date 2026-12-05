@@ -26,6 +26,14 @@ struct State {
     delay: AtomicBool,
     fetch_started: AtomicUsize,
     active: AtomicUsize,
+    attachment: Mutex<Option<TestAttachment>>,
+}
+
+#[derive(Clone)]
+struct TestAttachment {
+    structure: String,
+    headers: String,
+    body: String,
 }
 struct Fixture {
     adapter: MailAdapter,
@@ -89,6 +97,7 @@ impl Fixture {
             delay: AtomicBool::new(false),
             fetch_started: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
+            attachment: Mutex::new(None),
         });
         let server_state = state.clone();
         let task = tokio::spawn(async move {
@@ -110,6 +119,37 @@ impl Fixture {
     }
     fn commands(&self) -> Vec<String> {
         self.state.commands.lock().unwrap().clone()
+    }
+    fn set_attachment(&self, mime: &str, encoding: &str, body: &str) {
+        let (ty, sub) = mime.split_once('/').unwrap();
+        let structure = STRUCTURE
+            .replace("\"APPLICATION\" \"PDF\"", &format!("\"{ty}\" \"{sub}\""))
+            .replace(
+                "\"BASE64\" 100000000",
+                &format!(
+                    "\"{encoding}\" {}{}",
+                    body.len(),
+                    if ty == "text" { " 1" } else { "" }
+                ),
+            );
+        *self.state.attachment.lock().unwrap() = Some(TestAttachment {
+            structure,
+            headers: format!(
+                "Content-Type: {mime}; charset=utf-8\r\nContent-Transfer-Encoding: {encoding}\r\nContent-Disposition: attachment; filename=sample\r\n\r\n"
+            ),
+            body: body.into(),
+        });
+    }
+    async fn part_ref(&self) -> String {
+        self.adapter
+            .list_attachments(MessageInput {
+                message_ref: self.reference().await,
+            })
+            .await
+            .unwrap()
+            .attachments
+            .remove(0)
+            .part_ref
     }
     async fn reference(&self) -> String {
         self.adapter
@@ -214,7 +254,12 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 }
                 output.push_str(&format!("* 1 FETCH (UID {uid}"));
                 if query.contains("BODYSTRUCTURE") {
-                    output.push_str(&format!(" BODYSTRUCTURE {STRUCTURE}"));
+                    let attachment = state.attachment.lock().unwrap();
+                    let structure = attachment
+                        .as_ref()
+                        .map(|a| a.structure.as_str())
+                        .unwrap_or(STRUCTURE);
+                    output.push_str(&format!(" BODYSTRUCTURE {structure}"));
                 }
                 if query.contains("INTERNALDATE") {
                     output.push_str(" INTERNALDATE \"30-Nov-2026 09:15:00 +0000\"");
@@ -229,12 +274,23 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                     literal(&mut output, "1.1", TEXT);
                 }
                 if query.contains("BODY.PEEK[2.MIME]") {
-                    literal(&mut output, "2.MIME", PDF_MIME);
+                    let attachment = state.attachment.lock().unwrap();
+                    literal(
+                        &mut output,
+                        "2.MIME",
+                        attachment
+                            .as_ref()
+                            .map(|a| a.headers.as_str())
+                            .unwrap_or(PDF_MIME),
+                    );
                 }
-                assert!(
-                    !query.contains("BODY.PEEK[2]"),
-                    "attachment payload requested"
-                );
+                if query.contains("BODY.PEEK[2]") {
+                    let attachment = state.attachment.lock().unwrap();
+                    let attachment = attachment
+                        .as_ref()
+                        .expect("metadata lookup requested attachment payload");
+                    literal(&mut output, "2", &attachment.body);
+                }
                 assert!(
                     !query.contains("BODY[]") && !query.contains("RFC822"),
                     "whole message requested"
@@ -767,4 +823,413 @@ async fn query_requires_index_and_live_bridge() {
         fixture.adapter.search(input).await.unwrap_err(),
         MailError::Unavailable
     );
+}
+
+#[tokio::test]
+async fn attachment_download_and_preview_preserve_bytes_and_unread_commands() {
+    use base64::engine::general_purpose::STANDARD;
+    let fixture = Fixture::new().await;
+    let original = attachment::tests::pdf("Synthetic invoice 123");
+    fixture.set_attachment("application/pdf", "BASE64", &STANDARD.encode(&original));
+    let part_ref = fixture.part_ref().await;
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|c| c.contains("BODY.PEEK[2]"))
+    );
+    let file = fixture
+        .adapter
+        .get_attachment(PartInput {
+            part_ref: part_ref.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(file.bytes, original);
+    assert_eq!(file.size_bytes, original.len());
+    assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&original)));
+    let preview = fixture
+        .adapter
+        .read_attachment(PartInput { part_ref })
+        .await
+        .unwrap();
+    assert_eq!(preview.text.unwrap().trim(), "Synthetic invoice 123");
+    assert!(!preview.truncated);
+    assert!(
+        fixture
+            .commands()
+            .iter()
+            .all(|c| !c.starts_with("SELECT") && !c.contains("STORE") && !c.contains("BODY["))
+    );
+}
+
+#[tokio::test]
+async fn attachments_reject_invalid_owners_types_paths_generations_and_missing_messages() {
+    let fixture = Fixture::new().await;
+    let part_ref = fixture.part_ref().await;
+    let reference = fixture.adapter.references.verify(&part_ref).unwrap();
+    let other_owner = References::new("other-owner".into(), vec![42; 32])
+        .unwrap()
+        .sign(reference);
+    let message = fixture.reference().await;
+    let commands = fixture.commands().len();
+    for bad in [
+        "fake".to_owned(),
+        message,
+        other_owner,
+        fixture.adapter.references.sign(Reference::Part {
+            folder: "INBOX".into(),
+            generation: 7,
+            uid: 42,
+            path: "2] BODY[]".into(),
+        }),
+    ] {
+        assert_eq!(
+            fixture
+                .adapter
+                .get_attachment(PartInput { part_ref: bad })
+                .await
+                .unwrap_err(),
+            MailError::InvalidReference
+        );
+        assert_eq!(
+            fixture.commands().len(),
+            commands,
+            "invalid reference reached IMAP"
+        );
+    }
+    // Even an authenticated path must identify an attachment in current BODYSTRUCTURE.
+    for path in ["1.1", "3"] {
+        let part_ref = fixture.adapter.references.sign(Reference::Part {
+            folder: "INBOX".into(),
+            generation: 7,
+            uid: 42,
+            path: path.into(),
+        });
+        assert_eq!(
+            fixture
+                .adapter
+                .get_attachment(PartInput { part_ref })
+                .await
+                .unwrap_err(),
+            MailError::InvalidReference
+        );
+    }
+    fixture.state.generation.store(8, Ordering::SeqCst);
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(PartInput {
+                part_ref: part_ref.clone()
+            })
+            .await
+            .unwrap_err(),
+        MailError::StaleReference
+    );
+    fixture.state.generation.store(7, Ordering::SeqCst);
+    fixture.state.vanish.store(42, Ordering::SeqCst);
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(PartInput { part_ref })
+            .await
+            .unwrap_err(),
+        MailError::MessageNotFound
+    );
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|c| c.contains("BODY.PEEK[2]"))
+    );
+}
+
+#[tokio::test]
+async fn attachments_never_return_partial_or_oversized_downloads() {
+    let mut fixture = Fixture::new().await;
+    let input = PartInput {
+        part_ref: fixture.part_ref().await,
+    };
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(input.clone())
+            .await
+            .unwrap_err(),
+        MailError::AttachmentTooLarge
+    );
+    assert!(
+        !fixture
+            .commands()
+            .iter()
+            .any(|c| c.contains("BODY.PEEK[2]"))
+    );
+    fixture.set_attachment("application/octet-stream", "BASE64", "AAECAwQF");
+    fixture.adapter.limits.settings.attachment_decoded_bytes = 5;
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(input.clone())
+            .await
+            .unwrap_err(),
+        MailError::AttachmentTooLarge
+    );
+    fixture.adapter.limits.settings.attachment_decoded_bytes = 6;
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(input.clone())
+            .await
+            .unwrap()
+            .bytes,
+        [0, 1, 2, 3, 4, 5]
+    );
+    // BODYSTRUCTURE promised eight transfer bytes. A short body must not succeed.
+    fixture
+        .state
+        .attachment
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .body
+        .pop();
+    assert_eq!(
+        fixture.adapter.get_attachment(input).await.unwrap_err(),
+        MailError::InvalidAttachment
+    );
+}
+
+#[tokio::test]
+async fn attachment_deadline_includes_semaphore_wait_and_drops_cancelled_sessions() {
+    let mut fixture = Fixture::new().await;
+    fixture.set_attachment("text/plain", "7BIT", "hello");
+    let input = PartInput {
+        part_ref: fixture.part_ref().await,
+    };
+    fixture.adapter.limits.deadline = Duration::from_millis(50);
+    let permit = fixture
+        .adapter
+        .limits
+        .semaphore
+        .acquire_many(4)
+        .await
+        .unwrap();
+    let commands = fixture.commands().len();
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(input.clone())
+            .await
+            .unwrap_err(),
+        MailError::Unavailable
+    );
+    assert_eq!(fixture.commands().len(), commands);
+    drop(permit);
+    fixture.state.delay.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fixture
+            .adapter
+            .get_attachment(input.clone())
+            .await
+            .unwrap_err(),
+        MailError::Unavailable
+    );
+    assert_eq!(fixture.adapter.limits.semaphore.available_permits(), 4);
+    let adapter = fixture.adapter.clone();
+    let before = fixture.state.fetch_started.load(Ordering::SeqCst);
+    let task = tokio::spawn(async move { adapter.read_attachment(input).await });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while fixture.state.fetch_started.load(Ordering::SeqCst) == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+    let _ = task.await;
+    assert_eq!(fixture.adapter.limits.semaphore.available_permits(), 4);
+}
+
+#[tokio::test]
+async fn attachment_tools_and_resources_round_trip_over_authenticated_http() {
+    use crate::{
+        auth::{Auth, AuthMode, StaticTokenConfig},
+        mcp::ProtonMcp,
+        server,
+    };
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+    let fixture = Fixture::new().await;
+    let original = b"\x00\xff\x80\r\n\x01";
+    fixture.set_attachment(
+        "application/octet-stream",
+        "BASE64",
+        &STANDARD.encode(original),
+    );
+    let part_ref = fixture.part_ref().await;
+    let uri = attachment_uri(&part_ref);
+    let token = "synthetic-token-for-attachment-tests-only";
+    let token_file = fixture._dir.path().join("token");
+    std::fs::write(&token_file, token).unwrap();
+    let auth = Auth::new(
+        AuthMode::StaticToken,
+        "test-owner".into(),
+        Some(StaticTokenConfig { token_file }),
+        None,
+    )
+    .await
+    .unwrap();
+    let app = server::router(
+        ProtonMcp::new(Arc::new(fixture.adapter.clone()), "test-owner".into()),
+        auth,
+        vec!["localhost".into()],
+        vec![],
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let request = |body: Value, authorized: bool| {
+        let mut req = Request::post("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25");
+        if authorized {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        req.body(Body::from(body.to_string())).unwrap()
+    };
+    let get = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mail_get_attachment","arguments":{"part_ref":part_ref}}});
+    let read = json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":uri}});
+    let preview = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_read_attachment","arguments":{"part_ref":part_ref}}});
+    let before = fixture.commands().len();
+    for body in [&get, &read, &preview] {
+        assert_eq!(
+            app.clone()
+                .oneshot(request(body.clone(), false))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(fixture.commands().len(), before);
+    for body in [&get, &read] {
+        let response = app
+            .clone()
+            .oneshot(request(body.clone(), true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        let resource = if body == &get {
+            assert_eq!(
+                result["result"]["structuredContent"]["size_bytes"],
+                original.len()
+            );
+            assert!(result["result"]["structuredContent"].get("bytes").is_none());
+            &result["result"]["content"][1]["resource"]
+        } else {
+            &result["result"]["contents"][0]
+        };
+        assert_eq!(resource["uri"], uri);
+        assert_eq!(resource["mimeType"], "application/octet-stream");
+        assert_eq!(
+            STANDARD.decode(resource["blob"].as_str().unwrap()).unwrap(),
+            original
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(request(preview.clone(), true))
+        .await
+        .unwrap();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        result["result"]["structuredContent"]["code"],
+        "unsupported_attachment"
+    );
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yYAAAAASUVORK5CYII=";
+    for (mime, body) in [
+        ("text/plain", STANDARD.encode("Bonjour é")),
+        ("image/png", png.to_owned()),
+    ] {
+        fixture.set_attachment(mime, "BASE64", &body);
+        let response = app
+            .clone()
+            .oneshot(request(preview.clone(), true))
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_ne!(result["result"]["isError"], true, "{result}");
+        if mime == "image/png" {
+            assert!(result["result"]["structuredContent"]["text"].is_null());
+            assert_eq!(result["result"]["content"][1]["type"], "image");
+            assert_eq!(result["result"]["content"][1]["mimeType"], mime);
+            assert_eq!(result["result"]["content"][1]["data"], body);
+        } else {
+            assert_eq!(result["result"]["structuredContent"]["text"], "Bonjour é");
+        }
+    }
+    let message_ref = fixture.reference().await;
+    let before = fixture
+        .commands()
+        .iter()
+        .filter(|c| c.contains("BODY.PEEK[2]"))
+        .count();
+    let response = app.clone().oneshot(request(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mail_list_attachments","arguments":{"message_ref":message_ref}}}), true)).await.unwrap();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(result["result"]["content"][1]["type"], "resource_link");
+    assert_eq!(result["result"]["content"][1]["uri"], uri);
+    assert!(
+        result["result"]["content"][1].get("size").is_none(),
+        "transfer size must not be advertised as decoded size"
+    );
+    assert_eq!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|c| c.contains("BODY.PEEK[2]"))
+            .count(),
+        before
+    );
+    let before = fixture.commands().len();
+    for bad_uri in [
+        "https://example.org/file",
+        "file:///etc/passwd",
+        "proton-mail://attachment/fake",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":bad_uri}}),
+                true,
+            ))
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(result["error"]["data"]["code"], "invalid_reference");
+    }
+    assert_eq!(fixture.commands().len(), before);
+    fixture.state.generation.store(8, Ordering::SeqCst);
+    let response = app.oneshot(request(read, true)).await.unwrap();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(result["error"]["code"], -32602);
+    assert_eq!(result["error"]["data"]["code"], "stale_reference");
 }

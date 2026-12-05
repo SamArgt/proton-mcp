@@ -1,6 +1,6 @@
 # Architecture
 
-One deployment serves one Proton Mail account through four read-only MCP tools. Rust handles HTTP, authorization and IMAP access. Proton Mail Bridge owns the Proton session, decryption and synchronization.
+One deployment serves one Proton Mail account through six read-only MCP tools and attachment resources. Rust handles HTTP, authorization and IMAP access. Proton Mail Bridge owns the Proton session, decryption and synchronization.
 
 ## Runtime architecture
 
@@ -65,6 +65,7 @@ The direct route exposes MCP on host loopback, with HTTPS proxy access when conf
 | MCP token and reference key | MCP generates and reuses them in `guided-keys`. |
 | Dashboard token copy | MCP publishes only the static MCP token in `dashboard-token`; the dashboard mounts it read-only. Recreated from the persistent token on startup. |
 | Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. With indexing enabled, normalized searchable content also persists in the encrypted `mail-index` database. |
+| Attachment bytes and previews | Bounded MCP memory and, for PDF text extraction, a short-lived Poppler process. Delivered through authenticated tools/resources; no persistent attachment cache or index content. |
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
 | Index progress | MCP writes sanitized counts and timestamps to `index-status`; dashboard mounts it read-only. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
@@ -79,6 +80,6 @@ Before opening the HTTP listener, MCP validates the index key, account binding a
 
 ## Verification
 
-The repository implements the dashboard, four mail tools, three auth modes, Compose variants and Codex plugin template. Synthetic tests cover their local contracts. Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. [Acceptance checks](deployment.md#cold-restart-test)
+The repository implements the dashboard, six mail tools, three auth modes, Compose variants and Codex plugin template. Synthetic tests cover their local contracts. Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. [Acceptance checks](deployment.md#cold-restart-test)
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tools](mail-tools.md)

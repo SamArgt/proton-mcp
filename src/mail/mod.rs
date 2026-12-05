@@ -1,4 +1,5 @@
 //! Read-only Bridge access. No caller-supplied identity or connection settings enter this module.
+mod attachment;
 mod bridge;
 mod mime;
 mod refs;
@@ -22,6 +23,11 @@ pub struct MailLimits {
     pub header_bytes: usize,
     pub text_fetch_bytes: usize,
     pub text_output_bytes: usize,
+    pub attachment_fetch_bytes: usize,
+    pub attachment_decoded_bytes: usize,
+    pub attachment_text_bytes: usize,
+    pub attachment_extract_seconds: u64,
+    pub attachment_pdf_memory_bytes: usize,
     pub wire_bytes: usize,
     pub wire_line_bytes: usize,
     pub wire_depth: usize,
@@ -49,6 +55,11 @@ impl Default for MailLimits {
             header_bytes: 65536,
             text_fetch_bytes: 262144,
             text_output_bytes: 65536,
+            attachment_fetch_bytes: 3145728,
+            attachment_decoded_bytes: 2097152,
+            attachment_text_bytes: 65536,
+            attachment_extract_seconds: 10,
+            attachment_pdf_memory_bytes: 536870912,
             wire_bytes: 4194304,
             wire_line_bytes: 65536,
             wire_depth: 64,
@@ -77,6 +88,10 @@ impl MailLimits {
             self.header_bytes,
             self.text_fetch_bytes,
             self.text_output_bytes,
+            self.attachment_fetch_bytes,
+            self.attachment_decoded_bytes,
+            self.attachment_text_bytes,
+            self.attachment_pdf_memory_bytes,
             self.wire_bytes,
             self.wire_line_bytes,
             self.wire_depth,
@@ -95,12 +110,15 @@ impl MailLimits {
         ];
         if self.deadline_seconds == 0
             || self.deadline_seconds > 86400
+            || self.attachment_extract_seconds == 0
+            || self.attachment_extract_seconds > 86400
             || values.contains(&0)
             || self.scan_range == 0
             || self.default_page_size == 0
             || self.default_page_size > self.max_page_size
             || self.header_bytes > self.wire_bytes
             || self.text_fetch_bytes > self.wire_bytes
+            || self.attachment_fetch_bytes >= self.wire_bytes
             || self.wire_line_bytes > self.wire_bytes
             || self.fetch_batch > self.max_page_size as usize
             || values.iter().any(|v| *v > i32::MAX as usize)
@@ -130,6 +148,10 @@ pub enum MailError {
     IndexUnavailable,
     SearchTooBroad,
     CursorExpired,
+    AttachmentTooLarge,
+    UnsupportedAttachment,
+    InvalidAttachment,
+    ExtractionUnavailable,
 }
 
 impl MailError {
@@ -143,6 +165,10 @@ impl MailError {
             Self::IndexUnavailable => "index_unavailable",
             Self::SearchTooBroad => "search_too_broad",
             Self::CursorExpired => "cursor_expired",
+            Self::AttachmentTooLarge => "attachment_too_large",
+            Self::UnsupportedAttachment => "unsupported_attachment",
+            Self::InvalidAttachment => "invalid_attachment",
+            Self::ExtractionUnavailable => "extraction_unavailable",
         }
     }
 }
@@ -158,6 +184,18 @@ impl std::fmt::Display for MailError {
                 "Narrow the search; the result snapshot exceeds its configured limit."
             }
             Self::CursorExpired => "The search session expired; repeat the search.",
+            Self::AttachmentTooLarge => {
+                "The attachment exceeds the configured transfer or decoded-size limit."
+            }
+            Self::UnsupportedAttachment => {
+                "This attachment format cannot be previewed; retrieve the original file instead."
+            }
+            Self::InvalidAttachment => {
+                "The attachment encoding or document is invalid or cannot be decoded."
+            }
+            Self::ExtractionUnavailable => {
+                "Document extraction is unavailable or exceeded its resource limits."
+            }
             Self::Unavailable => {
                 "The mail adapter could not complete the read; retry with backoff."
             }
@@ -185,6 +223,43 @@ pub struct SearchInput {
 #[serde(deny_unknown_fields)]
 pub struct MessageInput {
     pub message_ref: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartInput {
+    pub part_ref: String,
+}
+
+pub const ATTACHMENT_URI_PREFIX: &str = "proton-mail://attachment/";
+
+pub fn attachment_uri(part_ref: &str) -> String {
+    format!("{ATTACHMENT_URI_PREFIX}{part_ref}")
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttachmentFile {
+    pub part_ref: String,
+    pub uri: String,
+    pub filename: Option<String>,
+    pub mime_type: String,
+    /// Decoded file length, unlike the transfer size in an attachment listing.
+    pub size_bytes: usize,
+    pub sha256: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+    #[serde(skip)]
+    pub(crate) charset: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttachmentPreview {
+    #[serde(flatten)]
+    pub file: AttachmentFile,
+    pub text: Option<String>,
+    pub truncated: bool,
+    /// An empty PDF text layer is not proof of an empty document.
+    pub needs_ocr: bool,
 }
 
 #[derive(Debug, Serialize)]

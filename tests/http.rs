@@ -90,6 +90,24 @@ async fn discovery_and_tools_use_the_official_transport_without_bridge() {
         "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"synthetic-client", "version":"1"}}
     }), Some(TOKEN)).await;
     assert_eq!(initialize["result"]["serverInfo"]["name"], "proton-mcp");
+    assert!(initialize["result"]["capabilities"]["resources"].is_object());
+    let resources = json_response(
+        app.clone(),
+        json!({"jsonrpc":"2.0","id":5,"method":"resources/list"}),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(resources["result"]["resources"], json!([]));
+    let templates = json_response(
+        app.clone(),
+        json!({"jsonrpc":"2.0","id":6,"method":"resources/templates/list"}),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(
+        templates["result"]["resourceTemplates"][0]["uriTemplate"],
+        "proton-mail://attachment/{part_ref}"
+    );
     let listing = json_response(
         app.clone(),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
@@ -97,7 +115,7 @@ async fn discovery_and_tools_use_the_official_transport_without_bridge() {
     )
     .await;
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 6);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -170,6 +188,11 @@ async fn no_auth_mode_rejects_bad_arguments_and_exposes_only_read_tools() {
         ("mail_search", json!({"limit":51})),
         ("mail_search", json!({"since":"not-a-date"})),
         ("mail_read", json!({})),
+        ("mail_read_attachment", json!({})),
+        (
+            "mail_get_attachment",
+            json!({"part_ref":"fake", "path":"/tmp/file"}),
+        ),
         (
             "mail_list_folders",
             json!({"mailbox_owner":"another-owner"}),

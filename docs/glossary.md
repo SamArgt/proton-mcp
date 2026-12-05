@@ -41,7 +41,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | Tunnel runtime key | The credential the tunnel client uses to poll OpenAI. It authenticates the tunnel process to the control plane. |
 | OAuth access token | A credential issued by the authorization server for the MCP endpoint. An access token for this deployment must identify the configured mailbox owner and grant the required scope. |
 | Owner binding | The server-side mapping from an authenticated identity or static credential to the configured mailbox owner. No-auth mode selects the configured mailbox directly. |
-| `mail.read` | The read-only permission for all four tools. OAuth carries it as a scope. The other modes grant it through the deployment’s fixed policy. |
+| `mail.read` | The read-only permission for all six tools and attachment resource reads. OAuth carries it as a scope. The other modes grant it through the deployment’s fixed policy. |
 | Reference key | The persistent MCP server secret that authenticates references and cursors. It is separate from all login credentials. |
 | Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. A retained index backup requires its matching key. |
 | Bridge volume | The persistent Docker volume holding Bridge's configuration, Linux keychain and encrypted mail cache. |
@@ -57,6 +57,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | UID and UIDVALIDITY | IMAP's per-folder message identifier and the folder generation in which that identifier is valid. The adapter uses both to identify a message. |
 | Message reference (`message_ref`) | An authenticated opaque handle to one message in one folder generation for one mailbox owner. |
 | Part reference (`part_ref`) | An opaque handle binding one MIME part to a message reference. Attachment listings return it alongside the part's metadata. |
+| Attachment resource URI | A `proton-mail://attachment/<part_ref>` URI fetched through authenticated MCP `resources/read`. It returns original decoded file bytes and is not a public download URL. |
 | Cursor (`cursor`, `next_cursor`) | An authenticated continuation for a particular search. A result's `next_cursor` becomes the next request's `cursor`. |
 | Envelope | The selected message headers returned to the MCP client, including subject, sender, recipients and date. |
 | MIME | Multipurpose Internet Mail Extensions, the format describing a message's text, alternative representations and attachments. |

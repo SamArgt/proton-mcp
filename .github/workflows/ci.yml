@@ -56,6 +56,8 @@ jobs:
           restore-keys: |
             rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
       - run: cargo +"$RUST_VERSION" fmt --check
+      - name: Install PDF extraction runtime for synthetic tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - run: cargo +"$RUST_VERSION" clippy --all-targets --locked
       - run: cargo +"$RUST_VERSION" test --locked
 
