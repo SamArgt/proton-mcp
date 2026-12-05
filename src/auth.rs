@@ -23,15 +23,75 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use url::Url;
 
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
-const MAX_METADATA_BYTES: usize = 256 * 1024;
-const KEY_TTL: Duration = Duration::from_secs(300);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthLimits {
+    pub max_token_bytes: usize,
+    pub max_metadata_bytes: usize,
+    pub max_jwks_keys: usize,
+    pub key_ttl_secs: u64,
+    pub refresh_interval_secs: u64,
+    pub connect_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub verify_timeout_secs: u64,
+}
+impl Default for AuthLimits {
+    fn default() -> Self {
+        Self {
+            max_token_bytes: 16 * 1024,
+            max_metadata_bytes: 256 * 1024,
+            max_jwks_keys: 64,
+            key_ttl_secs: 300,
+            refresh_interval_secs: 60,
+            connect_timeout_secs: 5,
+            request_timeout_secs: 10,
+            verify_timeout_secs: 12,
+        }
+    }
+}
+impl AuthLimits {
+    pub fn validate(&self) -> Result<(), AuthConfigError> {
+        if [
+            self.max_token_bytes,
+            self.max_metadata_bytes,
+            self.max_jwks_keys,
+        ]
+        .iter()
+        .any(|v| *v > i32::MAX as usize)
+            || [
+                self.key_ttl_secs,
+                self.refresh_interval_secs,
+                self.connect_timeout_secs,
+                self.request_timeout_secs,
+                self.verify_timeout_secs,
+            ]
+            .iter()
+            .any(|v| *v > 86400)
+            || self.max_token_bytes < 32
+            || self.max_token_bytes == usize::MAX
+            || self.max_metadata_bytes == 0
+            || self.max_jwks_keys == 0
+            || self.key_ttl_secs == 0
+            || self.refresh_interval_secs == 0
+            || self.refresh_interval_secs > self.key_ttl_secs
+            || self.connect_timeout_secs == 0
+            || self.request_timeout_secs == 0
+            || self.verify_timeout_secs == 0
+        {
+            return Err(AuthConfigError(
+                "auth_limits must be positive; refresh interval must not exceed key TTL",
+            ));
+        }
+        Ok(())
+    }
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AuthMode {
     None,
     StaticToken,
+    #[serde(rename = "oauth")]
     OAuth,
 }
 
@@ -58,13 +118,16 @@ pub struct StaticTokenConfig {
 impl StaticTokenConfig {
     /// Read a bounded bearer secret without including its contents in diagnostics.
     pub fn read_token(&self) -> Result<String, AuthConfigError> {
+        self.read_token_with_limit(AuthLimits::default().max_token_bytes)
+    }
+    pub fn read_token_with_limit(&self, max_token_bytes: usize) -> Result<String, AuthConfigError> {
         let file = std::fs::File::open(&self.token_file)
             .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
         let mut bytes = Vec::new();
-        file.take(MAX_TOKEN_BYTES as u64 + 1)
+        file.take(max_token_bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
-        if bytes.len() > MAX_TOKEN_BYTES {
+        if bytes.len() > max_token_bytes {
             return Err(AuthConfigError(
                 "static_token.token_file exceeds the size limit",
             ));
@@ -110,6 +173,7 @@ pub struct Access {
 pub struct Auth {
     owner: Arc<str>,
     mode: Mode,
+    limits: AuthLimits,
 }
 
 #[derive(Clone)]
@@ -120,6 +184,7 @@ enum Mode {
 }
 
 struct OAuth {
+    limits: AuthLimits,
     config: OAuthConfig,
     client: Client,
     jwks_url: Url,
@@ -159,6 +224,24 @@ impl Auth {
         static_token: Option<StaticTokenConfig>,
         oauth: Option<OAuthConfig>,
     ) -> Result<Self, AuthConfigError> {
+        Self::new_with_limits(
+            mode,
+            mailbox_owner,
+            static_token,
+            oauth,
+            AuthLimits::default(),
+        )
+        .await
+    }
+
+    pub async fn new_with_limits(
+        mode: AuthMode,
+        mailbox_owner: String,
+        static_token: Option<StaticTokenConfig>,
+        oauth: Option<OAuthConfig>,
+        limits: AuthLimits,
+    ) -> Result<Self, AuthConfigError> {
+        limits.validate()?;
         if mailbox_owner.trim().is_empty() {
             return Err(AuthConfigError("mailbox_owner must not be empty"));
         }
@@ -167,7 +250,7 @@ impl Auth {
             AuthMode::StaticToken => {
                 let config = static_token
                     .ok_or(AuthConfigError("static_token configuration is required"))?;
-                let token = config.read_token()?;
+                let token = config.read_token_with_limit(limits.max_token_bytes)?;
                 Mode::StaticToken(Sha256::digest(token.as_bytes()).into())
             }
             AuthMode::OAuth => {
@@ -176,16 +259,19 @@ impl Auth {
                 let client = Client::builder()
                     .https_only(true)
                     .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(5))
-                    .timeout(Duration::from_secs(10))
+                    .connect_timeout(Duration::from_secs(limits.connect_timeout_secs))
+                    .timeout(Duration::from_secs(limits.request_timeout_secs))
                     .build()
                     .map_err(|_| AuthConfigError("oauth HTTP client could not be initialized"))?;
-                Mode::OAuth(Arc::new(OAuth::load(config, client).await?))
+                Mode::OAuth(Arc::new(
+                    OAuth::load_with_limits(config, client, limits.clone()).await?,
+                ))
             }
         };
         Ok(Self {
             owner: mailbox_owner.into(),
             mode,
+            limits,
         })
     }
 
@@ -206,15 +292,19 @@ impl Auth {
         match &self.mode {
             Mode::None => (),
             Mode::StaticToken(expected) => {
-                let token = bearer(headers).ok_or(Rejection::Unauthorized)?;
+                let token = bearer_with_limit(headers, self.limits.max_token_bytes)
+                    .ok_or(Rejection::Unauthorized)?;
                 let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
                 if !bool::from(expected.ct_eq(&presented)) {
                     return Err(Rejection::Unauthorized);
                 }
             }
             Mode::OAuth(oauth) => tokio::time::timeout(
-                Duration::from_secs(12),
-                oauth.verify(bearer(headers).ok_or(Rejection::Unauthorized)?),
+                Duration::from_secs(self.limits.verify_timeout_secs),
+                oauth.verify(
+                    bearer_with_limit(headers, self.limits.max_token_bytes)
+                        .ok_or(Rejection::Unauthorized)?,
+                ),
             )
             .await
             .map_err(|_| Rejection::Unauthorized)??,
@@ -269,15 +359,20 @@ fn is_bearer_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte)
 }
 
+#[cfg(test)]
 fn bearer(headers: &HeaderMap) -> Option<&str> {
+    bearer_with_limit(headers, AuthLimits::default().max_token_bytes)
+}
+fn bearer_with_limit(headers: &HeaderMap, max_token_bytes: usize) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
-    if values.next().is_some() || value.len() > MAX_TOKEN_BYTES {
+    if values.next().is_some() || value.len() > max_token_bytes.saturating_add(7) {
         return None;
     }
     let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("Bearer")
         || token.is_empty()
+        || token.len() > max_token_bytes
         || !token.bytes().all(is_bearer_byte)
     {
         return None;
@@ -361,7 +456,7 @@ fn validate_oauth_config(config: &OAuthConfig) -> Result<(), AuthConfigError> {
     Ok(())
 }
 
-async fn bounded_json(client: &Client, url: Url) -> Result<Value, ()> {
+async fn bounded_json(client: &Client, url: Url, max_metadata_bytes: usize) -> Result<Value, ()> {
     let mut response = client
         .get(url)
         .send()
@@ -374,13 +469,13 @@ async fn bounded_json(client: &Client, url: Url) -> Result<Value, ()> {
     }
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_METADATA_BYTES as u64)
+        .is_some_and(|size| size > max_metadata_bytes as u64)
     {
         return Err(());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
+        if bytes.len().saturating_add(chunk.len()) > max_metadata_bytes {
             return Err(());
         }
         bytes.extend_from_slice(&chunk);
@@ -388,7 +483,11 @@ async fn bounded_json(client: &Client, url: Url) -> Result<Value, ()> {
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-async fn discover_keys(client: &Client, issuer: &str) -> Result<Url, AuthConfigError> {
+async fn discover_keys(
+    client: &Client,
+    issuer: &str,
+    limits: &AuthLimits,
+) -> Result<Url, AuthConfigError> {
     let issuer_url = https_url(issuer).map_err(|_| AuthConfigError("oauth.issuer is invalid"))?;
     let openid = Url::parse(&format!(
         "{}/.well-known/openid-configuration",
@@ -406,7 +505,7 @@ async fn discover_keys(client: &Client, issuer: &str) -> Result<Url, AuthConfigE
         issuer_path
     ));
     for url in [openid, authorization] {
-        if let Ok(metadata) = bounded_json(client, url).await {
+        if let Ok(metadata) = bounded_json(client, url, limits.max_metadata_bytes).await {
             if metadata.get("issuer").and_then(Value::as_str) != Some(issuer) {
                 continue;
             }
@@ -424,14 +523,22 @@ async fn discover_keys(client: &Client, issuer: &str) -> Result<Url, AuthConfigE
     ))
 }
 
-async fn fetch_keys(client: &Client, url: &Url) -> Result<Vec<TrustedKey>, ()> {
-    let document = bounded_json(client, url.clone()).await?;
-    parse_keys(&document)
+async fn fetch_keys(
+    client: &Client,
+    url: &Url,
+    limits: &AuthLimits,
+) -> Result<Vec<TrustedKey>, ()> {
+    let document = bounded_json(client, url.clone(), limits.max_metadata_bytes).await?;
+    parse_keys_with_limit(&document, limits.max_jwks_keys)
 }
 
+#[cfg(test)]
 fn parse_keys(document: &Value) -> Result<Vec<TrustedKey>, ()> {
+    parse_keys_with_limit(document, AuthLimits::default().max_jwks_keys)
+}
+fn parse_keys_with_limit(document: &Value, max_jwks_keys: usize) -> Result<Vec<TrustedKey>, ()> {
     let values = document.get("keys").and_then(Value::as_array).ok_or(())?;
-    if values.len() > 64 {
+    if values.len() > max_jwks_keys {
         return Err(());
     }
     let mut keys = Vec::new();
@@ -469,13 +576,22 @@ fn parse_keys(document: &Value) -> Result<Vec<TrustedKey>, ()> {
 }
 
 impl OAuth {
+    #[cfg(test)]
     async fn load(config: OAuthConfig, client: Client) -> Result<Self, AuthConfigError> {
-        let jwks_url = discover_keys(&client, &config.issuer).await?;
-        let keys = fetch_keys(&client, &jwks_url)
+        Self::load_with_limits(config, client, AuthLimits::default()).await
+    }
+    async fn load_with_limits(
+        config: OAuthConfig,
+        client: Client,
+        limits: AuthLimits,
+    ) -> Result<Self, AuthConfigError> {
+        let jwks_url = discover_keys(&client, &config.issuer, &limits).await?;
+        let keys = fetch_keys(&client, &jwks_url, &limits)
             .await
             .map_err(|_| AuthConfigError("oauth signing keys could not be loaded"))?;
         let now = Instant::now();
         Ok(Self {
+            limits,
             config,
             client,
             jwks_url,
@@ -517,11 +633,14 @@ impl OAuth {
             (header.kid.is_none() || key.kid.as_deref() == header.kid.as_deref())
                 && key.algorithm.as_ref().is_none_or(|alg| alg == &algorithm)
         };
-        let stale = cache.loaded_at.elapsed() >= KEY_TTL;
+        let stale = cache.loaded_at.elapsed() >= Duration::from_secs(self.limits.key_ttl_secs);
         let unknown = !cache.keys.iter().any(|key| matches_key(&key));
-        if (stale || unknown) && cache.attempted_at.elapsed() >= REFRESH_INTERVAL {
+        if (stale || unknown)
+            && cache.attempted_at.elapsed()
+                >= Duration::from_secs(self.limits.refresh_interval_secs)
+        {
             cache.attempted_at = Instant::now();
-            match fetch_keys(&self.client, &self.jwks_url).await {
+            match fetch_keys(&self.client, &self.jwks_url, &self.limits).await {
                 Ok(keys) => {
                     cache.keys = keys;
                     cache.loaded_at = Instant::now();
@@ -530,7 +649,7 @@ impl OAuth {
                 Err(()) => (),
             }
         }
-        if cache.loaded_at.elapsed() >= KEY_TTL {
+        if cache.loaded_at.elapsed() >= Duration::from_secs(self.limits.key_ttl_secs) {
             return Err(Rejection::Unauthorized);
         }
         let mut matches = cache.keys.iter().filter(matches_key);
@@ -586,6 +705,7 @@ mod tests {
     fn oauth() -> OAuth {
         let now = Instant::now();
         OAuth {
+            limits: AuthLimits::default(),
             config: config(),
             client: Client::new(),
             jwks_url: Url::parse("https://issuer.example.test/keys").unwrap(),
@@ -698,7 +818,10 @@ mod tests {
                             }
                             ("200 OK", jwks.to_string())
                         }
-                        "/oversize" => ("200 OK", " ".repeat(MAX_METADATA_BYTES + 1)),
+                        "/oversize" => (
+                            "200 OK",
+                            " ".repeat(AuthLimits::default().max_metadata_bytes + 1),
+                        ),
                         "/redirect" => ("302 Found\r\nLocation: /keys", "{}".into()),
                         _ => ("404 Not Found", "{}".into()),
                     };
@@ -743,18 +866,27 @@ mod tests {
         .unwrap();
         assert_eq!(oauth.verify(&token).await, Err(Rejection::Unauthorized));
         assert_eq!(requests.load(Ordering::SeqCst), 1);
-        oauth.keys.lock().await.attempted_at =
-            Instant::now() - REFRESH_INTERVAL - Duration::from_secs(1);
+        oauth.keys.lock().await.attempted_at = Instant::now()
+            - Duration::from_secs(AuthLimits::default().refresh_interval_secs)
+            - Duration::from_secs(1);
         assert_eq!(oauth.verify(&token).await, Ok(()));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
 
         assert!(
-            bounded_json(&client, Url::parse(&format!("{issuer}/oversize")).unwrap())
-                .await
-                .is_err()
+            bounded_json(
+                &client,
+                Url::parse(&format!("{issuer}/oversize")).unwrap(),
+                AuthLimits::default().max_metadata_bytes
+            )
+            .await
+            .is_err()
         );
-        let redirect =
-            bounded_json(&client, Url::parse(&format!("{issuer}/redirect")).unwrap()).await;
+        let redirect = bounded_json(
+            &client,
+            Url::parse(&format!("{issuer}/redirect")).unwrap(),
+            AuthLimits::default().max_metadata_bytes,
+        )
+        .await;
         assert!(redirect.is_err()); // No redirect followed, hence no extra key request.
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         task.abort();
@@ -874,7 +1006,9 @@ mod tests {
     #[tokio::test]
     async fn expired_key_cache_fails_closed_during_refresh_backoff() {
         let oauth = oauth();
-        oauth.keys.lock().await.loaded_at = Instant::now() - KEY_TTL - Duration::from_secs(1);
+        oauth.keys.lock().await.loaded_at = Instant::now()
+            - Duration::from_secs(AuthLimits::default().key_ttl_secs)
+            - Duration::from_secs(1);
         assert_eq!(
             oauth.verify(&sign(&claims())).await,
             Err(Rejection::Unauthorized)
@@ -966,6 +1100,38 @@ mod tests {
     }
 
     #[test]
+    fn configured_auth_limits_reject_oversized_tokens_and_key_sets() {
+        let token = "x".repeat(32);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        assert_eq!(bearer_with_limit(&headers, 32), Some(token.as_str()));
+        assert!(bearer_with_limit(&headers, 31).is_none());
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), &token).unwrap();
+        let config = StaticTokenConfig {
+            token_file: file.path().into(),
+        };
+        assert!(config.read_token_with_limit(32).is_ok());
+        assert!(config.read_token_with_limit(31).is_err());
+        let mut keys: Value = serde_json::from_str(TEST_JWKS).unwrap();
+        let key = keys["keys"][0].clone();
+        keys["keys"].as_array_mut().unwrap().push(key);
+        assert!(parse_keys_with_limit(&keys, 1).is_err());
+        assert!(parse_keys_with_limit(&keys, 2).is_ok());
+        assert!(
+            AuthLimits {
+                verify_timeout_secs: u64::MAX,
+                ..AuthLimits::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn bearer_rejects_ambiguous_headers_and_other_credential_locations() {
         let mut headers = HeaderMap::new();
         assert!(bearer(&headers).is_none());
@@ -1017,7 +1183,7 @@ mod tests {
         for token in [
             "short".to_owned(),
             "spaces are not a valid token even when long".into(),
-            "a".repeat(MAX_TOKEN_BYTES + 1),
+            "a".repeat(AuthLimits::default().max_token_bytes + 1),
         ] {
             std::fs::write(file.path(), token).unwrap();
             assert!(
@@ -1074,6 +1240,7 @@ mod tests {
     #[test]
     fn oauth_discovery_and_challenges_advertise_the_selected_resource() {
         let auth = Auth {
+            limits: AuthLimits::default(),
             owner: "owner".into(),
             mode: Mode::OAuth(Arc::new(oauth())),
         };
@@ -1118,6 +1285,7 @@ mod tests {
         )
         .unwrap();
         let auth = Auth {
+            limits: AuthLimits::default(),
             owner: "configured-owner".into(),
             mode: Mode::OAuth(Arc::new(oauth())),
         };

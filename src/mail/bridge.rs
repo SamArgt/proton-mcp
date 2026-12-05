@@ -47,6 +47,7 @@ pub struct MailAdapter {
     tls: TlsConnector,
     references: References,
     limits: Limits,
+    index: Option<Arc<crate::index::Index>>,
 }
 
 impl MailAdapter {
@@ -55,6 +56,16 @@ impl MailAdapter {
         owner: String,
         reference_key: Vec<u8>,
     ) -> Result<Self, String> {
+        Self::new_configured(config, owner, reference_key, MailLimits::default())
+    }
+
+    pub fn new_configured(
+        config: BridgeConfig,
+        owner: String,
+        reference_key: Vec<u8>,
+        settings: MailLimits,
+    ) -> Result<Self, String> {
+        settings.validate()?;
         let address: SocketAddr = config
             .address
             .parse()
@@ -66,13 +77,13 @@ impl MailAdapter {
             .map_err(|_| "invalid bridge.tls_server_name")?;
         let pem = crate::config::read_bounded(
             &config.certificate_file,
-            1024 * 1024,
+            settings.certificate_bytes,
             "bridge.certificate_file",
         )?;
-        let verifier = super::tls::BridgeCertificate::from_pem(&pem)?;
+        let verifier = super::tls::BridgeCertificate::from_pem(&pem, settings.certificate_count)?;
         let credential_bytes = crate::config::read_bounded(
             &config.credential_file,
-            16 * 1024,
+            settings.credential_file_bytes,
             "bridge.credential_file",
         )?;
         let credential: Credential = toml::from_str(
@@ -81,8 +92,8 @@ impl MailAdapter {
         .map_err(|_| "invalid bridge.credential_file")?;
         if credential.username.is_empty()
             || credential.password.is_empty()
-            || credential.username.len() > 4096
-            || credential.password.len() > 4096
+            || credential.username.len() > settings.credential_field_bytes
+            || credential.password.len() > settings.credential_field_bytes
             || credential.username.contains(['\r', '\n', '\0'])
             || credential.password.contains(['\r', '\n', '\0'])
         {
@@ -99,9 +110,15 @@ impl MailAdapter {
             config,
             credential: Arc::new(credential),
             tls: TlsConnector::from(Arc::new(tls)),
-            references: References::new(owner, reference_key)?,
-            limits: Limits::default(),
+            references: References::new(owner, reference_key)?.with_limit(settings.reference_bytes),
+            limits: Limits::new(settings),
+            index: None,
         })
+    }
+
+    pub fn with_index(mut self, index: Arc<crate::index::Index>) -> Self {
+        self.index = Some(index);
+        self
     }
 
     async fn bounded<T>(
@@ -125,7 +142,10 @@ impl MailAdapter {
         let stream = TcpStream::connect(&self.config.address)
             .await
             .map_err(unavailable)?;
-        let mut client = Client::new(super::wire::GuardStream::new(BudgetStream::new(stream)));
+        let mut client = Client::new(super::wire::GuardStream::configured(
+            BudgetStream::new(stream, self.limits.settings.wire_bytes),
+            &self.limits.settings,
+        ));
         let greeting = client
             .read_response()
             .await
@@ -151,10 +171,13 @@ impl MailAdapter {
             .connect(name, client.into_inner().into_inner().map_err(unavailable)?)
             .await
             .map_err(unavailable)?;
-        Client::new(super::wire::GuardStream::new(BudgetStream::new(tls)))
-            .login(&self.credential.username, &self.credential.password)
-            .await
-            .map_err(|_| MailError::Unavailable)
+        Client::new(super::wire::GuardStream::configured(
+            BudgetStream::new(tls, self.limits.settings.wire_bytes),
+            &self.limits.settings,
+        ))
+        .login(&self.credential.username, &self.credential.password)
+        .await
+        .map_err(|_| MailError::Unavailable)
     }
 
     pub async fn list_folders(&self) -> Result<Folders, MailError> {
@@ -167,7 +190,7 @@ impl MailAdapter {
                 .try_collect::<Vec<_>>()
                 .await
                 .map_err(unavailable)?;
-            if names.len() > 4096 {
+            if names.len() > self.limits.settings.max_folders {
                 return Err(MailError::Unavailable);
             }
             let mut folders = Vec::new();
@@ -175,7 +198,9 @@ impl MailAdapter {
                 if name.attributes().contains(&NameAttribute::NoSelect) {
                     continue;
                 }
-                if name.name().len() > 1024 || name.name().contains(['\0', '\r', '\n']) {
+                if name.name().len() > self.limits.settings.folder_name_bytes
+                    || name.name().contains(['\0', '\r', '\n'])
+                {
                     return Err(MailError::Unavailable);
                 }
                 folders.push(Folder {
@@ -191,8 +216,12 @@ impl MailAdapter {
     }
 
     pub async fn search(&self, input: SearchInput) -> Result<SearchResult, MailError> {
+        if input.query.is_some() {
+            return self.search_index(input).await;
+        }
         let folder = self.references.folder(input.folder_ref.as_deref())?;
-        let (filters, digest, limit) = search_filters(&input)?;
+        let (filters, digest, limit) = search_filters_configured(&input, &self.limits.settings)?;
+        let header_bytes = self.limits.settings.header_bytes;
         let cursor = input
             .cursor
             .as_deref()
@@ -227,11 +256,13 @@ impl MailAdapter {
                     .saturating_sub(1),
             };
             let mut messages = Vec::new();
-            for _ in 0..SCAN_RANGES {
+            for _ in 0..self.limits.settings.scan_ranges {
                 if next == 0 || messages.len() == limit {
                     break;
                 }
-                let low = next.saturating_sub(SCAN_RANGE - 1).max(1);
+                let low = next
+                    .saturating_sub(self.limits.settings.scan_range - 1)
+                    .max(1);
                 let query = format!("CHARSET UTF-8 UID {low}:{next} {filters}");
                 let mut uids: Vec<_> = session
                     .uid_search(query)
@@ -245,7 +276,9 @@ impl MailAdapter {
                 let mut reached_limit = false;
                 let mut candidate = 0;
                 while candidate < uids.len() {
-                    let count = (limit - messages.len()).min(10).min(uids.len() - candidate);
+                    let count = (limit - messages.len())
+                        .min(self.limits.settings.fetch_batch)
+                        .min(uids.len() - candidate);
                     let batch = &uids[candidate..candidate + count];
                     candidate += count;
                     if batch.is_empty() {
@@ -256,7 +289,7 @@ impl MailAdapter {
                         .map(u32::to_string)
                         .collect::<Vec<_>>()
                         .join(",");
-                    let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{HEADER_BYTES}>)");
+                    let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
                     let mut fetched = fetch(&mut session, &set, &query).await?;
                     fetched.sort_unstable_by_key(|f| std::cmp::Reverse(f.uid.unwrap_or(0)));
                     for entry in fetched {
@@ -265,7 +298,7 @@ impl MailAdapter {
                             return Err(MailError::Unavailable);
                         }
                         let header = entry.header().ok_or(MailError::Unavailable)?;
-                        if header.len() > HEADER_BYTES {
+                        if header.len() > header_bytes {
                             return Err(MailError::Unavailable);
                         }
                         let envelope = mime::envelope(header);
@@ -278,6 +311,7 @@ impl MailAdapter {
                             sender: envelope.sender,
                             subject: envelope.subject,
                             received_at: entry.internal_date().map(|d| d.to_rfc3339()),
+                            snippet: None,
                         });
                         if messages.len() == limit {
                             next = uid.saturating_sub(1);
@@ -305,32 +339,35 @@ impl MailAdapter {
             Ok(SearchResult {
                 messages,
                 next_cursor,
+                index: None,
             })
         })
         .await
     }
 
     pub async fn read(&self, input: MessageInput) -> Result<ReadResult, MailError> {
+        let text_fetch_bytes = self.limits.settings.text_fetch_bytes;
         let (folder, generation, uid) = self.references.message(&input.message_ref)?;
+        let header_bytes = self.limits.settings.header_bytes;
         self.bounded(async {
             let mut session = self.connect().await?;
             check_generation(&mut session, &folder, generation).await?;
-            let entry = fetch_one(&mut session, uid, &format!("(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{HEADER_BYTES}>)")).await?;
+            let entry = fetch_one(&mut session, uid, &format!("(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{header_bytes}>)")).await?;
             let headers = entry.header().ok_or(MailError::Unavailable)?;
-            if headers.len() > HEADER_BYTES { return Err(MailError::Unavailable); }
+            if headers.len() > header_bytes { return Err(MailError::Unavailable); }
             let envelope = mime::envelope(headers);
-            let parts = mime::parts(entry.bodystructure().ok_or(MailError::Unavailable)?)?;
+            let parts = mime::parts_configured(entry.bodystructure().ok_or(MailError::Unavailable)?, &self.limits.settings)?;
             let mut text = String::new();
-            let mut truncated = headers.len() == HEADER_BYTES;
+            let mut truncated = headers.len() == header_bytes;
             if let Some(part) = mime::selected_text(&parts) {
                 let path = part.path_string();
-                let entry = fetch_one(&mut session, uid, &format!("(UID BODY.PEEK[{path}.MIME]<0.{HEADER_BYTES}> BODY.PEEK[{path}]<0.{TEXT_FETCH_BYTES}>)")).await?;
+                let entry = fetch_one(&mut session, uid, &format!("(UID BODY.PEEK[{path}.MIME]<0.{header_bytes}> BODY.PEEK[{path}]<0.{text_fetch_bytes}>)")).await?;
                 let headers = entry.section(&SectionPath::Part(part.path.clone(), Some(MessageSection::Mime))).ok_or(MailError::Unavailable)?;
                 let body = entry.section(&SectionPath::Part(part.path.clone(), None)).ok_or(MailError::Unavailable)?;
-                if headers.len() > HEADER_BYTES || body.len() > TEXT_FETCH_BYTES { return Err(MailError::Unavailable); }
-                let (decoded, partial) = mime::text(headers, body);
+                if headers.len() > header_bytes || body.len() > text_fetch_bytes { return Err(MailError::Unavailable); }
+                let (decoded, partial) = mime::text_bounded(headers, body, self.limits.settings.text_output_bytes);
                 text = decoded;
-                truncated |= partial || part.size as usize > body.len() || headers.len() == HEADER_BYTES;
+                truncated |= partial || part.size as usize > body.len() || headers.len() == header_bytes;
             }
             Ok(ReadResult { message_ref: input.message_ref, envelope, text, truncated })
         }).await
@@ -338,24 +375,28 @@ impl MailAdapter {
 
     pub async fn list_attachments(&self, input: MessageInput) -> Result<Attachments, MailError> {
         let (folder, generation, uid) = self.references.message(&input.message_ref)?;
+        let header_bytes = self.limits.settings.header_bytes;
         self.bounded(async {
             let mut session = self.connect().await?;
             check_generation(&mut session, &folder, generation).await?;
             let entry = fetch_one(&mut session, uid, "(UID BODYSTRUCTURE)").await?;
-            let parts = mime::parts(entry.bodystructure().ok_or(MailError::Unavailable)?)?;
+            let parts = mime::parts_configured(
+                entry.bodystructure().ok_or(MailError::Unavailable)?,
+                &self.limits.settings,
+            )?;
             let mut attachments = Vec::new();
             for part in parts.into_iter().filter(|p| p.attachment) {
                 let path = part.path_string();
                 let entry = fetch_one(
                     &mut session,
                     uid,
-                    &format!("(UID BODY.PEEK[{path}.MIME]<0.{HEADER_BYTES}>)"),
+                    &format!("(UID BODY.PEEK[{path}.MIME]<0.{header_bytes}>)"),
                 )
                 .await?;
                 let headers = entry
                     .section(&SectionPath::Part(part.path, Some(MessageSection::Mime)))
                     .ok_or(MailError::Unavailable)?;
-                if headers.len() >= HEADER_BYTES {
+                if headers.len() >= header_bytes {
                     return Err(MailError::Unavailable);
                 }
                 attachments.push(Attachment {
@@ -407,19 +448,29 @@ fn unavailable<E>(_: E) -> MailError {
     MailError::Unavailable
 }
 
+#[cfg(test)]
 fn search_filters(input: &SearchInput) -> Result<(String, String, usize), MailError> {
-    let limit = input.limit.unwrap_or(20);
-    if !(1..=50).contains(&limit) {
+    search_filters_configured(input, &MailLimits::default())
+}
+fn search_filters_configured(
+    input: &SearchInput,
+    limits: &MailLimits,
+) -> Result<(String, String, usize), MailError> {
+    let limit = input.limit.unwrap_or(limits.default_page_size);
+    if !(1..=limits.max_page_size).contains(&limit) {
         return Err(MailError::InvalidArguments);
     }
     let mut filters = Vec::new();
     for (field, value) in [("FROM", &input.sender), ("SUBJECT", &input.subject)] {
         if let Some(value) = value {
-            filters.push(format!("{field} {}", quote(value)?));
+            filters.push(format!(
+                "{field} {}",
+                quote_configured(value, limits.filter_bytes)?
+            ));
         }
     }
     if let Some(value) = &input.recipient {
-        let quoted = quote(value)?;
+        let quoted = quote_configured(value, limits.filter_bytes)?;
         filters.push(format!("OR TO {quoted} CC {quoted}"));
     }
     let since = input.since.as_deref().map(date).transpose()?;
@@ -443,8 +494,12 @@ fn search_filters(input: &SearchInput) -> Result<(String, String, usize), MailEr
     let digest = STANDARD_NO_PAD.encode(Sha256::digest(filters.as_bytes()));
     Ok((filters, digest, limit as usize))
 }
+#[cfg(test)]
 fn quote(value: &str) -> Result<String, MailError> {
-    if value.is_empty() || value.len() > 1024 || value.contains(['\0', '\r', '\n']) {
+    quote_configured(value, MailLimits::default().filter_bytes)
+}
+fn quote_configured(value: &str, max_bytes: usize) -> Result<String, MailError> {
+    if value.is_empty() || value.len() > max_bytes || value.contains(['\0', '\r', '\n']) {
         return Err(MailError::InvalidArguments);
     }
     Ok(format!(
@@ -501,10 +556,10 @@ struct BudgetStream<T> {
     remaining: usize,
 }
 impl<T> BudgetStream<T> {
-    fn new(inner: T) -> Self {
+    fn new(inner: T, budget: usize) -> Self {
         Self {
             inner,
-            remaining: WIRE_BYTES,
+            remaining: budget,
         }
     }
 }
@@ -549,3 +604,5 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BudgetStream<T> {
 
 #[cfg(test)]
 mod tests;
+
+mod indexing;

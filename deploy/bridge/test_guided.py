@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import bridge_pb2 as pb
 from helper import Controller
+from settings import Settings
 from handoff import Handoff, RecoveryRequired
 
 
@@ -25,6 +26,15 @@ class GuidedLogin(unittest.IsolatedAsyncioTestCase):
         self.helper.certificate = AsyncMock(return_value=b"synthetic exported certificate")
         self.user = pb.User(id="synthetic-id", username="synthetic", addresses=["user@example.invalid"],
                             state=pb.CONNECTED, password=b"local-test-password")
+
+    async def test_configured_login_limits_and_rpc_timeout(self):
+        self.helper.settings = Settings(password_max_bytes=4, username_max_bytes=3, rpc_timeout_seconds=2)
+        await self.helper.refresh()
+        self.assertEqual(self.api.GetUserList.await_args.kwargs["timeout"], 2)
+        self.assertFalse(await self.helper.action({"action": "login", "username": "long", "password": "pass"}))
+        self.assertFalse(await self.helper.action({"action": "login", "username": "abc", "password": "large"}))
+        self.api.Login.assert_not_awaited()
+        self.assertTrue(await self.helper.action({"action": "login", "username": "abc", "password": "pass"}))
 
     async def connected(self):
         await self.helper.refresh()

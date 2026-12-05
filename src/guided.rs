@@ -33,9 +33,22 @@ pub fn ensure_key(path: &Path) -> Result<(), String> {
 }
 
 /// Publish only the MCP token to the dashboard's separate read-only volume.
+#[cfg(test)]
 pub fn publish_dashboard_token(
     config: Option<&StaticTokenConfig>,
     path: &Path,
+) -> Result<(), String> {
+    publish_dashboard_token_with_limit(
+        config,
+        path,
+        proton_mcp::auth::AuthLimits::default().max_token_bytes,
+    )
+}
+
+pub fn publish_dashboard_token_with_limit(
+    config: Option<&StaticTokenConfig>,
+    path: &Path,
+    max_token_bytes: usize,
 ) -> Result<(), String> {
     let Some(config) = config else {
         return match fs::remove_file(path) {
@@ -44,7 +57,9 @@ pub fn publish_dashboard_token(
             Err(_) => Err("cannot clear dashboard token".into()),
         };
     };
-    let token = config.read_token().map_err(|error| error.to_string())?;
+    let token = config
+        .read_token_with_limit(max_token_bytes)
+        .map_err(|error| error.to_string())?;
     let parent = path.parent().ok_or("invalid dashboard token path")?;
     let mut tmp =
         tempfile::NamedTempFile::new_in(parent).map_err(|_| "cannot stage dashboard token")?;
@@ -75,13 +90,22 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
             }
             Ok(_) => return Err("invalid guided mailbox generation".into()),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                tokio::time::sleep(Duration::from_secs(1)).await
+                tokio::time::sleep(Duration::from_millis(config.guided.poll_interval_ms)).await
             }
             Err(_) => return Err("cannot access guided mailbox generation".into()),
         }
     };
     let dir = root.join(&generation);
-    let bytes = fs::read(dir.join("mailbox.json")).map_err(|_| "cannot read guided mailbox")?;
+    let mut bytes = Vec::new();
+    File::open(dir.join("mailbox.json"))
+        .and_then(|file| {
+            file.take(config.guided.mailbox_file_bytes as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|_| "cannot read guided mailbox")?;
+    if bytes.len() > config.guided.mailbox_file_bytes {
+        return Err("guided mailbox exceeds size limit".into());
+    }
     let mailbox: Mailbox = serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
     if mailbox.port == 0
         || mailbox.owner_hash.len() != 64
@@ -103,13 +127,13 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
 
 /// End this MCP process when Bridge publishes a replacement. Compose starts it
 /// with the new immutable snapshot. The dashboard and Bridge keep running.
-pub async fn wait_for_replacement(root: &Path, loaded: &Path) {
+pub async fn wait_for_replacement(root: &Path, loaded: &Path, poll_interval_ms: u64) {
     let link = root.join("current");
     loop {
         if fs::read_link(&link).is_ok_and(|current| current != loaded) {
             return;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
     }
 }
 
@@ -189,7 +213,7 @@ mod tests {
         fs::rename(temp.path().join("next"), temp.path().join("current")).unwrap();
         tokio::time::timeout(
             Duration::from_secs(1),
-            wait_for_replacement(temp.path(), Path::new("mail-test")),
+            wait_for_replacement(temp.path(), Path::new("mail-test"), 1000),
         )
         .await
         .unwrap();

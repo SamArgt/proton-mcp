@@ -18,6 +18,7 @@ from google.protobuf.wrappers_pb2 import BoolValue, StringValue
 import bridge_pb2 as pb
 from bridge_pb2_grpc import BridgeStub
 from handoff import Handoff, RecoveryRequired
+from settings import Settings
 
 HOME_DIR = Path("/home/bridge")
 CONTROL = Path("/run/bridge-control/control.sock")
@@ -27,7 +28,8 @@ BINARY = "/usr/lib/protonmail/bridge/bridge"
 
 
 class Controller:
-    def __init__(self, stub, metadata, handoff):
+    def __init__(self, stub, metadata, handoff, settings=None):
+        self.settings = settings or Settings()
         self.stub = stub
         self.metadata = metadata
         self.handoff = handoff
@@ -47,10 +49,10 @@ class Controller:
         self.pending_reset = asyncio.Event()
 
     def rpc(self, method, request):
-        return getattr(self.stub, method)(request, metadata=self.metadata, timeout=5)
+        return getattr(self.stub, method)(request, metadata=self.metadata, timeout=self.settings.rpc_timeout_seconds)
 
     def snapshot(self):
-        stale = self.updated is not None and time.time() - self.updated > 120 and self.sync == "active"
+        stale = self.updated is not None and time.time() - self.updated > self.settings.sync_stale_seconds and self.sync == "active"
         notice = self.notice or {"signed_out": "signed_out", "connected": "ready"}.get(self.account, self.account)
         return dict(account=self.account, phase=self.phase, notice=notice, mcp=self.mcp,
                     sync="unknown" if stale else self.sync, progress=None if stale else self.progress,
@@ -60,13 +62,13 @@ class Controller:
         if self.cert is None:
             with tempfile.TemporaryDirectory(dir=HOME_DIR) as tmp:
                 await self.rpc("ExportTLSCertificates", StringValue(value=tmp))
-                for _ in range(50):
+                for _ in range(self.settings.certificate_poll_attempts):
                     if (Path(tmp) / "key.pem").is_file():
                         pem = (Path(tmp) / "cert.pem").read_bytes()
-                        if pem.strip().endswith(b"-----END CERTIFICATE-----") and len(pem) < 65536:
+                        if pem.strip().endswith(b"-----END CERTIFICATE-----") and len(pem) < self.settings.certificate_max_bytes:
                             self.cert = pem
                             break
-                    await asyncio.sleep(.1)
+                    await asyncio.sleep(self.settings.certificate_poll_seconds)
             if not self.cert:
                 raise RecoveryRequired("settings")
         return self.cert
@@ -129,18 +131,18 @@ class Controller:
                 if not owner:
                     return False
                 self.phase = self.notice = "logout"
-                self.deadline = time.monotonic() + 60
+                self.deadline = time.monotonic() + self.settings.logout_timeout_seconds
                 await self.rpc("LogoutUser", StringValue(value=owner))
                 return True
             if action == "cancel" and self.phase in ("totp", "mailbox_password"):
                 await self.abort("signed_out")
                 return True
             password = request.get("password")
-            if not isinstance(password, str) or not 0 < len(password.encode()) <= 4096:
+            if not isinstance(password, str) or not 0 < len(password.encode()) <= self.settings.password_max_bytes:
                 return False
             if action == "login" and self.phase == "idle" and self.account == "signed_out":
                 username = request.get("username")
-                if not isinstance(username, str) or not 0 < len(username.encode()) <= 320:
+                if not isinstance(username, str) or not 0 < len(username.encode()) <= self.settings.username_max_bytes:
                     return False
                 binding = self.handoff.binding
                 if binding and username.casefold() not in {s.casefold() for s in binding["login"]}:
@@ -154,7 +156,7 @@ class Controller:
             else:
                 return False
             self.phase = self.notice = "verifying"
-            self.deadline = time.monotonic() + 120
+            self.deadline = time.monotonic() + self.settings.login_timeout_seconds
             await self.rpc(method, pb.LoginRequest(username=self.login_name,
                                                    password=base64.b64encode(password.encode())))
             return True
@@ -182,7 +184,7 @@ class Controller:
             elif name in ("tfaRequested", "tfaOrFidoRequested", "twoPasswordRequested"):
                 self.phase = "mailbox_password" if name == "twoPasswordRequested" else "totp"
                 self.notice = self.phase
-                self.deadline = time.monotonic() + 180
+                self.deadline = time.monotonic() + self.settings.challenge_timeout_seconds
             else:
                 await self.abort("unsupported")
         elif category == "user":
@@ -208,7 +210,7 @@ class Controller:
 
     async def monitor(self):
         while True:
-            self.mcp = await mcp_health()
+            self.mcp = await mcp_health(self.settings)
             async with self.lock:
                 if self.deadline and time.monotonic() >= self.deadline:
                     if self.phase in ("totp", "mailbox_password"):
@@ -220,13 +222,13 @@ class Controller:
                     await self.refresh()
                 except RecoveryRequired as error:
                     self.notice, self.provision = str(error), "error"
-            await asyncio.sleep(3)
+            await asyncio.sleep(self.settings.monitor_interval_seconds)
 
 
-async def mcp_health():
+async def mcp_health(settings):
     try:
-        async with asyncio.timeout(1):
-            reader, writer = await asyncio.open_connection("127.0.0.1", 8765, limit=1024)
+        async with asyncio.timeout(settings.health_timeout_seconds):
+            reader, writer = await asyncio.open_connection(settings.health_host, settings.health_port, limit=settings.health_response_max_bytes)
             try:
                 writer.write(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")
                 await writer.drain()
@@ -238,13 +240,14 @@ async def mcp_health():
 
 
 async def serve_controller(controller):
-    slots = asyncio.Semaphore(12)
+    settings = controller.settings
+    slots = asyncio.Semaphore(settings.control_concurrency)
 
     async def handle(reader, writer):
         try:
             if slots.locked():
                 return
-            async with slots, asyncio.timeout(7):
+            async with slots, asyncio.timeout(settings.control_timeout_seconds):
                 request = json.loads(await reader.readline())
                 if not isinstance(request, dict):
                     return
@@ -265,13 +268,14 @@ async def serve_controller(controller):
             writer.close()
 
     CONTROL.unlink(missing_ok=True)
-    server = await asyncio.start_unix_server(handle, path=CONTROL, limit=16384)
+    server = await asyncio.start_unix_server(handle, path=CONTROL, limit=settings.control_request_max_bytes)
     os.chmod(CONTROL, 0o660)
     async with server:
         await server.serve_forever()
 
 
 async def run():
+    settings = Settings.load()
     CONFIG.unlink(missing_ok=True)
     CONTROL.unlink(missing_ok=True)
     child = await asyncio.create_subprocess_exec(BINARY, "--grpc", "--log-level", "panic",
@@ -279,17 +283,17 @@ async def run():
     tasks = []
     channel = None
     try:
-        async with asyncio.timeout(90):
+        async with asyncio.timeout(settings.startup_timeout_seconds):
             while not CONFIG.is_file():
                 if child.returncode is not None:
                     raise RuntimeError("Bridge exited")
-                await asyncio.sleep(.2)
+                await asyncio.sleep(settings.startup_poll_seconds)
             cfg = json.loads(CONFIG.read_bytes())
             channel = grpc.aio.secure_channel("unix:" + cfg["fileSocketPath"],
                 grpc.ssl_channel_credentials(root_certificates=cfg["cert"].encode()),
                 options=(("grpc.ssl_target_name_override", "127.0.0.1"),))
             await channel.channel_ready()
-            controller = Controller(BridgeStub(channel), (("server-token", cfg["token"]),), Handoff(HOME_DIR, EXPORT))
+            controller = Controller(BridgeStub(channel), (("server-token", cfg["token"]),), Handoff(HOME_DIR, EXPORT, settings), settings)
             with tempfile.TemporaryDirectory(dir=HOME_DIR) as tmp:
                 path = Path(tmp) / "client.json"
                 nonce = secrets.token_hex(32)
@@ -317,7 +321,7 @@ async def run():
             with contextlib.suppress(ProcessLookupError):
                 child.terminate()
             try:
-                await asyncio.wait_for(child.wait(), 8)
+                await asyncio.wait_for(child.wait(), settings.shutdown_timeout_seconds)
             except TimeoutError:
                 child.kill()
                 await child.wait()

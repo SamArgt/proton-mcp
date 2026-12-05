@@ -13,13 +13,103 @@ use tokio::sync::Semaphore;
 
 pub use bridge::MailAdapter;
 
-pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
-pub(crate) const HEADER_BYTES: usize = 64 * 1024;
-pub(crate) const TEXT_FETCH_BYTES: usize = 256 * 1024;
-pub(crate) const TEXT_OUTPUT_BYTES: usize = 64 * 1024;
-pub(crate) const WIRE_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const SCAN_RANGE: u32 = 512;
-pub(crate) const SCAN_RANGES: usize = 8;
+/// Operator-tunable mail resource limits. Defaults are documented in config.toml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailLimits {
+    pub deadline_seconds: u64,
+    pub concurrent_sessions: usize,
+    pub header_bytes: usize,
+    pub text_fetch_bytes: usize,
+    pub text_output_bytes: usize,
+    pub wire_bytes: usize,
+    pub wire_line_bytes: usize,
+    pub wire_depth: usize,
+    pub scan_range: u32,
+    pub scan_ranges: usize,
+    pub fetch_batch: usize,
+    pub default_page_size: u32,
+    pub max_page_size: u32,
+    pub max_folders: usize,
+    pub folder_name_bytes: usize,
+    pub filter_bytes: usize,
+    pub mime_parts: usize,
+    pub mime_depth: usize,
+    pub reference_bytes: usize,
+    pub certificate_bytes: usize,
+    pub certificate_count: usize,
+    pub credential_file_bytes: usize,
+    pub credential_field_bytes: usize,
+}
+impl Default for MailLimits {
+    fn default() -> Self {
+        Self {
+            deadline_seconds: 30,
+            concurrent_sessions: 4,
+            header_bytes: 65536,
+            text_fetch_bytes: 262144,
+            text_output_bytes: 65536,
+            wire_bytes: 4194304,
+            wire_line_bytes: 65536,
+            wire_depth: 64,
+            scan_range: 512,
+            scan_ranges: 8,
+            fetch_batch: 10,
+            default_page_size: 20,
+            max_page_size: 50,
+            max_folders: 4096,
+            folder_name_bytes: 1024,
+            filter_bytes: 1024,
+            mime_parts: 128,
+            mime_depth: 32,
+            reference_bytes: 16384,
+            certificate_bytes: 1048576,
+            certificate_count: 8,
+            credential_file_bytes: 16384,
+            credential_field_bytes: 4096,
+        }
+    }
+}
+impl MailLimits {
+    pub fn validate(&self) -> Result<(), String> {
+        let values = [
+            self.concurrent_sessions,
+            self.header_bytes,
+            self.text_fetch_bytes,
+            self.text_output_bytes,
+            self.wire_bytes,
+            self.wire_line_bytes,
+            self.wire_depth,
+            self.scan_ranges,
+            self.fetch_batch,
+            self.max_folders,
+            self.folder_name_bytes,
+            self.filter_bytes,
+            self.mime_parts,
+            self.mime_depth,
+            self.reference_bytes,
+            self.certificate_bytes,
+            self.certificate_count,
+            self.credential_file_bytes,
+            self.credential_field_bytes,
+        ];
+        if self.deadline_seconds == 0
+            || self.deadline_seconds > 86400
+            || values.contains(&0)
+            || self.scan_range == 0
+            || self.default_page_size == 0
+            || self.default_page_size > self.max_page_size
+            || self.header_bytes > self.wire_bytes
+            || self.text_fetch_bytes > self.wire_bytes
+            || self.wire_line_bytes > self.wire_bytes
+            || self.fetch_batch > self.max_page_size as usize
+            || values.iter().any(|v| *v > i32::MAX as usize)
+        {
+            return Err("invalid mail limits: require positive, consistent bounded values".into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +127,9 @@ pub enum MailError {
     StaleReference,
     MessageNotFound,
     Unavailable,
+    IndexUnavailable,
+    SearchTooBroad,
+    CursorExpired,
 }
 
 impl MailError {
@@ -47,6 +140,9 @@ impl MailError {
             Self::StaleReference => "stale_reference",
             Self::MessageNotFound => "message_not_found",
             Self::Unavailable => "mail_unavailable",
+            Self::IndexUnavailable => "index_unavailable",
+            Self::SearchTooBroad => "search_too_broad",
+            Self::CursorExpired => "cursor_expired",
         }
     }
 }
@@ -57,6 +153,11 @@ impl std::fmt::Display for MailError {
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",
             Self::StaleReference => "The folder generation changed; repeat the search.",
             Self::MessageNotFound => "The message is no longer in this folder.",
+            Self::IndexUnavailable => "The search index is unavailable or disabled.",
+            Self::SearchTooBroad => {
+                "Narrow the search; the result snapshot exceeds its configured limit."
+            }
+            Self::CursorExpired => "The search session expired; repeat the search.",
             Self::Unavailable => {
                 "The mail adapter could not complete the read; retry with backoff."
             }
@@ -68,6 +169,7 @@ impl std::error::Error for MailError {}
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
+    pub query: Option<String>,
     pub folder_ref: Option<String>,
     pub sender: Option<String>,
     pub recipient: Option<String>,
@@ -99,6 +201,8 @@ pub struct SearchResult {
     pub messages: Vec<SearchMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<crate::index::Coverage>,
 }
 #[derive(Debug, Serialize)]
 pub struct SearchMessage {
@@ -106,6 +210,8 @@ pub struct SearchMessage {
     pub sender: Option<String>,
     pub subject: Option<String>,
     pub received_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Envelope {
@@ -137,12 +243,20 @@ pub struct Attachment {
 pub(crate) struct Limits {
     pub semaphore: Arc<Semaphore>,
     pub deadline: Duration,
+    pub settings: MailLimits,
 }
 impl Default for Limits {
     fn default() -> Self {
+        Self::new(MailLimits::default())
+    }
+}
+
+impl Limits {
+    fn new(settings: MailLimits) -> Self {
         Self {
-            semaphore: Arc::new(Semaphore::new(4)),
-            deadline: DEADLINE,
+            semaphore: Arc::new(Semaphore::new(settings.concurrent_sessions)),
+            deadline: Duration::from_secs(settings.deadline_seconds),
+            settings,
         }
     }
 }

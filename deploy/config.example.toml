@@ -1,4 +1,8 @@
-# Rust service configuration. Compose selects the auth mode and listener.
+# All deployment settings and runtime limits live here. Secrets remain in files.
+auth_mode = "static-token"
+listen_addr = "0.0.0.0:8765" # Set 127.0.0.1:8765 for the tunnel route.
+guided_mailbox = "/run/guided-mail"
+dashboard_token_file = "/run/dashboard-token/mcp-token"
 mailbox_owner = "personal"
 reference_key_file = "/etc/proton-mcp/reference-key"
 # Hostnames accepted by /mcp. Add the public hostname when a proxy preserves Host.
@@ -26,3 +30,120 @@ issuer = "https://auth.example.com"
 subject = "example-owner"
 resource = "https://proton.example.com/mcp"
 metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
+
+[deployment]
+route = "direct"
+project_name = "proton-mcp"
+mcp_image = "proton-mcp:local"
+bridge_image = "proton-bridge:local"
+bridge_platform = "linux/amd64"
+tunnel_image = "ghcr.io/openai/tunnel-client:v0.0.22@sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9"
+dashboard_host = "127.0.0.1"
+dashboard_port = 8766
+mcp_host = "127.0.0.1"
+mcp_port = 8765
+tunnel_id = "tunnel_your_id"
+tunnel_secrets_directory = "private/tunnel"
+tunnel_health_listen_addr = "127.0.0.1:8080"
+oauth_trusted_origins = "https://auth.example.com"
+
+[http]
+max_request_body_bytes = 65536
+
+[dashboard]
+listen_addr = "0.0.0.0:8766"
+origin = "http://127.0.0.1:8766"
+socket = "/run/bridge-control/control.sock"
+token_file = "/run/dashboard-token/mcp-token"
+max_concurrent_requests = 12
+max_request_body_bytes = 16384
+helper_timeout_secs = 8
+helper_response_bytes = 8192
+poll_interval_ms = 3000
+index_status_bytes = 16384
+index_stale_seconds = 120
+mcp_url = "http://127.0.0.1:8765/mcp"
+
+[guided]
+poll_interval_ms = 1000
+mailbox_file_bytes = 16384
+
+[auth_limits]
+max_token_bytes = 16384
+max_metadata_bytes = 262144
+max_jwks_keys = 64
+key_ttl_secs = 300
+refresh_interval_secs = 60
+connect_timeout_secs = 5
+request_timeout_secs = 10
+verify_timeout_secs = 12
+
+[index]
+enabled = false
+# Enabling indexing persists searchable email content in this encrypted database.
+database_file = "/var/lib/proton-mcp/index/search.db"
+key_file = "/etc/proton-mcp/index-key"
+status_file = "/run/index-status/status.json"
+poll_seconds = 30
+status_interval_seconds = 3
+failure_retry_seconds = 300
+batch_size = 512
+batches_per_cycle = 8
+max_consecutive_failures = 3
+fetch_bytes = 2097152
+output_bytes = 1048576
+max_database_bytes = 1073741824
+max_results = 10000
+max_sessions = 32
+session_ttl_seconds = 300
+query_bytes = 1024
+query_terms = 32
+snippet_bytes = 512
+operation_timeout_seconds = 30
+queue_capacity = 8
+
+[mail]
+deadline_seconds = 30
+concurrent_sessions = 4
+header_bytes = 65536
+text_fetch_bytes = 262144
+text_output_bytes = 65536
+wire_bytes = 4194304
+wire_line_bytes = 65536
+wire_depth = 64
+scan_range = 512
+scan_ranges = 8
+fetch_batch = 10
+default_page_size = 20
+max_page_size = 50
+max_folders = 4096
+folder_name_bytes = 1024
+filter_bytes = 1024
+mime_parts = 128
+mime_depth = 32
+reference_bytes = 16384
+certificate_bytes = 1048576
+certificate_count = 8
+credential_file_bytes = 16384
+credential_field_bytes = 4096
+
+[bridge_helper]
+rpc_timeout_seconds = 5
+sync_stale_seconds = 120
+certificate_poll_attempts = 50
+certificate_poll_seconds = 0.1
+certificate_max_bytes = 65536
+logout_timeout_seconds = 60
+login_timeout_seconds = 120
+challenge_timeout_seconds = 180
+password_max_bytes = 4096
+username_max_bytes = 320
+monitor_interval_seconds = 3
+health_timeout_seconds = 1
+health_response_max_bytes = 1024
+control_concurrency = 12
+control_timeout_seconds = 7
+control_request_max_bytes = 16384
+startup_timeout_seconds = 90
+startup_poll_seconds = 0.2
+shutdown_timeout_seconds = 8

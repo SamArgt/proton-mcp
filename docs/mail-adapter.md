@@ -1,10 +1,10 @@
 # Mail adapter
 
-The mail adapter translates typed operations into IMAP commands against Bridge. Use `async-imap` with its Tokio runtime feature and `tokio-rustls` for the TLS upgrade. Use `mail-parser` to decode bounded MIME headers and text. [Async IMAP and STARTTLS](https://docs.rs/async-imap/latest/async_imap/) · [Tokio TLS](https://docs.rs/tokio-rustls/latest/tokio_rustls/) · [MIME parser](https://docs.rs/mail-parser/latest/mail_parser/)
+The mail adapter translates typed operations into IMAP commands against Bridge. It uses `async-imap` with its Tokio runtime feature and `tokio-rustls` for the TLS upgrade. `mail-parser` decodes bounded MIME headers and text. [Async IMAP and STARTTLS](https://docs.rs/async-imap/latest/async_imap/) · [Tokio TLS](https://docs.rs/tokio-rustls/latest/tokio_rustls/) · [MIME parser](https://docs.rs/mail-parser/latest/mail_parser/)
 
 ## Bridge certificate verification
 
-Bridge's generated self-signed certificate has the CA flag set and an IP subject alternative name for `127.0.0.1`. A conventional Web PKI leaf validator rejects its CA flag. The adapter instead pins the exact DER bytes of the exported public certificate, checks its validity interval, configured IP/DNS subject alternative name and key usage constraints, and verifies TLS handshake signatures. The PEM file accepts one to eight pinned certificates to support a planned rotation. The adapter does not use OS trust roots, trust arbitrary certificates signed by a pin or offer a verification bypass. The helper supplies the public certificate and the expected name `127.0.0.1`. An unexpected certificate change blocks publication and requires matching state to be restored. [Bridge certificate generation](https://github.com/ProtonMail/proton-bridge/blob/master/internal/certs/tls.go)
+Bridge's generated self-signed certificate has the CA flag set and an IP subject alternative name for `127.0.0.1`. A conventional Web PKI leaf validator rejects its CA flag. The adapter instead pins the exact DER bytes of the exported public certificate, checks its validity interval, configured IP/DNS subject alternative name and key usage constraints, and verifies TLS handshake signatures. The PEM file accepts one through `mail.certificate_count` pinned certificates (eight by default) to support a planned rotation. The adapter does not use OS trust roots, trust arbitrary certificates signed by a pin or offer a verification bypass. The helper supplies the public certificate and the expected name `127.0.0.1`. An unexpected certificate change blocks publication and requires matching state to be restored. [Bridge certificate generation](https://github.com/ProtonMail/proton-bridge/blob/master/internal/certs/tls.go)
 
 ## Session lifecycle
 
@@ -13,7 +13,8 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 | Operation | IMAP work | Data crossing into the MCP server |
 |---|---|---|
 | List folders | `LIST` and filter nonselectable entries. | Folder names and flags. |
-| Search | Open the folder with `EXAMINE`, read UIDVALIDITY, and issue UID searches over bounded UID ranges with encoded filter values. Fetch matching envelopes in batches. | Headers and internal dates for the returned page. |
+| Search without `query` | Open the folder with `EXAMINE`, read UIDVALIDITY, and issue UID searches over bounded UID ranges with encoded filter values. Fetch matching envelopes in batches. | Headers and internal dates for the returned page. |
+| Search with `query` | Take candidates from the encrypted index snapshot. Use `EXAMINE` and UID searches to check the folder generation, existence and structured filters, then fetch matching headers. | Live headers and internal dates for the returned page; bounded body previews come from the index. |
 | Read | `EXAMINE`, verify the message reference, inspect `BODYSTRUCTURE`, choose the appropriate text part and issue bounded `UID FETCH` with `BODY.PEEK`. | Envelope, MIME headers and selected text bytes. |
 | List attachments | Verify the message reference in the same folder and inspect `BODYSTRUCTURE`. Fetch individual MIME headers with `BODY.PEEK` if needed to resolve a filename. | MIME part paths, content types, names and transfer sizes. |
 
@@ -21,9 +22,9 @@ Prefer the plain-text part of a multipart alternative. For HTML-only mail, extra
 
 ## Resource limits
 
-Each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.
+With the example configuration, each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.
 
-Folder listings allow at most 4,096 folders. MIME traversal allows at most 128 leaf parts and 32 levels. Search scans at most eight UID ranges of 512 UIDs per call, so sparse searches can return an empty page with a continuation. Limits are fixed in the adapter.
+The default folder-listing limit is 4,096 folders. MIME traversal defaults to at most 128 leaf parts and 32 levels. Search without `query` scans at most eight UID ranges of 512 UIDs per call by default, so sparse searches can return an empty page with a continuation. All these operational limits are configured under `[mail]` in [config.example.toml](../deploy/config.example.toml); `[index]` supplies separate query, snapshot, background extraction and synchronization budgets.
 
 Folder names returned by `LIST` are decoded from IMAP modified UTF-7 for display; references retain the original wire name. MIME text uses the declared charset and transfer encoding; encoded headers and attachment parameter names are decoded through `mail-parser`. The reference key is a raw file of 32–4,096 bytes and is independent of every login credential.
 
@@ -31,7 +32,7 @@ Folder names returned by `LIST` are decoded from IMAP modified UTF-7 for display
 
 Two folders may both contain UID 42. A resynchronized folder can also assign UID 42 to a different message. Authenticate a versioned message-reference payload covering the mailbox owner, folder identity, UIDVALIDITY and UID using the reference key. Include the reference type in the authenticated data so, for example, a cursor cannot be accepted as a message reference. Verify its authenticity and match its mailbox owner to the one resolved for the request before using any embedded identifiers. A part reference additionally binds the MIME part path.
 
-For the first search page, anchor the scan at the folder's upper UID boundary. Visit UID ranges in descending order. Sign the folder generation, owner, normalized filter digest and next unexamined UID boundary into the cursor. When a page fills partway through a range, resume below the last result returned so remaining matches in that range are retained. When a fully examined range exhausts the scan budget, resume below that range. New arrivals above the original boundary wait for a fresh search. Expunged messages can disappear between pages.
+For a search without `query`, anchor the first page at the folder's upper UID boundary. Visit UID ranges in descending order. Sign the folder generation, owner, normalized filter digest and next unexamined UID boundary into the cursor. When a page fills partway through a range, resume below the last result returned so remaining matches in that range are retained. When a fully examined range exhausts the scan budget, resume below that range. New arrivals above the original boundary wait for a fresh search. Expunged messages can disappear between pages.
 
 ### What happens when a reference is reused
 
@@ -56,6 +57,10 @@ sequenceDiagram
         S-->>C: Tool error, repeat search
     end
 ```
+
+## Indexed search
+
+The optional index worker reuses the same TLS, read-only IMAP and reference boundaries. It has a separate bounded extraction path so public `mail_read` output truncation does not silently define search coverage. Indexed search candidates are checked against the current Bridge folder generation, message existence and structured filters before returning references. Its cursors bind the owner, folder generation, query/filter digest, snapshot ID, offset and a random nonce generated whenever the index opens. An absent or different instance nonce returns `cursor_expired`, including when a rebuild or restore reuses a snapshot ID. Snapshots expire after the configured lifetime and on restart; they do not incorporate matches indexed after the first page. [Index lifecycle](search-index.md)
 
 ## Adapter checks
 

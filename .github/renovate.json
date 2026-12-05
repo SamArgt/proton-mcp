@@ -48,8 +48,8 @@
     },
     {
       "customType": "regex",
-      "description": "Track the tunnel image inside the Compose fallback and example override",
-      "managerFilePatterns": ["/^deploy/compose\\.tunnel\\.yaml$/", "/^deploy/\\.env\\.example$/"],
+      "description": "Track the tunnel image configured in deployment TOML",
+      "managerFilePatterns": ["/^deploy/config\\.example\\.toml$/"],
       "matchStrings": [
         "(?<depName>ghcr\\.io/openai/tunnel-client):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],

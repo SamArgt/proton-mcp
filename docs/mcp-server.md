@@ -13,18 +13,21 @@
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
 | `src/mcp.rs` | Register the four tools, expose typed schemas and map Rust results into MCP structured results and tool errors. |
+| `src/index.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
+| `src/index/migrations.rs` and `src/index/migrations/` | Validate existing index schemas and account binding, then apply embedded versioned SQL migrations atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
 | `src/mail/refs.rs` | Authenticate owner-bound typed references and search cursors. |
 | `src/mail/bridge.rs` | Execute read-only IMAP operations against Bridge. |
+| `src/mail/bridge/indexing.rs` | Synchronize index content through bounded IMAP reads and validate indexed search candidates against Bridge. |
 | `src/mail/tls.rs` | Verify exact Bridge certificate pins, names, validity, usage and TLS signatures. |
 | `src/mail/wire.rs` | Bound IMAP protocol lines, declared literals and nesting before parsing. |
 | `src/mail/mime.rs` | Select MIME parts, decode bounded text and extract attachment metadata. |
 
-The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited to 64 KiB. Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment.md#direct-route-setup).
+The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited by `http.max_request_body_bytes` (64 KiB by default). Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment.md#direct-route-setup).
 
 ## Request lifecycle
 
-1. **Start up.** Compose supplies the auth mode, listener and mailbox snapshot path. Generate missing MCP keys and validate the selected auth configuration. Wait for the first published mailbox, then load its credential and certificate before binding MCP. A replacement snapshot triggers shutdown so Compose restarts MCP with the new settings. Configuration errors identify the failed setting without exposing its value.
+1. **Start up.** Load the TOML file selected by `--config`, including the auth mode, listener and mailbox snapshot path; Compose mounts this file for the service. Generate missing MCP keys and validate the selected auth configuration. Wait for the first published mailbox, then load its credential and certificate before binding MCP. With indexing enabled, unlock the database, verify its account/schema and apply supported migrations under the writer lock before opening the HTTP listener. A failed migration rolls back and stops startup. A replacement snapshot triggers shutdown so Compose restarts MCP with the new settings. Configuration errors identify the failed setting without exposing its value.
 2. **Resolve access.** In OAuth and static-token modes, Axum middleware checks the bearer credential and owner binding for each request. In no-auth mode it attaches the configured mailbox owner and fixed read-only permissions. Caller-supplied identity headers and tool arguments cannot change this selection. Tool discovery advertises schemas without opening an IMAP session.
 3. **Dispatch.** A `tools/call` request names a tool and supplies arguments. Deserialize into its typed input, enforce limits and `mail.read`, and pass the resolved mailbox owner to the mail adapter. No tool accepts identity or network configuration in its arguments.
 4. **Read.** The mail adapter acquires a permit, opens a verified IMAP session and executes the operation within the request deadline. The handler awaits that work within the request lifetime so cancellation discards the session.

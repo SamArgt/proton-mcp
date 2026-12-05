@@ -17,7 +17,7 @@ The checked-in [plugin manifest](../plugins/proton/plugin.json) contains the fol
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "proton",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search and read Proton Mail through a self-hosted MCP server."
 }
 ```
@@ -56,7 +56,7 @@ For a deployment-specific marketplace entry choose a connection policy appropria
 
 ## Direct connection
 
-After dashboard sign-in, open **Connect an MCP client** for the local Codex registration command and instructions to retrieve the generated token. Run the Docker Compose command from `deploy/`. For a remote client, use the reachable HTTPS URL and supply the token through that client’s environment.
+After dashboard sign-in, open **Connect an MCP client** for the local Codex registration command and instructions to retrieve the generated token. Run the displayed `python3 compose.py` helper command from `deploy/`. For a remote client, use the reachable HTTPS URL and supply the token through that client’s environment.
 
 ```sh
 codex mcp add proton --url https://proton.example.com/mcp \
@@ -67,9 +67,9 @@ A local Codex process can use an endpoint reachable over a LAN or VPN. A hosted 
 
 ## Installation and verification
 
-1. Connect the Proton account in the dashboard and select the client settings for your deployment. [Route and auth modes](deployment.md#choose-a-variant)
+1. Connect an explicitly provisioned test account in the dashboard and select the client settings for your deployment. [Route and auth modes](deployment.md#choose-a-variant)
 2. Replace the template endpoint and auth declaration before installing. Use a fresh profile. Install the direct package from the repository marketplace or install the private plugin created from the selected tunnel. Complete the credential step for that variant.
-3. In a new conversation, request the filename on a known invoice. Verify that the client discovers the four tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone.
+3. In a new conversation, request the filename on a synthetic test invoice. Verify that the client discovers the four tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone. With indexing enabled, also search for known body text and check the returned coverage before treating missing matches as absent mail. [Search contract](mail-tools.md#full-text-query)
 4. Exercise the [acceptance checks](deployment.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tool contract](mail-tools.md) · [Authentication](authentication.md)

@@ -1,0 +1,441 @@
+use super::*;
+
+fn configuration(root: &std::path::Path) -> IndexConfig {
+    IndexConfig {
+        enabled: true,
+        database_file: root.join("index.db"),
+        key_file: root.join("key"),
+        status_file: root.join("status.json"),
+        ..IndexConfig::default()
+    }
+}
+fn document(uid: u32, body: &str) -> Document {
+    Document {
+        uid,
+        subject: "Synthetic insurance".into(),
+        sender: "billing@example.invalid".into(),
+        recipients: "reader@example.invalid".into(),
+        body: body.into(),
+        truncated: false,
+    }
+}
+
+#[tokio::test]
+async fn encrypted_persistence_unicode_search_and_account_binding() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    let index = Index::open(config.clone(), "synthetic-owner".into())
+        .await
+        .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 5, 2).await.unwrap();
+    index
+        .put(
+            "INBOX".into(),
+            1,
+            document(5, "ConfidentialMarker cinéma annual insurance"),
+        )
+        .await
+        .unwrap();
+    index
+        .put("INBOX".into(), 1, document(4, "unrelated contents"))
+        .await
+        .unwrap();
+    index
+        .finish_range("INBOX".into(), 1, 1, 5, vec![4, 5])
+        .await
+        .unwrap();
+    let id = index
+        .snapshot(
+            "INBOX".into(),
+            1,
+            "filters".into(),
+            "CINEMA \"annual insurance\"".into(),
+        )
+        .await
+        .unwrap();
+    let page = index
+        .page(id, "INBOX".into(), 1, "filters".into(), 0, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items.iter().map(|c| c.uid).collect::<Vec<_>>(),
+        vec![5]
+    );
+    assert_eq!(page.coverage.indexed, 2);
+    assert_eq!(page.coverage.pending, 0);
+    assert!(matches!(
+        index
+            .page(id, "INBOX".into(), 1, "other".into(), 0, 20)
+            .await,
+        Err(MailError::InvalidReference)
+    ));
+    drop(index);
+    let bytes = std::fs::read(&config.database_file).unwrap();
+    assert!(!bytes.starts_with(b"SQLite format 3"));
+    assert!(
+        !bytes
+            .windows(b"ConfidentialMarker".len())
+            .any(|b| b == b"ConfidentialMarker")
+    );
+    assert!(
+        Index::open(config.clone(), "different-owner".into())
+            .await
+            .is_err()
+    );
+    let index = Index::open(config.clone(), "synthetic-owner".into())
+        .await
+        .unwrap();
+    assert_eq!(index.known("INBOX".into(), 1, 1, 5).await.unwrap().len(), 2);
+    drop(index);
+    std::fs::write(&config.key_file, [77u8; 32]).unwrap();
+    assert!(Index::open(config, "synthetic-owner".into()).await.is_err());
+}
+
+#[tokio::test]
+async fn snapshots_remain_ordered_and_reconciliation_removes_deleted_text() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 8, 2).await.unwrap();
+    for uid in [8, 6] {
+        index
+            .put("INBOX".into(), 1, document(uid, "needle"))
+            .await
+            .unwrap();
+    }
+    let id = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    index
+        .put("INBOX".into(), 1, document(9, "needle"))
+        .await
+        .unwrap();
+    assert_eq!(
+        index
+            .page(id, "INBOX".into(), 1, "f".into(), 1, 1)
+            .await
+            .unwrap()
+            .items[0]
+            .uid,
+        6
+    );
+    index
+        .finish_range("INBOX".into(), 1, 1, 8, vec![6])
+        .await
+        .unwrap();
+    let fresh = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        index
+            .page(fresh, "INBOX".into(), 1, "f".into(), 0, 20)
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .map(|c| c.uid)
+            .collect::<Vec<_>>(),
+        vec![9, 6]
+    );
+    index.prepare_folder("INBOX".into(), 2, 8, 1).await.unwrap();
+    assert!(
+        index
+            .known("INBOX".into(), 2, 1, 9)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        index
+            .page(id, "INBOX".into(), 1, "f".into(), 0, 1)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn failed_and_truncated_messages_are_reported_and_sessions_expire() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 3, 3).await.unwrap();
+    let mut d = document(3, "needle");
+    d.truncated = true;
+    index.put("INBOX".into(), 1, d).await.unwrap();
+    index.failed("INBOX".into(), 1, 2).await.unwrap();
+    let id = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    let page = index
+        .page(id, "INBOX".into(), 1, "f".into(), 0, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            page.coverage.indexed,
+            page.coverage.pending,
+            page.coverage.truncated,
+            page.coverage.failed
+        ),
+        (1, 1, 1, 1)
+    );
+    index
+        .run(move |db, _| {
+            db.execute("UPDATE sessions SET expires=0 WHERE id=?", [id])
+                .map_err(unavailable)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        index.page(id, "INBOX".into(), 1, "f".into(), 0, 20).await,
+        Err(MailError::CursorExpired)
+    ));
+}
+
+#[test]
+fn literal_query_grammar_limits_and_safe_operators() {
+    let c = IndexConfig::default();
+    assert_eq!(
+        expression("OR invoice", &c).unwrap(),
+        "\"OR\" AND \"invoice\""
+    );
+    assert_eq!(
+        expression("\"annual insurance\" cinema", &c).unwrap(),
+        "\"annual insurance\" AND \"cinema\""
+    );
+    for value in ["", "  ", "\"unterminated", "***", "bad\nquery"] {
+        assert_eq!(expression(value, &c), Err(MailError::InvalidArguments));
+    }
+    let c = IndexConfig {
+        query_terms: 1,
+        ..c
+    };
+    assert_eq!(expression("a b", &c), Err(MailError::InvalidArguments));
+}
+
+#[tokio::test]
+async fn rebuild_requires_exclusive_access_and_preserves_key() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    let key = std::fs::read(&config.key_file).unwrap();
+    assert!(Index::open(config.clone(), "owner".into()).await.is_err());
+    assert!(Index::rebuild(config.clone()).await.is_err());
+    drop(index);
+    Index::rebuild(config.clone()).await.unwrap();
+    assert!(!config.database_file.exists());
+    assert_eq!(std::fs::read(&config.key_file).unwrap(), key);
+    assert!(Index::open(config, "owner".into()).await.is_ok());
+}
+
+#[tokio::test]
+async fn new_arrivals_checkpoint_does_not_discard_backfill() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    index
+        .prepare_folder("INBOX".into(), 1, 1000, 3)
+        .await
+        .unwrap();
+    index
+        .finish_range("INBOX".into(), 1, 500, 1000, vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        index
+            .prepare_folder("INBOX".into(), 1, 1100, 4)
+            .await
+            .unwrap(),
+        499
+    );
+    assert_eq!(index.fresh_boundary("INBOX".into(), 1).await.unwrap(), 1000);
+    index
+        .finish_fresh_range("INBOX".into(), 1, 1001, 1100, vec![])
+        .await
+        .unwrap();
+    assert_eq!(index.fresh_boundary("INBOX".into(), 1).await.unwrap(), 1100);
+    assert_eq!(
+        index
+            .prepare_folder("INBOX".into(), 1, 1100, 4)
+            .await
+            .unwrap(),
+        499
+    );
+}
+
+#[tokio::test]
+async fn failed_messages_wait_before_retrying_and_recovery_clears_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 3, 1).await.unwrap();
+    index.failed("INBOX".into(), 1, 3).await.unwrap();
+    assert_eq!(index.known("INBOX".into(), 1, 1, 3).await.unwrap(), vec![3]);
+    index
+        .run(|db, _| {
+            db.execute("UPDATE documents SET failed_at=0", [])
+                .map_err(unavailable)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        index
+            .known("INBOX".into(), 1, 1, 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    index
+        .put("INBOX".into(), 1, document(3, "recovered"))
+        .await
+        .unwrap();
+    assert_eq!(index.known("INBOX".into(), 1, 1, 3).await.unwrap(), vec![3]);
+    let status = index.run(|db, _| coverage(db, None)).await.unwrap();
+    assert_eq!((status.indexed, status.failed), (1, 0));
+}
+
+#[tokio::test]
+async fn status_writes_are_throttled_but_failure_and_recovery_are_immediate() {
+    let root = tempfile::tempdir().unwrap();
+    let config = IndexConfig {
+        status_interval_seconds: 86400,
+        ..configuration(root.path())
+    };
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    index.prepare_folder("INBOX".into(), 1, 1, 1).await.unwrap();
+    index.publish_status(false).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(1, "synthetic"))
+        .await
+        .unwrap();
+    index.publish_status(false).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert_eq!(status.indexed, 0);
+    index.publish_status(true).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert_eq!(status.state, "degraded");
+    assert_eq!(status.indexed, 1);
+    index.publish_status(false).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert_eq!(status.state, "indexing");
+}
+
+#[tokio::test]
+async fn snapshot_capacity_is_released_and_broad_queries_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let config = IndexConfig {
+        max_results: 1,
+        max_sessions: 1,
+        ..configuration(root.path())
+    };
+    let index = Index::open(config, "owner".into()).await.unwrap();
+    index.prepare_folder("INBOX".into(), 1, 2, 2).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(1, "needle"))
+        .await
+        .unwrap();
+    let id = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    assert!(matches!(
+        index
+            .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+            .await,
+        Err(MailError::IndexUnavailable)
+    ));
+    index.close_snapshot(id).await.unwrap();
+    let id = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    index.close_snapshot(id).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(2, "needle"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        index
+            .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+            .await,
+        Err(MailError::SearchTooBroad)
+    ));
+}
+
+#[tokio::test]
+async fn database_budget_failure_preserves_existing_searchable_content() {
+    let root = tempfile::tempdir().unwrap();
+    let config = IndexConfig {
+        max_database_bytes: 1048576,
+        ..configuration(root.path())
+    };
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    index.prepare_folder("INBOX".into(), 1, 2, 2).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(1, "needle"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        index
+            .put("INBOX".into(), 1, document(2, &"x".repeat(2 * 1048576)))
+            .await,
+        Err(MailError::IndexUnavailable)
+    ));
+    assert!(std::fs::metadata(config.database_file).unwrap().len() <= config.max_database_bytes);
+    let id = index
+        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        index
+            .page(id, "INBOX".into(), 1, "f".into(), 0, 20)
+            .await
+            .unwrap()
+            .items[0]
+            .uid,
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancelled_caller_keeps_writer_lock_until_blocking_work_finishes() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn({
+        let index = index.clone();
+        async move {
+            index
+                .run(move |_, _| {
+                    let _ = entered_tx.send(());
+                    release_rx.recv().map_err(unavailable)?;
+                    let _ = finished_tx.send(());
+                    Ok(())
+                })
+                .await
+        }
+    });
+    entered_rx.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(index);
+    let error = Index::open(config, "owner".into()).await.err().unwrap();
+    assert!(error.contains("index is in use"));
+    release_tx.send(()).unwrap();
+    finished_rx.await.unwrap();
+}

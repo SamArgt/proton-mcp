@@ -2,9 +2,6 @@
 *.env
 .env.*
 !deploy/.env.example
-!deploy/tunnel/none.env
-!deploy/tunnel/oauth.env
-!deploy/tunnel/static-token.env
 private/
 
 # Rust build output.
@@ -20,3 +17,6 @@ __pycache__/
 
 # macOS metadata.
 .DS_Store
+
+# Operator TOML configuration.
+/deploy/config.toml

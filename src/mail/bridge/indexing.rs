@@ -1,0 +1,360 @@
+//! Index integration owns live validation; SQLite never authorizes mailbox access.
+use super::*;
+use crate::index::{Document, Index};
+use tokio_util::sync::CancellationToken;
+
+impl MailAdapter {
+    pub async fn run_indexer(self, shutdown: CancellationToken) {
+        let Some(index) = self.index.clone() else {
+            return;
+        };
+        loop {
+            let cycle = tokio::select! {
+                _ = shutdown.cancelled() => return,
+                result = self.index_cycle(&index) => result,
+            };
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = index.publish_status(cycle.is_err()) => (),
+            }
+            if cycle.is_err() {
+                tracing::warn!("Search index synchronization incomplete; retrying");
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(index.config.poll_seconds)) => (),
+            }
+        }
+    }
+
+    pub(crate) async fn index_cycle(&self, index: &Arc<Index>) -> Result<(), MailError> {
+        let folders = self.list_folders().await?;
+        let names = folders
+            .folders
+            .iter()
+            .map(|f| self.references.folder(Some(&f.folder_ref)))
+            .collect::<Result<Vec<_>, _>>()?;
+        index.prune_folders(names.clone()).await?;
+        let mut failure = None;
+        for folder in names {
+            if let Err(error) = self.index_folder(index, folder).await {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn index_folder(&self, index: &Arc<Index>, folder: String) -> Result<(), MailError> {
+        let (generation, upper, exists) = self
+            .bounded(async {
+                let mut session = self.connect().await?;
+                let mailbox = session.examine(&folder).await.map_err(unavailable)?;
+                Ok((
+                    mailbox
+                        .uid_validity
+                        .filter(|g| *g > 0)
+                        .ok_or(MailError::Unavailable)?,
+                    mailbox
+                        .uid_next
+                        .ok_or(MailError::Unavailable)?
+                        .saturating_sub(1),
+                    mailbox.exists,
+                ))
+            })
+            .await?;
+        let mut next = index
+            .prepare_folder(folder.clone(), generation, upper, exists)
+            .await?;
+        if exists == 0 {
+            // A successfully examined empty folder is complete, including stale stored rows.
+            index
+                .finish_range(folder.clone(), generation, 1, u32::MAX, Vec::new())
+                .await?;
+            return Ok(());
+        }
+        let mut fresh = index.fresh_boundary(folder.clone(), generation).await?;
+        // Fresh arrivals get a separate bounded pass, without resetting historical progress.
+        for _ in 0..index.config.batches_per_cycle {
+            if fresh >= upper {
+                break;
+            }
+            let low = fresh + 1;
+            let high = fresh.saturating_add(index.config.batch_size).min(upper);
+            let uids = self
+                .index_range(index, &folder, generation, low, high)
+                .await?;
+            index
+                .finish_fresh_range(folder.clone(), generation, low, high, uids)
+                .await?;
+            fresh = high;
+        }
+        for _ in 0..index.config.batches_per_cycle {
+            if next == 0 {
+                break;
+            }
+            let low = next.saturating_sub(index.config.batch_size - 1).max(1);
+            let uids = self
+                .index_range(index, &folder, generation, low, next)
+                .await?;
+            index
+                .finish_range(folder.clone(), generation, low, next, uids)
+                .await?;
+            next = low.saturating_sub(1);
+            index.publish_status(false).await?;
+        }
+        Ok(())
+    }
+    async fn index_range(
+        &self,
+        index: &Arc<Index>,
+        folder: &str,
+        generation: u32,
+        low: u32,
+        high: u32,
+    ) -> Result<Vec<u32>, MailError> {
+        let uids = self
+            .bounded(async {
+                let mut session = self.connect().await?;
+                check_generation(&mut session, folder, generation).await?;
+                let mut uids: Vec<_> = session
+                    .uid_search(format!("UID {low}:{high}"))
+                    .await
+                    .map_err(unavailable)?
+                    .into_iter()
+                    .filter(|u| *u >= low && *u <= high)
+                    .collect();
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                Ok(uids)
+            })
+            .await?;
+        let known = index
+            .known(folder.to_owned(), generation, low, high)
+            .await?;
+        let known: std::collections::HashSet<_> = known.into_iter().collect();
+        let mut consecutive_failures = 0;
+        for uid in &uids {
+            if known.contains(uid) {
+                continue;
+            }
+            match self.index_document(folder, generation, *uid, index).await {
+                Ok(document) => {
+                    index.put(folder.to_owned(), generation, document).await?;
+                    consecutive_failures = 0;
+                }
+                Err(MailError::StaleReference) => return Err(MailError::StaleReference),
+                Err(_) => {
+                    index.failed(folder.to_owned(), generation, *uid).await?;
+                    consecutive_failures += 1;
+                }
+            }
+            index.publish_status(consecutive_failures > 0).await?;
+            if consecutive_failures >= index.config.max_consecutive_failures {
+                return Err(MailError::Unavailable);
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(uids)
+    }
+    async fn index_document(
+        &self,
+        folder: &str,
+        generation: u32,
+        uid: u32,
+        index: &Index,
+    ) -> Result<Document, MailError> {
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            check_generation(&mut session, folder, generation).await?;
+            let header_bytes = self.limits.settings.header_bytes;
+            let query = format!("(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{header_bytes}>)");
+            let entry = fetch_one(&mut session, uid, &query).await?;
+            let headers = entry.header().ok_or(MailError::Unavailable)?;
+            if headers.len() > header_bytes {
+                return Err(MailError::Unavailable);
+            }
+            let envelope = mime::envelope(headers);
+            let parts = mime::index_parts(
+                entry.bodystructure().ok_or(MailError::Unavailable)?,
+                &self.limits.settings,
+            )?;
+            let mut body = String::new();
+            let mut truncated = headers.len() == header_bytes;
+            let mut remaining = index.config.fetch_bytes;
+            for part in parts {
+                if remaining == 0 || body.len() >= index.config.output_bytes {
+                    truncated = true;
+                    break;
+                }
+                let path = part.path_string();
+                let count = (part.size as usize).min(remaining);
+                if count == 0 {
+                    continue;
+                }
+                let mime_query = format!("BODY.PEEK[{path}.MIME]<0.{header_bytes}>");
+                let body_query = format!("BODY.PEEK[{path}]<0.{count}>");
+                let query = format!("(UID {mime_query} {body_query})");
+                let entry = fetch_one(&mut session, uid, &query).await?;
+                let headers = entry
+                    .section(&SectionPath::Part(
+                        part.path.clone(),
+                        Some(MessageSection::Mime),
+                    ))
+                    .ok_or(MailError::Unavailable)?;
+                let bytes = entry
+                    .section(&SectionPath::Part(part.path, None))
+                    .ok_or(MailError::Unavailable)?;
+                if bytes.len() > count || headers.len() > header_bytes {
+                    return Err(MailError::Unavailable);
+                }
+                remaining = remaining.saturating_sub(bytes.len());
+                let (decoded, partial) =
+                    mime::text_checked(headers, bytes, index.config.output_bytes - body.len())?;
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&decoded);
+                truncated |= partial
+                    || bytes.len() < part.size as usize
+                    || headers.len() == header_bytes
+                    || body.len() > index.config.output_bytes;
+                crate::index::truncate(&mut body, index.config.output_bytes);
+            }
+            Ok(Document {
+                uid,
+                subject: envelope.subject.unwrap_or_default(),
+                sender: envelope.sender.unwrap_or_default(),
+                recipients: envelope.recipients.join(" "),
+                body,
+                truncated,
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn search_index(&self, input: SearchInput) -> Result<SearchResult, MailError> {
+        let index = self.index.as_ref().ok_or(MailError::IndexUnavailable)?;
+        let folder = self.references.folder(input.folder_ref.as_deref())?;
+        let (filters, _, limit) = search_filters_configured(&input, &self.limits.settings)?;
+        let query = input.query.as_ref().ok_or(MailError::InvalidArguments)?;
+        let digest = STANDARD_NO_PAD.encode(Sha256::digest(
+            serde_json::to_vec(&(query, &filters)).map_err(unavailable)?,
+        ));
+        let previous = match input
+            .cursor
+            .as_deref()
+            .map(|c| self.references.verify(c))
+            .transpose()?
+        {
+            Some(Reference::IndexCursor {
+                folder: ref f,
+                generation,
+                filter,
+                nonce,
+                session,
+                offset,
+            }) if *f == folder && filter == digest => {
+                if nonce.as_deref() != Some(index.cursor_nonce()) {
+                    return Err(MailError::CursorExpired);
+                }
+                Some((generation, session, offset))
+            }
+            None => None,
+            _ => return Err(MailError::InvalidReference),
+        };
+        self.bounded(async {
+            // Every page requires live mailbox access, even if SQLite already has cached text.
+            let mut session = self.connect().await?;
+            let mailbox = session.examine(&folder).await.map_err(unavailable)?;
+            let generation = mailbox
+                .uid_validity
+                .filter(|g| *g > 0)
+                .ok_or(MailError::Unavailable)?;
+            let (id, mut offset) = match previous {
+                Some((g, id, offset)) if g == generation => (id, offset),
+                Some(_) => return Err(MailError::StaleReference),
+                None => (
+                    index
+                        .snapshot(folder.clone(), generation, digest.clone(), query.clone())
+                        .await?,
+                    0,
+                ),
+            };
+            let snapshot = index
+                .page(
+                    id,
+                    folder.clone(),
+                    generation,
+                    digest.clone(),
+                    offset,
+                    limit,
+                )
+                .await?;
+            let mut messages = Vec::new();
+            if !snapshot.items.is_empty() {
+                let set = snapshot
+                    .items
+                    .iter()
+                    .map(|c| c.uid.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let live = session
+                    .uid_search(format!("CHARSET UTF-8 UID {set} {filters}"))
+                    .await
+                    .map_err(unavailable)?;
+                let header_bytes = self.limits.settings.header_bytes;
+                // Fixed candidate window bounds work even when deletions or filters remove every match.
+                for candidate in &snapshot.items {
+                    offset += 1;
+                    if !live.contains(&candidate.uid) {
+                        continue;
+                    }
+                    let entry = match fetch_one(
+                        &mut session,
+                        candidate.uid,
+                        &format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)"),
+                    )
+                    .await
+                    {
+                        Err(MailError::MessageNotFound) => continue,
+                        result => result?,
+                    };
+                    let headers = entry.header().ok_or(MailError::Unavailable)?;
+                    if headers.len() > header_bytes {
+                        return Err(MailError::Unavailable);
+                    }
+                    let envelope = mime::envelope(headers);
+                    messages.push(SearchMessage {
+                        message_ref: self.references.sign(Reference::Message {
+                            folder: folder.clone(),
+                            generation,
+                            uid: candidate.uid,
+                        }),
+                        sender: envelope.sender,
+                        subject: envelope.subject,
+                        received_at: entry.internal_date().map(|d| d.to_rfc3339()),
+                        snippet: Some(candidate.snippet.clone()),
+                    });
+                }
+            }
+            if offset >= snapshot.total {
+                index.close_snapshot(id).await?;
+            }
+            let next_cursor = (offset < snapshot.total).then(|| {
+                self.references.sign(Reference::IndexCursor {
+                    folder,
+                    generation,
+                    filter: digest,
+                    nonce: Some(index.cursor_nonce().to_owned()),
+                    session: snapshot.id,
+                    offset,
+                })
+            });
+            Ok(SearchResult {
+                messages,
+                next_cursor,
+                index: Some(snapshot.coverage),
+            })
+        })
+        .await
+    }
+}

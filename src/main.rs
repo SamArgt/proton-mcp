@@ -2,12 +2,13 @@
 mod dashboard;
 mod guided;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use proton_mcp::{
     auth::{Auth, AuthMode},
     config::Config,
+    index::Index,
     mail::MailAdapter,
     mcp::ProtonMcp,
     server,
@@ -26,21 +27,15 @@ enum Command {
     /// Serve the private account dashboard independently of MCP and Bridge.
     #[cfg(unix)]
     Dashboard(dashboard::Options),
-    /// Serve the four read-only mail tools over Streamable HTTP.
+    /// Remove the derived search database after stopping MCP; preserve the encryption key.
+    IndexRebuild {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Serve read-only mail tools over Streamable HTTP.
     Serve {
         #[arg(long)]
         config: PathBuf,
-        /// Wait for the Bridge helper to publish a mailbox on this read-only mount.
-        #[arg(long)]
-        guided_mailbox: Option<PathBuf>,
-        /// Publish the static MCP token for the private dashboard on a separate volume.
-        #[arg(long, env = "DASHBOARD_TOKEN_FILE")]
-        dashboard_token_file: Option<PathBuf>,
-        /// Explicitly select oauth, static-token, or none. There is no fallback.
-        #[arg(long)]
-        auth_mode: AuthMode,
-        #[arg(long, env = "PROTON_MCP_LISTEN_ADDR", default_value = "127.0.0.1:8765")]
-        listen_addr: SocketAddr,
     },
 }
 
@@ -61,41 +56,22 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let (config_path, auth_mode, listen_addr, guided_mailbox, dashboard_token_file) =
-        match cli.command {
-            #[cfg(unix)]
-            Command::Dashboard(options) => return dashboard::serve(options).await,
-            Command::Serve {
-                config,
-                auth_mode,
-                listen_addr,
-                guided_mailbox,
-                dashboard_token_file,
-            } => (
-                config,
-                auth_mode,
-                listen_addr,
-                guided_mailbox,
-                dashboard_token_file,
-            ),
-        };
-    let mut config = Config::load(&config_path)?;
-    if let Some(path) = &dashboard_token_file {
-        let is_same = |source: &PathBuf| {
-            path == source
-                || std::fs::canonicalize(path).ok().is_some_and(|resolved| {
-                    std::fs::canonicalize(source).ok().as_ref() == Some(&resolved)
-                })
-        };
-        if is_same(&config.reference_key_file)
-            || config
-                .static_token
-                .as_ref()
-                .is_some_and(|settings| is_same(&settings.token_file))
-        {
-            return Err("dashboard token must be separate from persistent MCP keys".into());
+    let config_path = match cli.command {
+        #[cfg(unix)]
+        Command::Dashboard(options) => return dashboard::serve(options).await,
+        Command::IndexRebuild { config } => {
+            let config = Config::load(&config)?;
+            return Index::rebuild(config.index).await;
         }
-        guided::publish_dashboard_token(None, path)?;
+        Command::Serve { config } => config,
+    };
+    let mut config = Config::load(&config_path)?;
+    let auth_mode = config.auth_mode;
+    let listen_addr = config.listen_addr;
+    let guided_mailbox = config.guided_mailbox.clone();
+    let dashboard_token_file = config.dashboard_token_file.clone();
+    if let Some(path) = &dashboard_token_file {
+        guided::publish_dashboard_token_with_limit(None, path, config.auth_limits.max_token_bytes)?;
     }
     if guided_mailbox.is_some() {
         guided::ensure_key(&config.reference_key_file)?;
@@ -108,15 +84,20 @@ async fn run(cli: Cli) -> Result<(), String> {
         && auth_mode == AuthMode::StaticToken
         && let Some(settings) = &mut config.static_token
     {
-        guided::publish_dashboard_token(Some(settings), path)?;
+        guided::publish_dashboard_token_with_limit(
+            Some(settings),
+            path,
+            config.auth_limits.max_token_bytes,
+        )?;
         // Authenticate against the exact snapshot the dashboard can reveal.
         settings.token_file = path.clone();
     }
-    let auth = Auth::new(
+    let auth = Auth::new_with_limits(
         auth_mode,
         config.mailbox_owner.clone(),
         config.static_token.take(),
         config.oauth.take(),
+        config.auth_limits.clone(),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -129,35 +110,56 @@ async fn run(cli: Cli) -> Result<(), String> {
     } else {
         (config.mailbox_owner.clone(), None)
     };
-    let mail = MailAdapter::new(config.bridge, reference_owner, reference_key)?;
+    let mut mail = MailAdapter::new_configured(
+        config.bridge,
+        reference_owner.clone(),
+        reference_key,
+        config.mail,
+    )?;
+    if config.index.enabled {
+        let index = Index::open(config.index.clone(), reference_owner).await?;
+        mail = mail.with_index(index);
+    }
     let shutdown = CancellationToken::new();
-    let app = server::router(
-        ProtonMcp::new(Arc::new(mail), config.mailbox_owner),
+    let app = server::router_with_limits(
+        ProtonMcp::new(Arc::new(mail.clone()), config.mailbox_owner),
         auth,
         config.allowed_hosts,
         config.allowed_origins,
         shutdown.clone(),
+        config.http.max_request_body_bytes,
     );
     let listener = tokio::net::TcpListener::bind(listen_addr)
         .await
-        .map_err(|_| "cannot bind PROTON_MCP_LISTEN_ADDR")?;
+        .map_err(|_| "cannot bind listen_addr")?;
+    let worker = config.index.enabled.then(|| {
+        let worker_mail = mail.clone();
+        let worker_shutdown = shutdown.clone();
+        tokio::spawn(async move { worker_mail.run_indexer(worker_shutdown).await })
+    });
     tracing::info!("MCP server listening");
-    axum::serve(listener, app)
+    let shutdown_request = shutdown.clone();
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             if let Some((root, name)) = generation {
                 tokio::select! {
                     _ = shutdown_signal() => {},
-                    _ = guided::wait_for_replacement(&root, &name) => {
+                    _ = guided::wait_for_replacement(&root, &name, config.guided.poll_interval_ms) => {
                         tracing::info!("Bridge mailbox settings changed; restarting MCP");
                     }
                 }
             } else {
                 shutdown_signal().await;
             }
-            shutdown.cancel();
+            shutdown_request.cancel();
         })
         .await
-        .map_err(|_| "HTTP server stopped unexpectedly".into())
+        .map_err(|_| "HTTP server stopped unexpectedly".to_owned());
+    shutdown.cancel();
+    if let Some(worker) = worker {
+        let _ = worker.await;
+    }
+    result
 }
 
 async fn shutdown_signal() {

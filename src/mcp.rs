@@ -94,7 +94,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         definition::<SearchInput>(
             "mail_search",
-            "Search headers in one folder, newest UID first. Filters combine with AND; recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Limit defaults to 20, maximum 50. Repeat original folder and filters with each cursor; an empty page may still have a continuation. Does not mark messages read.",
+            "Search one folder, newest UID first. Optional query searches the encrypted index using words (AND) and quoted phrases; index coverage describes pending, truncated and failed messages. Without query, search live headers. Filters combine with AND; recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Page limits are configured by the operator. Repeat original folder and filters with each cursor; an empty page may still have a continuation. Does not mark messages read.",
         ),
         definition::<MessageInput>(
             "mail_read",

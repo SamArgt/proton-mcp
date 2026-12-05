@@ -14,8 +14,9 @@ SCRIPT = Path(__file__).with_name("automation.py").resolve()
 
 
 class SelectionTests(unittest.TestCase):
-    def test_docs_and_tunnel_do_not_build_images(self):
-        for path in ("docs/deployment.md", "deploy/compose.tunnel.yaml", "deploy/.env.example"):
+    def test_docs_and_nonimage_configuration_do_not_build_images(self):
+        for path in ("docs/deployment.md", "deploy/compose.py", "deploy/config.example.toml",
+                     "package.json", "package-lock.json"):
             with self.subTest(path=path):
                 result = classify([path])
                 self.assertTrue(result["docs"])
@@ -34,7 +35,7 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["has_images"])
 
     def test_bridge_test_selects_only_bridge(self):
-        result = classify(["deploy/bridge/check.py"])
+        result = classify(["deploy/bridge/test_settings.py"])
         self.assertFalse(result["rust"])
         self.assertEqual(result["images"]["include"], [{"component": "proton-bridge"}])
 

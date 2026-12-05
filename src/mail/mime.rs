@@ -1,9 +1,9 @@
 use async_imap::imap_proto::{BodyContentCommon, BodyStructure};
 use mail_parser::{MessageParser, MimeHeaders};
 
-use super::{Envelope, MailError, TEXT_OUTPUT_BYTES};
+use super::{Envelope, MailError, MailLimits};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Part {
     pub path: Vec<u32>,
     pub mime_type: String,
@@ -20,9 +20,12 @@ impl Part {
     }
 }
 
-pub(super) fn parts(structure: &BodyStructure<'_>) -> Result<Vec<Part>, MailError> {
+pub fn parts_configured(
+    structure: &BodyStructure<'_>,
+    limits: &MailLimits,
+) -> Result<Vec<Part>, MailError> {
     let mut result = Vec::new();
-    walk(structure, Vec::new(), false, &mut result)?;
+    walk(structure, Vec::new(), false, &mut result, limits)?;
     Ok(result)
 }
 
@@ -44,8 +47,9 @@ fn walk(
     path: Vec<u32>,
     inherited_attachment: bool,
     result: &mut Vec<Part>,
+    limits: &MailLimits,
 ) -> Result<(), MailError> {
-    if path.len() > 32 || result.len() >= 128 {
+    if path.len() > limits.mime_depth || result.len() >= limits.mime_parts {
         return Err(MailError::Unavailable);
     }
     match structure {
@@ -58,6 +62,7 @@ fn walk(
                     child,
                     inherited_attachment || is_attachment(common),
                     result,
+                    limits,
                 )?;
             }
         }
@@ -122,7 +127,18 @@ pub(super) fn filename(headers: &[u8]) -> Option<String> {
         .and_then(|m| m.attachment_name().map(str::to_owned))
 }
 
+#[cfg(test)]
 pub(super) fn text(headers: &[u8], body: &[u8]) -> (String, bool) {
+    text_bounded(headers, body, MailLimits::default().text_output_bytes)
+}
+pub(super) fn text_bounded(headers: &[u8], body: &[u8], output_bytes: usize) -> (String, bool) {
+    text_checked(headers, body, output_bytes).unwrap_or_default()
+}
+pub(super) fn text_checked(
+    headers: &[u8],
+    body: &[u8],
+    output_bytes: usize,
+) -> Result<(String, bool), MailError> {
     let mut raw = headers.to_vec();
     if !raw.ends_with(b"\r\n\r\n") && !raw.ends_with(b"\n\n") {
         if !raw.ends_with(b"\n") {
@@ -134,18 +150,130 @@ pub(super) fn text(headers: &[u8], body: &[u8]) -> (String, bool) {
     let mut text = MessageParser::default()
         .parse(&raw)
         .and_then(|m| m.body_text(0).map(|t| t.into_owned()))
-        .unwrap_or_default();
-    let truncated = text.len() > TEXT_OUTPUT_BYTES;
+        .ok_or(MailError::Unavailable)?;
+    let truncated = text.len() > output_bytes;
     if truncated {
-        let mut end = TEXT_OUTPUT_BYTES;
+        let mut end = output_bytes;
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         text.truncate(end);
     }
-    (text, truncated)
+    Ok((text, truncated))
 }
 
+pub fn index_parts<'a>(
+    structure: &'a BodyStructure<'a>,
+    limits: &MailLimits,
+) -> Result<Vec<Part>, MailError> {
+    fn select<'a>(
+        node: &'a BodyStructure<'a>,
+        path: Vec<u32>,
+        attachment: bool,
+        out: &mut Vec<Part>,
+        limits: &MailLimits,
+        leaves: &mut usize,
+    ) -> Result<(), MailError> {
+        if path.len() > limits.mime_depth || out.len() >= limits.mime_parts {
+            return Err(MailError::Unavailable);
+        }
+        if let BodyStructure::Multipart { common, bodies, .. } = node {
+            let attachment = attachment || is_attachment(common);
+            if common.ty.subtype.eq_ignore_ascii_case("alternative") {
+                let mut options = Vec::new();
+                for (i, body) in bodies.iter().enumerate() {
+                    let mut p = path.clone();
+                    p.push(i as u32 + 1);
+                    let mut parts = Vec::new();
+                    select(body, p, attachment, &mut parts, limits, leaves)?;
+                    options.push(parts);
+                }
+                if let Some(selected) = options
+                    .iter()
+                    .find(|p| {
+                        p.iter()
+                            .any(|p| p.mime_type == "text/plain" && !p.attachment)
+                    })
+                    .or_else(|| options.iter().find(|p| p.iter().any(|p| !p.attachment)))
+                {
+                    out.extend(selected.iter().cloned());
+                }
+            } else {
+                for (i, body) in bodies.iter().enumerate() {
+                    let mut p = path.clone();
+                    p.push(i as u32 + 1);
+                    select(body, p, attachment, out, limits, leaves)?;
+                }
+            }
+        } else {
+            *leaves += 1;
+            if *leaves > limits.mime_parts {
+                return Err(MailError::Unavailable);
+            }
+            walk(node, path, attachment, out, limits)?;
+        }
+        if out.len() > limits.mime_parts {
+            return Err(MailError::Unavailable);
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    select(structure, Vec::new(), false, &mut out, limits, &mut 0)?;
+    out.retain(|p| !p.attachment);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod indexing_tests {
+    use super::*;
+    use async_imap::imap_proto::{AttributeValue, Response};
+
+    #[test]
+    fn indexing_keeps_mixed_bodies_and_one_alternative_without_attachments() {
+        let plain = r#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1)"#;
+        let html = r#"("TEXT" "HTML" NIL NIL NIL "7BIT" 12 1)"#;
+        let attachment = r#"("TEXT" "PLAIN" ("NAME" "notes.txt") NIL NIL "7BIT" 100 1 NIL ("ATTACHMENT" ("FILENAME" "notes.txt")))"#;
+        let raw = format!(
+            "* 1 FETCH (BODYSTRUCTURE (({plain}{html} \"ALTERNATIVE\"){plain}{attachment} \"MIXED\"))\r\n"
+        );
+        let (_, response) = Response::parse(raw.as_bytes()).unwrap();
+        let Response::Fetch(_, attributes) = response else {
+            panic!("fixture response")
+        };
+        let AttributeValue::BodyStructure(structure) = &attributes[0] else {
+            panic!("fixture structure")
+        };
+        let parts = index_parts(structure, &MailLimits::default()).unwrap();
+        assert_eq!(
+            parts.iter().map(Part::path_string).collect::<Vec<_>>(),
+            ["1.1", "2"]
+        );
+        let limits = MailLimits {
+            mime_depth: 1,
+            ..Default::default()
+        };
+        assert!(index_parts(structure, &limits).is_err());
+        let limits = MailLimits {
+            mime_parts: 2,
+            ..Default::default()
+        };
+        assert!(index_parts(structure, &limits).is_err());
+    }
+
+    #[test]
+    fn index_output_limit_is_independent_of_public_read_limit() {
+        let source = "readable ".repeat(20000);
+        let headers = b"Content-Type: text/plain; charset=utf-8\r\n\r\n";
+        let (body, partial) = text_checked(headers, source.as_bytes(), 1_048_576).unwrap();
+        assert_eq!(body, source);
+        assert!(!partial);
+        let (_, partial) = text(headers, source.as_bytes());
+        assert!(partial);
+        let (body, partial) = text_checked(headers, source.as_bytes(), 100).unwrap();
+        assert_eq!(body.len(), 100);
+        assert!(partial);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,12 +304,12 @@ mod tests {
     }
     #[test]
     fn decoded_text_limit_preserves_utf8() {
-        let body = "é".repeat(TEXT_OUTPUT_BYTES);
+        let body = "é".repeat(MailLimits::default().text_output_bytes);
         let (text, truncated) = text(
             b"Content-Type: text/plain; charset=utf-8\r\n\r\n",
             body.as_bytes(),
         );
         assert!(truncated);
-        assert_eq!(text.len(), TEXT_OUTPUT_BYTES);
+        assert_eq!(text.len(), MailLimits::default().text_output_bytes);
     }
 }

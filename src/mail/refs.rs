@@ -22,6 +22,15 @@ pub(super) enum Reference {
         uid: u32,
         path: String,
     },
+    IndexCursor {
+        folder: String,
+        generation: u32,
+        filter: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+        session: i64,
+        offset: usize,
+    },
     Cursor {
         folder: String,
         generation: u32,
@@ -42,6 +51,7 @@ struct Payload {
 pub(super) struct References {
     owner: String,
     key: Vec<u8>,
+    max_bytes: usize,
 }
 
 impl References {
@@ -52,7 +62,15 @@ impl References {
         if key.len() < 32 || key.len() > 4096 {
             return Err("invalid reference_key_file: require 32–4096 bytes".into());
         }
-        Ok(Self { owner, key })
+        Ok(Self {
+            owner,
+            key,
+            max_bytes: super::MailLimits::default().reference_bytes,
+        })
+    }
+    pub fn with_limit(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
     }
     pub fn sign(&self, reference: Reference) -> String {
         let payload = serde_json::to_vec(&Payload {
@@ -70,7 +88,7 @@ impl References {
         )
     }
     pub fn verify(&self, input: &str) -> Result<Reference, MailError> {
-        if input.len() > 16 * 1024 {
+        if input.len() > self.max_bytes {
             return Err(MailError::InvalidReference);
         }
         let (body, signature) = input.split_once('.').ok_or(MailError::InvalidReference)?;

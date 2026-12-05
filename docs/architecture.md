@@ -6,7 +6,7 @@ One deployment serves one Proton Mail account through four read-only MCP tools. 
 
 Each service runs in its own container. The direct and tunnel paths are deployment alternatives.
 
-The base [Compose file](../deploy/compose.yaml) defines Bridge, MCP and the dashboard. Add either the [direct overlay](../deploy/compose.direct.yaml) or the [tunnel overlay](../deploy/compose.tunnel.yaml) to select the route.
+The [Compose renderer](../deploy/compose.py) reads `config.toml` and defines Bridge, MCP and the dashboard for the selected `deployment.route`. All six route/auth combinations use the same validated topology. Nonsecret settings and limits live in TOML; Compose does not load `.env`.
 
 ```mermaid
 flowchart TD
@@ -16,10 +16,16 @@ flowchart TD
     subgraph Host["Docker host"]
         UI["dashboard container"]
         subgraph Net["Shared network namespace"]
-            MCP["proton-mcp container"]
+            subgraph MCPContainer["proton-mcp container"]
+                MCP["MCP endpoint"]
+                Indexer["Optional index worker"]
+            end
             Bridge["bridge container"]
             Tunnel["tunnel-client container, when enabled"]
         end
+        SearchDB[("Encrypted search database / mail-index")]
+        Keys[("Persistent MCP and index keys / guided-keys")]
+        Status[("Sanitized index progress / index-status")]
     end
     Browser -->|Private admin route on port 8766| UI
     UI -->|Login and status over Unix socket| Bridge
@@ -28,6 +34,12 @@ flowchart TD
     Tunnel -->|Outbound HTTPS polling| Hosted
     Tunnel -->|Loopback HTTP on port 8765| MCP
     MCP -->|IMAP with verified STARTTLS| Bridge
+    Indexer -->|Read-only IMAP with verified STARTTLS| Bridge
+    MCP -->|Indexed queries and search snapshots| SearchDB
+    MCP -->|Load persistent keys| Keys
+    Indexer -->|Decoded text and scan checkpoints| SearchDB
+    Indexer -->|Publish counts and timestamps| Status
+    Status -->|Read-only mount| UI
     Bridge -->|Account and mail sync| Proton["Proton Mail"]
 ```
 
@@ -52,10 +64,18 @@ The direct route exposes MCP on host loopback, with HTTPS proxy access when conf
 | Published IMAP credential, port and public certificate | Bridge login helper writes `guided-mail`. MCP loads one complete snapshot. |
 | MCP token and reference key | MCP generates and reuses them in `guided-keys`. |
 | Dashboard token copy | MCP publishes only the static MCP token in `dashboard-token`; the dashboard mounts it read-only. Recreated from the persistent token on startup. |
-| Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. |
+| Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. With indexing enabled, normalized searchable content also persists in the encrypted `mail-index` database. |
+| Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
+| Index progress | MCP writes sanitized counts and timestamps to `index-status`; dashboard mounts it read-only. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 
-Credential or port changes trigger an MCP restart. Persistent keys preserve valid references across normal restarts. [Backups and recovery](deployment.md#recovery-and-backups)
+Credential or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged. Indexed search snapshots expire on restart, so clients must repeat those searches. [Backups and recovery](deployment.md#recovery-and-backups)
+
+## Full-text index
+
+The optional index worker runs inside MCP and reads Bridge through the same verified, read-only IMAP boundary. SQLCipher encrypts SQLite FTS5 storage in a dedicated volume. `mail_search` routes requests with `query` to the index and validates candidates against Bridge; other mail operations retain their live IMAP paths. The index is a rebuildable cache. The dashboard and tunnel never mount its database or key. [Index lifecycle and coverage](search-index.md) · [Tables and schema](index-schema.md)
+
+Before opening the HTTP listener, MCP validates the index key, account binding and application schema, then applies supported upgrades atomically through `rusqlite_migration` under the exclusive database lock. Failed migrations roll back and stop startup. Rebuild is an explicit operator action that discards derived content while preserving the encryption key. Indexed cursors bind to the running index instance and expire across restart, rebuild or restore. [Migration and rebuild flows](search-index.md#schema-upgrades)
 
 ## Verification
 

@@ -218,14 +218,20 @@ async fn host_origin_and_request_size_are_bounded() {
 }
 
 #[test]
-fn cli_requires_an_explicit_auth_mode() {
+fn cli_requires_toml_auth_selection_and_disallows_cli_overrides() {
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_proton-mcp"));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut config: toml::Value =
+        toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+    config.as_table_mut().unwrap().remove("auth_mode");
+    std::fs::write(file.path(), toml::to_string(&config).unwrap()).unwrap();
     let output = std::process::Command::new(&binary)
-        .args(["serve", "--config", "not-used.toml"])
+        .args(["serve", "--config"])
+        .arg(file.path())
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-mode"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("config contains invalid TOML"));
     let output = std::process::Command::new(binary)
         .args([
             "serve",
@@ -237,4 +243,5 @@ fn cli_requires_an_explicit_auth_mode() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-mode"));
 }

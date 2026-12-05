@@ -14,6 +14,10 @@ Use these terms in the design, source code and operational documentation. Backti
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
+| Search index | Optional encrypted SQLite FTS5 cache of decoded headers and message body text, owned by MCP and rebuilt from Bridge. |
+| Index coverage | Counts of indexed, pending, truncated and failed messages, together with synchronization timestamps. |
+| Index schema migration | An embedded, versioned SQL change applied atomically to the encrypted index during MCP startup. SQLite's `user_version` tracks completed migrations. |
+| Index rebuild | An explicit operator action that removes derived search data and lets MCP recreate it from Bridge, retaining the encryption key. |
 | Mail adapter | The MCP server's Rust module that implements mail operations through IMAP and decodes MIME data. |
 | Proton Mail Bridge (Bridge) | Proton's process that authenticates to Proton Mail, decrypts mail on the deployment host and exposes local IMAP. The Compose service is `bridge`. |
 | Mailbox owner | The identity authorized to access the configured Proton Mail account. Each deployment serves one mailbox owner. |
@@ -39,6 +43,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | Owner binding | The server-side mapping from an authenticated identity or static credential to the configured mailbox owner. No-auth mode selects the configured mailbox directly. |
 | `mail.read` | The read-only permission for all four tools. OAuth carries it as a scope. The other modes grant it through the deployment’s fixed policy. |
 | Reference key | The persistent MCP server secret that authenticates references and cursors. It is separate from all login credentials. |
+| Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. A retained index backup requires its matching key. |
 | Bridge volume | The persistent Docker volume holding Bridge's configuration, Linux keychain and encrypted mail cache. |
 
 ## Mail data and identifiers

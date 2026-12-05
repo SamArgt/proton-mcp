@@ -18,13 +18,31 @@ pub fn router(
     allowed_origins: Vec<String>,
     shutdown: CancellationToken,
 ) -> Router {
+    router_with_limits(
+        mcp,
+        auth,
+        allowed_hosts,
+        allowed_origins,
+        shutdown,
+        crate::config::HttpConfig::default().max_request_body_bytes,
+    )
+}
+
+pub fn router_with_limits(
+    mcp: ProtonMcp,
+    auth: Auth,
+    allowed_hosts: Vec<String>,
+    allowed_origins: Vec<String>,
+    shutdown: CancellationToken,
+    max_request_body_bytes: usize,
+) -> Router {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_allowed_hosts(allowed_hosts)
         .with_allowed_origins(allowed_origins)
         .enforce_origin_validation()
-        .with_max_request_body_bytes(64 * 1024)
+        .with_max_request_body_bytes(max_request_body_bytes)
         .with_cancellation_token(shutdown);
     let service = StreamableHttpService::new(
         move || Ok(mcp.clone()),

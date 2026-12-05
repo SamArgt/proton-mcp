@@ -4,33 +4,48 @@ Start the containers, open the dashboard and connect your Proton account. The ap
 
 ## Quickstart
 
-Requires Docker Compose 2.24.4+, a paid Proton Mail account and Linux containers. Bridge runs as x86-64; ARM hosts need amd64 emulation. For local development, run Docker on your laptop (for example, Docker Desktop on macOS). Its published ports are accessible through your laptop's loopback interface without SSH or a reverse proxy. From the repository root, build and start the stack.
+Requires Docker Compose 2.24.4+, Python 3.11+ (or `uv` to run the bundled launcher with Python 3.13), a paid Proton Mail account and Linux containers. Bridge runs as x86-64; ARM hosts need amd64 emulation. Docker Desktop can publish the local ports directly on your laptop.
 
 ```sh
 cd deploy
-test -f .env || cp .env.example .env
-docker compose build bridge proton-mcp
-docker compose up -d
+test -f config.toml || cp config.example.toml config.toml
+python3 compose.py build bridge proton-mcp
+python3 compose.py up -d
 ```
 
-The example `.env` selects **direct + static-token**. For an existing `.env`, use `COMPOSE_FILE=compose.yaml:compose.direct.yaml` and `MCP_AUTH_MODE=static-token`. The dashboard is included in the base Compose file; remove its former overlay from existing `COMPOSE_FILE` settings when upgrading. Released image digests can replace the local build. [Image releases](ci-releases.md#use-a-published-image)
+[config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. Copy it to ignored `deploy/config.toml` and edit that file for all nonsecret deployment settings, runtime parameters and limits. [compose.py](../deploy/compose.py) validates TOML, renders Compose and forwards the remaining command arguments to Docker. `python3 compose.py --render` prints the topology without starting anything. An alternate configuration uses `python3 compose.py --config /absolute/path/config.toml up -d`.
 
-1. Open [the dashboard](http://127.0.0.1:8766) in your laptop's browser. Use this exact address with the default configuration; `localhost` is a different browser origin.
+The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Images, ports, auth mode, route, tunnel ID, paths and limits belong in TOML. Released image digests can replace local image tags. [Image releases](ci-releases.md#use-a-published-image)
+
+1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
-3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** to copy the masked MCP token or **Reveal** to view it, then enter it in your client's bearer-token setting. Call `mail_list_folders` from that client to verify mailbox access.
+3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
 
-The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and current limitations are described in [Account dashboard](guided-setup.md).
+The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and limitations are described in [Account dashboard](guided-setup.md).
+
+## Migrate an existing environment file
+
+Before using the new launcher, migrate recognized nonsecret settings without displaying values:
+
+```sh
+cd deploy
+python3 compose.py --migrate-env .env
+```
+
+This creates or updates `config.toml`, imports the previous `DASHBOARD_CONFIG` file when creating the TOML file, and moves recognized route/auth/image/tunnel/origin settings out of `.env`. Unknown lines, including secrets, remain unchanged. Review their names and relocate any remaining nonsecret settings. Shell interpolation in migrated values and unrecognized custom Compose overlays are rejected without changing either file. Migration writes TOML before replacing `.env`, so an interruption can safely be retried. It does not restart containers.
+
+The previous `compose*.yaml` overlays and `tunnel/*.env` files are replaced by the TOML-driven renderer. Use the same `deployment.project_name` to retain existing volumes. Rebuild and recreate the stack when applying the new configuration.
 
 ## Choose a variant
 
-Select one route in `deploy/.env`. The base Compose file defines Bridge, MCP, the dashboard and their persistent volumes. Add exactly one route overlay to select MCP exposure.
+The renderer supports all six direct/tunnel × oauth/static-token/none combinations, always including the dashboard.
 
-| Route | `COMPOSE_FILE` | MCP exposure |
+| `deployment.route` | Root `listen_addr` | MCP exposure |
 |---|---|---|
-| Direct | `compose.yaml:compose.direct.yaml` | Host loopback port 8765, with HTTPS proxy access when configured. |
-| Tunnel | `compose.yaml:compose.tunnel.yaml` | Private loopback inside Bridge’s network namespace, reached by outbound tunnel polling. |
+| `direct` | `0.0.0.0:8765` | Host loopback at `deployment.mcp_host` / `deployment.mcp_port`; add an HTTPS proxy for remote access. |
+| `tunnel` | `127.0.0.1:8765` | Private loopback inside Bridge's network namespace, reached by outbound tunnel polling. |
 
-Set `MCP_AUTH_MODE` to match the client connection.
+Set root `auth_mode` to match the client connection.
 
 | Mode | Direct client | Tunnel client | Mailbox access |
 |---|---|---|---|
@@ -38,33 +53,65 @@ Set `MCP_AUTH_MODE` to match the client connection.
 | `oauth` | Complete OAuth. | Choose **OAuth**. | The configured mailbox owner with `mail.read`. |
 | `none` | Choose no authentication. | Choose **No authentication**. | Everyone with access to the selected route. |
 
-OAuth, public HTTPS and tunnel configuration are deployment settings. Proton sign-in and status are managed in the dashboard. [Authentication](authentication.md) · [Client configuration](codex-plugin.md)
+The container dashboard listener is `dashboard.listen_addr`; its host mapping is `deployment.dashboard_host` / `deployment.dashboard_port`. Update `dashboard.origin` when changing the browser URL, and `dashboard.mcp_url` when changing the client-facing MCP URL. Host mappings remain loopback; a private HTTPS proxy can expose the dashboard deliberately.
 
 ### Direct route setup
 
-Local clients use `http://127.0.0.1:8765/mcp`. For remote clients, configure an HTTPS proxy forwarding `/mcp` to host loopback port 8765. In no-auth mode, the proxy must restrict access to the intended callers.
+Local clients use `http://127.0.0.1:8765/mcp`. For remote clients, configure an HTTPS proxy forwarding `/mcp` to the host loopback port. In no-auth mode, the proxy must restrict access to intended callers.
 
-For custom settings, copy `deploy/config.example.toml` to `deploy/private/mcp/config.toml`, make it readable by container UID 10001, and set `DASHBOARD_CONFIG=./private/mcp/config.toml` in `.env`. Add the public hostname to `allowed_hosts`. For browser MCP clients, `allowed_origins` entries require the scheme and explicit port, including `:443`. The helper supplies the Bridge connection settings. Keep the example’s key paths under `/etc/proton-mcp`.
+Add the public hostname to `allowed_hosts`. For browser MCP clients, `allowed_origins` entries require the scheme and explicit port, including `:443`. The helper supplies Bridge connection settings. The example's container paths correspond to dedicated volumes; the renderer rejects paths that leave those mounts or alias persistent keys.
 
-For OAuth, configure an authorization server and fill `[oauth]` with its issuer, allowed subject, exact resource audience and discovery URL. Forward the discovery path through the proxy and register the client’s redirect URI. [OAuth contract](authentication.md#oauth-mode)
+For OAuth, configure an authorization server and fill `[oauth]` with its issuer, allowed subject, exact resource audience and discovery URL. Forward the discovery path through the proxy and register the client's redirect URI. [OAuth contract](authentication.md#oauth-mode)
 
 ### Secure MCP Tunnel setup
 
-1. Create a Platform tunnel for the intended organization and workspace. Set `TUNNEL_ID` in `.env` and save its restricted runtime key in `deploy/private/tunnel/runtime-key`. For OAuth, complete the OAuth settings below before starting. Permit outbound HTTPS to `api.openai.com:443`. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-2. From `deploy/`, run `docker compose up -d bridge proton-mcp dashboard` and connect Proton in the dashboard.
-3. For static-token, create the header file below. Give the tunnel image’s user read access to `private/tunnel/`, then run `docker compose up -d`. In the hosted client, select **Connection → Tunnel**, the tunnel ID and the authentication option from the table above.
+1. Create a Platform tunnel for the intended organization and workspace. Set `deployment.route = "tunnel"`, root `listen_addr = "127.0.0.1:8765"` and `deployment.tunnel_id` in TOML. Save the restricted runtime key in `deploy/private/tunnel/runtime-key`. Permit outbound HTTPS to `api.openai.com:443`. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+2. From `deploy/`, run `python3 compose.py up -d bridge proton-mcp dashboard` and connect Proton in the dashboard.
+3. For static-token, create the header file below. Give the tunnel image's user read access to `private/tunnel/`, then run `python3 compose.py up -d`. In the hosted client, select **Connection → Tunnel**, the tunnel ID and the authentication option from the table above.
 
-For **static-token**, supply the tunnel’s local authorization header from the generated MCP token. Run from `deploy/`.
+For **static-token**, supply the tunnel's local authorization header from the generated MCP token. Run from `deploy/`.
 
 ```sh
 umask 077
 mkdir -p private/tunnel
-token="$(docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token)" &&
+token="$(python3 compose.py exec -T proton-mcp cat /etc/proton-mcp/mcp-token)" &&
     test -n "$token" && printf 'Bearer %s\n' "$token" > private/tunnel/mcp-authorization
 unset token
 ```
 
-For **OAuth**, use a custom configuration as described above. Set `OAUTH_TRUSTED_ORIGINS` to the authorization server’s discovery origins. Set `oauth.metadata_url` to the metadata URL reachable by the tunnel client, and `oauth.resource` to the exact resource advertised after tunnel rewriting. Match that audience on the authorization server and keep its browser login reachable. Validate discovery and an authenticated call through the hosted client. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/master/docs/configuration.md)
+For **OAuth**, set `deployment.oauth_trusted_origins` to newline-separated authorization-server discovery origins. Set `oauth.metadata_url` to the metadata URL reachable by the tunnel client, and `oauth.resource` to the exact resource advertised after tunnel rewriting. Match that audience on the authorization server and keep browser login reachable. Validate discovery and an authenticated call through the hosted client. The renderer translates TOML into the pinned tunnel client's supported flags. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md)
+
+## Enable full-text indexing
+
+Set `enabled = true` in the `[index]` section of `config.toml`, then recreate MCP and the dashboard from `deploy/`:
+
+```sh
+python3 compose.py up -d --force-recreate proton-mcp dashboard
+```
+
+Services load TOML at startup. Editing the bind-mounted file alone does not reload running processes, and `up -d` alone may not recreate them. Recreate other affected services when changing their settings; use the full stack for route or shared-network changes.
+
+The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key.
+
+Configure `[index]` separately from `[mail]`: indexed body extraction has a larger bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-upgrades) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
+
+## Configuration and limits
+
+The complete checked-in parameter inventory is [config.example.toml](../deploy/config.example.toml). The server rejects unknown settings and inconsistent bounds.
+
+| Section | Owns |
+|---|---|
+| Root | Auth mode, listener, mailbox owner, origins, keys and guided paths. |
+| `[deployment]` | Route, container images, host ports, project and tunnel settings. |
+| `[mail]` | IMAP concurrency/deadline, transfer/parser/MIME limits, search scan/page sizes and reference/input bounds. |
+| `[index]` | Polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
+| `[http]` | MCP request-body limit. |
+| `[auth_limits]` | Token/discovery/key limits, cache lifetime and network/verification timeouts. |
+| `[dashboard]` | Listener/origin/client URL, helper limits, polling and status limits. |
+| `[guided]` | Published mailbox polling and snapshot-read limits. |
+| `[bridge_helper]` | Login/RPC/control/monitor/certificate/startup/shutdown bounds. |
+
+Compile-time protocol and cryptographic invariants, such as key minimum strength and reference format, remain implementation constants. Limits have defaults in code for omitted fields and are exposed explicitly in the example. Configuration paths are the only required bootstrap CLI arguments; nonsecret environment variables no longer select service behavior.
 
 ## Recovery and backups
 
@@ -72,8 +119,11 @@ For **OAuth**, use a custom configuration as described above. Set `OAUTH_TRUSTED
 |---|---|
 | Signed out | Reconnect in the dashboard. Normal container restarts reuse the saved session. |
 | Bridge credential or port changed | MCP restarts automatically. Retry when the endpoint shows **Reachable**. |
-| Account or certificate mismatch | Restore matching volumes from backup. A deliberately new identity uses a separate Compose project and new client registration. |
-| Upgrade or change route/auth mode | Run `docker compose down` with the old settings, update the image/configuration and run `docker compose up -d`. Retain the volumes. Recreate Bridge, MCP and tunnel together because they share a network namespace. |
+| Account or certificate mismatch | Restore matching volumes. A deliberately new identity uses a separate Compose project and new client registration. |
+| Upgrade or change route/auth mode | Stop with `python3 compose.py down`, edit TOML and run `python3 compose.py up -d`. Retain volumes. Recreate Bridge, MCP and tunnel together because they share a network namespace. |
+| Incomplete index or runtime worker failure | Inspect coverage and let synchronization retry. Ordinary mail tools remain available. |
+| Index schema upgrade | Supported older schemas migrate automatically before MCP starts serving. Retain volumes and allow the migration to finish. [Upgrade behavior](search-index.md#schema-upgrades) |
+| Corruption detected during startup, key/account mismatch, unsupported schema or failed migration | Startup fails closed and leaves the index for recovery. Corruption first encountered at runtime can instead cause search or worker failures. Follow the [index recovery procedure](search-index.md#recovery), restore matching state, or disable indexing to use ordinary mail tools. |
 
 Stop the stack before backing up these volumes, preserving ownership and permissions.
 
@@ -81,32 +131,29 @@ Stop the stack before backing up these volumes, preserving ownership and permiss
 |---|---|
 | `bridge-home` | Proton session, keychain, cache, private certificate key and owner binding. |
 | `guided-mail` | Published IMAP credential and public certificate. |
-| `guided-keys` | Reference key and optional MCP token. |
+| `guided-keys` | Reference key, optional MCP token and separate index key. |
+| `mail-index` | Rebuildable encrypted search database. Retain its matching key if backing it up. |
 
-Also save custom configuration and tunnel secrets. `dashboard-control` holds a disposable socket. `docker compose down -v` deletes persistent volumes.
-
-`dashboard-token` holds only a derived static-token copy and needs no separate backup. MCP recreates it from the configured persistent token on startup; the dashboard mounts it read-only. When upgrading to token controls, rebuild/pull the MCP image and recreate both MCP and dashboard with the updated Compose file so this volume is mounted. A token-unavailable message can mean MCP has not started successfully yet. The dashboard never mounts the reference-key volume.
-
-## Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Dashboard unavailable | `dashboard` container status, port 8766 and the configured browser origin. |
-| Bridge unavailable or MCP waiting | Bridge container status and dashboard account state. |
-| HTTP 401 / 403 | Client authentication, owner/scope and Host/Origin settings. |
-| `mail_unavailable` | Dashboard account and sync status. Retry after reconnect or synchronization. |
-| Hosted client cannot discover tools | Tunnel runtime key, workspace association, polling and auth mode. |
-| `stale_reference` | Run a fresh search. |
+Also save TOML configuration and tunnel secrets. `dashboard-control` holds a disposable socket. `dashboard-token` is a derived static-token copy. `index-status` contains disposable counts/status only. `python3 compose.py down -v` deletes persistent volumes.
 
 ## Cold-restart test
 
-Maintainer acceptance requires an explicitly provisioned test account and the intended MCP client.
+Use an explicitly provisioned test account containing synthetic messages. Do not use a personal mailbox for automated acceptance.
 
-- Sign in through the dashboard, complete TOTP, sign out, verify mail access fails, and reconnect to the same account.
-- Close the browser and restart the dashboard. Verify MCP can still list folders.
-- Read a known unread message with a non-ASCII subject and PDF attachment. Verify text, attachment metadata and unread preservation before and after a cold stack restart with volumes retained.
-- Check the selected route’s exposure and authentication. OAuth rejects expired tokens with 401 and the wrong owner/scope with 403. Static-token rejects missing tokens. No-auth access stays within the intended route. Stopping the tunnel stops hosted calls.
+1. Connect the account through the dashboard. Search, read an unread test message, and list its attachment metadata; verify it stays unread.
+2. With indexing enabled, wait for a completed scan and search for body text, including encoded and HTML messages. Verify coverage, pagination and restart resume.
+3. Run `python3 compose.py down` without `-v`, then `python3 compose.py up -d`. Confirm Bridge reuses its session, certificate binding and keychain, and MCP reuses its keys/index.
+4. Repeat tool calls and verify unread status. Delete or move a synthetic message and confirm index reconciliation, then test the selected direct or hosted tunnel client.
 
-Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned deployment alongside the automated checks.
+Synthetic tests and Docker rendering do not establish live Proton login, persistence, full mailbox coverage, search throughput or hosted-client compatibility. Record the Bridge/image versions and actual acceptance results when provisioning a deployment.
 
-[Documentation index](README.md) · [Architecture](architecture.md) · [Codex plugin](codex-plugin.md)
+## Troubleshooting
+
+- Dashboard unavailable: check the configured host port, browser origin and dashboard container logs.
+- MCP waiting for mailbox: connect or explicitly use the signed-in account in the dashboard.
+- HTTP 401/403: check selected auth mode, token/owner/scope and Host/Origin allowlists.
+- `mail_unavailable`: check Bridge status, certificate binding, resource limits and retry with backoff.
+- `index_unavailable`: indexing is disabled, not ready or failed. Check index status; do not interpret this as no matching mail.
+- Compose configuration rejected: compare the TOML file with the example. The launcher sanitizes parse errors to avoid printing configuration values.
+
+[Documentation index](README.md) · [Architecture](architecture.md) · [Authentication](authentication.md)

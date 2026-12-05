@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -8,7 +8,11 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use proton_mcp::auth::{AuthMode, StaticTokenConfig};
+use proton_mcp::{
+    auth::{AuthMode, StaticTokenConfig},
+    config::{Config, DashboardConfig},
+    index::IndexStatus,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -17,24 +21,8 @@ use tokio::{
 
 #[derive(clap::Args)]
 pub struct Options {
-    #[arg(long, env = "MCP_AUTH_MODE", default_value = "static-token")]
-    auth_mode: AuthMode,
-    #[arg(long, env = "DASHBOARD_LISTEN_ADDR", default_value = "127.0.0.1:8766")]
-    listen_addr: SocketAddr,
-    #[arg(
-        long,
-        env = "DASHBOARD_ORIGIN",
-        default_value = "http://127.0.0.1:8766"
-    )]
-    origin: String,
-    #[arg(long, default_value = "/run/bridge-control/control.sock")]
-    socket: PathBuf,
-    #[arg(
-        long,
-        env = "DASHBOARD_TOKEN_FILE",
-        default_value = "/run/dashboard-token/mcp-token"
-    )]
-    token_file: PathBuf,
+    #[arg(long)]
+    config: PathBuf,
 }
 
 struct Dashboard {
@@ -44,6 +32,11 @@ struct Dashboard {
     socket: PathBuf,
     token_file: PathBuf,
     slots: tokio::sync::Semaphore,
+    settings: DashboardConfig,
+    max_token_bytes: usize,
+    index_status_file: Option<PathBuf>,
+    source_token_file: PathBuf,
+    route: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -59,13 +52,15 @@ enum Action {
 }
 
 pub async fn serve(options: Options) -> Result<(), String> {
+    let config = Config::load(&options.config)?;
+    let options = config.dashboard;
     let origin = url::Url::parse(&options.origin).map_err(|_| "invalid dashboard origin")?;
     if !matches!(origin.scheme(), "http" | "https")
         || !origin.has_host()
         || origin.origin().ascii_serialization() != options.origin
     {
         return Err(
-            "DASHBOARD_ORIGIN must be an exact HTTP(S) browser origin without a trailing slash"
+            "dashboard.origin must be an exact HTTP(S) browser origin without a trailing slash"
                 .into(),
         );
     }
@@ -75,12 +70,26 @@ pub async fn serve(options: Options) -> Result<(), String> {
         return Err("a remote dashboard origin requires HTTPS".into());
     }
     let dashboard = Arc::new(Dashboard {
-        auth_mode: options.auth_mode,
+        auth_mode: config.auth_mode,
         authority: origin[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
-        origin: options.origin,
-        socket: options.socket,
-        token_file: options.token_file,
-        slots: tokio::sync::Semaphore::new(12),
+        origin: options.origin.clone(),
+        socket: options.socket.clone(),
+        token_file: options.token_file.clone(),
+        slots: tokio::sync::Semaphore::new(options.max_concurrent_requests),
+        settings: options.clone(),
+        max_token_bytes: config.auth_limits.max_token_bytes,
+        index_status_file: config.index.enabled.then_some(config.index.status_file),
+        source_token_file: config
+            .static_token
+            .as_ref()
+            .map(|token| token.token_file.clone())
+            .unwrap_or_default(),
+        route: config
+            .deployment
+            .get("route")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("direct")
+            .to_owned(),
     });
     let listener = tokio::net::TcpListener::bind(options.listen_addr)
         .await
@@ -101,7 +110,26 @@ fn router(state: Arc<Dashboard>) -> Router {
                     AuthMode::None => "none",
                     AuthMode::StaticToken => "static-token",
                 };
-                Html(include_str!("index.html").replace("{{auth_mode}}", mode))
+                Html(
+                    include_str!("index.html")
+                        .replace("{{auth_mode}}", mode)
+                        .replace(
+                            "{{direct_selected}}",
+                            if state.route == "direct" {
+                                "selected"
+                            } else {
+                                ""
+                            },
+                        )
+                        .replace(
+                            "{{tunnel_selected}}",
+                            if state.route == "tunnel" {
+                                "selected"
+                            } else {
+                                ""
+                            },
+                        ),
+                )
             }),
         )
         .route(
@@ -115,17 +143,32 @@ fn router(state: Arc<Dashboard>) -> Router {
         )
         .route(
             "/dashboard.js",
-            get(async || {
+            get(|State(state): State<Arc<Dashboard>>| async move {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
-                    include_str!("dashboard.js"),
+                    include_str!("dashboard.js")
+                        .replace(
+                            "{{poll_interval_ms}}",
+                            &state.settings.poll_interval_ms.to_string(),
+                        )
+                        .replace(
+                            r#""{{token_file}}""#,
+                            &serde_json::to_string(&state.source_token_file.to_string_lossy())
+                                .expect("string serializes"),
+                        )
+                        .replace(
+                            r#""{{mcp_url}}""#,
+                            &serde_json::to_string(&state.settings.mcp_url)
+                                .expect("string serializes"),
+                        ),
                 )
             }),
         )
         .route("/api/status", get(status))
+        .route("/api/index", get(index_status))
         .route("/api/account", post(action))
         .route("/api/token", post(token))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(state.settings.max_request_body_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .with_state(state)
 }
@@ -183,18 +226,21 @@ async fn call(state: &Dashboard, action: Action) -> Result<Reply, StatusCode> {
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let mut body = serde_json::to_vec(&action).map_err(|_| StatusCode::BAD_REQUEST)?;
     body.push(b'\n');
-    tokio::time::timeout(Duration::from_secs(8), async {
-        let mut stream = UnixStream::connect(&state.socket).await?;
-        stream.write_all(&body).await?;
-        let mut reply = Vec::new();
-        BufReader::new(stream.take(8193))
-            .read_until(b'\n', &mut reply)
-            .await?;
-        if reply.len() > 8192 || reply.last() != Some(&b'\n') {
-            return Err(Error::from(ErrorKind::InvalidData));
-        }
-        serde_json::from_slice(&reply).map_err(Error::other)
-    })
+    tokio::time::timeout(
+        Duration::from_secs(state.settings.helper_timeout_secs),
+        async {
+            let mut stream = UnixStream::connect(&state.socket).await?;
+            stream.write_all(&body).await?;
+            let mut reply = Vec::new();
+            BufReader::new(stream.take(state.settings.helper_response_bytes as u64 + 1))
+                .read_until(b'\n', &mut reply)
+                .await?;
+            if reply.len() > state.settings.helper_response_bytes || reply.last() != Some(&b'\n') {
+                return Err(Error::from(ErrorKind::InvalidData));
+            }
+            serde_json::from_slice(&reply).map_err(Error::other)
+        },
+    )
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
@@ -202,6 +248,48 @@ async fn call(state: &Dashboard, action: Action) -> Result<Reply, StatusCode> {
 
 async fn status(State(state): State<Arc<Dashboard>>) -> Result<Json<Snapshot>, StatusCode> {
     Ok(Json(call(&state, Action::Status).await?.status))
+}
+
+async fn index_status(
+    State(state): State<Arc<Dashboard>>,
+) -> Result<Json<IndexStatus>, StatusCode> {
+    let Some(path) = &state.index_status_file else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let path = path.clone();
+    let max_bytes = state.settings.index_status_bytes;
+    let bytes = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if bytes.len() > max_bytes {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut status: IndexStatus =
+        serde_json::from_slice(&bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !matches!(
+        status.state.as_str(),
+        "indexing" | "ready" | "partial" | "degraded"
+    ) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .as_secs();
+    if status.updated_at < 0
+        || status.updated_at as u64 > now
+        || now.saturating_sub(status.updated_at as u64) > state.settings.index_stale_seconds
+    {
+        status.state = "stale".into();
+    }
+    Ok(Json(status))
 }
 
 #[derive(Deserialize)]
@@ -227,7 +315,8 @@ async fn token(
     let config = StaticTokenConfig {
         token_file: state.token_file.clone(),
     };
-    let token = tokio::task::spawn_blocking(move || config.read_token())
+    let max_token_bytes = state.max_token_bytes;
+    let token = tokio::task::spawn_blocking(move || config.read_token_with_limit(max_token_bytes))
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -264,6 +353,11 @@ mod tests {
             socket: root.join("offline"),
             token_file: root.join("mcp-token"),
             slots: tokio::sync::Semaphore::new(1),
+            settings: DashboardConfig::default(),
+            max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
+            index_status_file: None,
+            source_token_file: "/etc/proton-mcp/mcp-token".into(),
+            route: "direct".into(),
         })
     }
 
@@ -436,6 +530,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn index_status_is_bounded_and_stale_status_is_visible() {
+        use http_body_util::BodyExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("index.json");
+        let mut state = test_dashboard(AuthMode::None, temp.path());
+        let settings = Arc::get_mut(&mut state).unwrap();
+        settings.index_status_file = Some(path.clone());
+        let app = router(state);
+        for (contents, expected, state_name) in [
+            (serde_json::json!({"state":"partial","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1}).to_string(), StatusCode::OK, Some("stale")),
+            ("x".repeat(DashboardConfig::default().index_status_bytes + 1), StatusCode::SERVICE_UNAVAILABLE, None),
+            (serde_json::json!({"state":"secret-content","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1}).to_string(), StatusCode::SERVICE_UNAVAILABLE, None),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let response = app.clone().oneshot(Request::get("/api/index").header(header::HOST,"127.0.0.1:8766").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), expected);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            if let Some(name) = state_name { let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap(); assert_eq!(value["state"], name); }
+            else { assert!(bytes.is_empty()); }
+        }
+    }
+
+    #[tokio::test]
     async fn private_page_stays_available_and_rejects_foreign_browser_actions() {
         let tmp = tempfile::tempdir().unwrap();
         let state = Arc::new(Dashboard {
@@ -445,6 +562,11 @@ mod tests {
             socket: tmp.path().join("offline"),
             token_file: tmp.path().join("mcp-token"),
             slots: tokio::sync::Semaphore::new(1),
+            settings: DashboardConfig::default(),
+            max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
+            index_status_file: None,
+            source_token_file: "/etc/proton-mcp/mcp-token".into(),
+            route: "direct".into(),
         });
         let app = router(state);
         for (method, path, host, origin, expected) in [

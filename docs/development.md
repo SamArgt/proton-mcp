@@ -19,7 +19,7 @@ Follow the [deployment quickstart](deployment.md#quickstart) using **direct + st
 Obtain the generated MCP token with **Copy** under **Connect an MCP client** in the dashboard. Alternatively, run the following from `deploy/` in your own terminal:
 
 ```sh
-docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token
+python3 compose.py exec -T proton-mcp cat /etc/proton-mcp/mcp-token
 ```
 
 From the repository root, create a private Inspector configuration:
@@ -74,5 +74,17 @@ npm run inspector:cli -- --config deploy/private/inspector.json --server proton 
 For another direct endpoint, change `url` in the private configuration. No-auth mode omits `headers`; OAuth requires the authorization server and client registration described in [Authentication](authentication.md#oauth-mode). The tunnel route does not publish the host's port 8765, so these local commands target the direct route. A 401 indicates missing or invalid authentication; a 403 can indicate owner/scope or Host/Origin rejection. Keep the configured access restrictions and TLS verification enabled. [Deployment troubleshooting](deployment.md#troubleshooting)
 
 Inspector discovery alone does not establish Bridge readiness, unread preservation or hosted-client compatibility. Those require the [deployment acceptance checks](deployment.md#cold-restart-test).
+
+## Index schema migrations
+
+The encrypted search index uses `rusqlite_migration` with SQL embedded from `src/index/migrations/`. [The migration module](../src/index/migrations.rs) registers the ordered migration list and validates database identity and schema compatibility before changes. `001_initial.sql` describes the original v1 schema; `002_account_binding.sql` separates account identity from schema versioning. SQLite's `user_version` is the only ongoing schema-version counter. The [schema reference](index-schema.md) details the current tables, constraints and FTS maintenance; update it alongside a schema change.
+
+Treat released migration SQL as immutable. Append the next numbered SQL file and register it after existing entries. This library tracks the applied version, without storing migration checksums; changing an old file would make new and existing deployments disagree. Schema versions and migration order belong in source control rather than `config.toml`.
+
+Keep the legacy v1 validation path and fixture independent of later schema changes. A nonempty database with `user_version = 0` is adopted only after its expected application schema and single owner record are verified. An empty version-zero file left by a rolled-back first migration can retry initialization. The baseline and subsequent migrations commit together, so a failed upgrade cannot leave a legacy database marked as migrated. Bind new databases to the account inside that same transaction.
+
+Test changes with encrypted synthetic databases at each supported older version. Verify retained messages, FTS results and scan checkpoints; repeated opens; rollback after a migration fails; and rejection of altered legacy schemas, newer versions, wrong accounts and wrong keys. Migrations use the existing writer lock, operation deadline and database-size budget. Expensive data transformations or FTS rebuilds must fit those bounds; an automatic migration failure never authorizes deleting the database.
+
+Run the required Rust checks and `python3 deploy/check.py` after updating migration behavior and its documentation. [Upgrade and recovery behavior](search-index.md#schema-upgrades)
 
 [Documentation index](README.md) · [MCP server](mcp-server.md) · [Deployment](deployment.md)

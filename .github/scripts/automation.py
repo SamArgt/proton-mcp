@@ -43,10 +43,11 @@ def classify(paths):
         "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/", "rust-toolchain.toml",
         "rust-toolchain", "rustfmt.toml", ".rustfmt.toml", "clippy.toml")) for p in paths)
     docs = automation or any(matches(p, ("docs/", "deploy/", "plugins/", ".agents/",
-        "README.md", "AGENTS.md", "Dockerfile", ".dockerignore")) for p in paths)
+        "README.md", "AGENTS.md", "Dockerfile", ".dockerignore", "package.json",
+        "package-lock.json")) for p in paths)
     images = [name for name, patterns in IMAGE_PATHS.items()
               if automation or any(matches(p, patterns) for p in paths)
-              or (name == "proton-bridge" and any(p in paths for p in ("deploy/bridge/check.py", "deploy/bridge/test_guided.py")))]
+              or (name == "proton-bridge" and any(p in paths for p in ("deploy/bridge/check.py", "deploy/bridge/test_guided.py", "deploy/bridge/test_settings.py")))]
     return {"rust": rust, "docs": docs, "automation": automation,
             "plugin": automation or any(p.startswith("plugins/") for p in paths),
             "images": {"include": [{"component": name} for name in images]},

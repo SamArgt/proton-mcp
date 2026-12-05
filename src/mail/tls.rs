@@ -24,13 +24,14 @@ pub(super) struct BridgeCertificate {
 }
 
 impl BridgeCertificate {
-    pub fn from_pem(mut pem: &[u8]) -> Result<Arc<Self>, String> {
+    pub fn from_pem(mut pem: &[u8], max_certificates: usize) -> Result<Arc<Self>, String> {
         let pins = rustls_pemfile::certs(&mut pem)
+            .take(max_certificates.saturating_add(1))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "invalid bridge.certificate_file")?;
-        if pins.is_empty() || pins.len() > 8 {
+        if pins.is_empty() || pins.len() > max_certificates {
             return Err(
-                "invalid bridge.certificate_file: require 1–8 exported certificates".into(),
+                "invalid bridge.certificate_file: require at least one certificate within mail.certificate_count".into(),
             );
         }
         for pin in &pins {
@@ -131,7 +132,7 @@ mod tests {
     #[test]
     fn pins_bridge_ca_certificate_and_checks_name_time_and_usage() {
         let cert = certificate();
-        let verifier = BridgeCertificate::from_pem(cert.cert.pem().as_bytes()).unwrap();
+        let verifier = BridgeCertificate::from_pem(cert.cert.pem().as_bytes(), 1).unwrap();
         let name = ServerName::try_from("127.0.0.1").unwrap();
         verifier
             .verify_server_cert(cert.cert.der(), &[], &name, &[], UnixTime::now())
@@ -178,11 +179,34 @@ mod tests {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
         let key = rcgen::KeyPair::generate().unwrap();
         let client = params.self_signed(&key).unwrap();
-        let verifier = BridgeCertificate::from_pem(client.pem().as_bytes()).unwrap();
+        let verifier = BridgeCertificate::from_pem(client.pem().as_bytes(), 1).unwrap();
         assert!(
             verifier
                 .verify_server_cert(client.der(), &[], &name, &[], UnixTime::now())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn configured_pin_count_accepts_the_boundary_and_rejects_excess() {
+        let first = certificate();
+        let second = certificate();
+        let pem = format!("{}{}", first.cert.pem(), second.cert.pem());
+        assert!(BridgeCertificate::from_pem(pem.as_bytes(), 1).is_err());
+        let verifier = BridgeCertificate::from_pem(pem.as_bytes(), 2).unwrap();
+        verifier
+            .verify_server_cert(
+                second.cert.der(),
+                &[],
+                &ServerName::try_from("127.0.0.1").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+            .unwrap();
+        let limits = crate::mail::MailLimits {
+            certificate_count: 0,
+            ..Default::default()
+        };
+        assert!(limits.validate().is_err());
     }
 }

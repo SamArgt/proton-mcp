@@ -83,6 +83,7 @@
               <dd id="mcp" class="status-value">Checking…</dd>
             </div>
           </dl>
+          <p>Search index: <span id="index-status" role="status">Checking…</span></p>
         </section>
         <section
           class="panel"
@@ -96,14 +97,13 @@
           <form id="login" hidden>
             <label id="user-label" for="username"
               >Proton email or username
-              <input id="username" autocomplete="username" maxlength="320" />
+              <input id="username" autocomplete="username" />
             </label>
             <label for="secret"
               ><span id="secret-label">Proton password</span>
               <input
                 id="secret"
                 type="password"
-                maxlength="4096"
                 required
                 autocomplete="current-password"
               />
@@ -141,8 +141,8 @@
             <label for="route"
               >Connection route
               <select id="route">
-                <option value="direct">Direct</option>
-                <option value="tunnel">OpenAI tunnel</option>
+                <option value="direct" {{direct_selected}}>Direct</option>
+                <option value="tunnel" {{tunnel_selected}}>OpenAI tunnel</option>
               </select>
             </label>
             <p id="client-help" class="help-text"></p>

@@ -25,6 +25,8 @@ Renovate proposes Bridge version and package checksum updates. Review the matchi
 
 Recreate the stack after an upgrade because Bridge, MCP and the tunnel share a network namespace. Retain the volumes. A rollback may require a compatible backup if Bridge migrated its stored data.
 
+When upgrading MCP alongside Bridge, also follow the [index schema upgrade and rebuild procedures](search-index.md#schema-upgrades). The MCP search database and its encryption key are separate from Bridge's cache and keychain; restoring one does not restore the other.
+
 ## Verification
 
 Run from the repository root.

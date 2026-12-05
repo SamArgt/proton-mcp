@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "proton",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search and read Proton Mail through a self-hosted MCP server."
 }

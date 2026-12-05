@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from settings import Settings
 
 
 class RecoveryRequired(Exception):
@@ -20,7 +21,8 @@ def write_file(path, data, mode):
 
 
 class Handoff:
-    def __init__(self, home, output):
+    def __init__(self, home, output, settings=None):
+        self.settings = settings or Settings()
         self.output = output
         self.current = output / "current"
         self.binding_path = home / ".proton-mcp-owner.json"
@@ -34,7 +36,7 @@ class Handoff:
             raise RecoveryRequired("settings")
         address = user.addresses[0]
         password = user.password.decode("ascii")
-        if any(len(s.encode()) > 4096 or any(ord(c) < 32 for c in s)
+        if any(len(s.encode()) > self.settings.credential_field_bytes or any(ord(c) < 32 for c in s)
                for s in (address, password)):
             raise RecoveryRequired("settings")
         owner_hash = hashlib.sha256(user.id.encode()).hexdigest()

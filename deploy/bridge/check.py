@@ -57,6 +57,9 @@ try:
     check_file = Path(__file__).with_name("test_guided.py").resolve()
     run("-e", "PYTHONPATH=/opt/proton-dashboard", "-v", str(check_file) + ":/tmp/test_guided.py:ro",
         "--entrypoint", "python3", image, "-B", "/tmp/test_guided.py")
+    settings_test = Path(__file__).with_name("test_settings.py").resolve()
+    run("-e", "PYTHONPATH=/opt/proton-dashboard", "-v", str(settings_test) + ":/tmp/test_settings.py:ro",
+        "--entrypoint", "python3", image, "-B", "/tmp/test_settings.py")
     docker("run", "-d", "--name", name, "--init", "--platform", "linux/amd64",
            "--network", "none", "-v", volume + ":/home/bridge", image, "--dashboard")
     probe = (

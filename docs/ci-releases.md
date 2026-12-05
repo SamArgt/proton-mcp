@@ -10,7 +10,7 @@
 | MCP image inputs in `Dockerfile`, `.dockerignore`, Cargo files and `src/` | Build and smoke-test the MCP image. |
 | Bridge image inputs in `deploy/bridge/` | Build Bridge and run offline persistence/login checks. |
 | Bridge check scripts | Rebuild/check Bridge in the PR. Image releases depend on image inputs. |
-| Documentation, deployment or plugin files | Relative links and heading anchors, JSON, plugin example/manifest consistency and all six route/auth Compose variants, each including the dashboard. |
+| Documentation, deployment, plugin or npm development-tool files | Relative links and heading anchors, JSON, plugin example/manifest and npm manifest/lock consistency, and all six route/auth Compose variants, each including the dashboard. |
 | `plugins/` | Plugin version validation. |
 | `.github/` or `deploy/image-versions.json` | All checks, including automation tests and workflow linting. |
 
@@ -42,25 +42,26 @@ Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable
 
 ## Use a published image
 
-Set `MCP_IMAGE` and `BRIDGE_IMAGE` in `deploy/.env` to the exact digests from releases. Set `COMPOSE_FILE` to the base file and one route overlay as shown in [deployment variants](deployment.md#choose-a-variant). From `deploy/`, pull the shared images and start the services.
+Set `deployment.mcp_image` and `deployment.bridge_image` in `deploy/config.toml` to the exact digests from releases. Set `deployment.route` and `auth_mode` as shown in [deployment variants](deployment.md#choose-a-variant). From `deploy/`, pull the shared images and start the services.
 
 ```sh
-docker compose pull bridge proton-mcp
-docker compose up -d --no-build
+python3 compose.py pull bridge proton-mcp
+python3 compose.py up -d --no-build
 ```
 
 For an existing deployment, follow [upgrade and backup](bridge-image.md#backup-restore-and-upgrades). For first use, continue with account sign-in in the [dashboard quickstart](deployment.md#quickstart).
 
 ## Dependency updates
 
-Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) opens stable-release PRs, rebases them against `main` and automerges minor/patch updates after checks pass. Major updates, digest-only updates, new pins and lockfile maintenance require review. Weekly lockfile maintenance refreshes transitive Cargo dependencies.
+Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) opens stable-release PRs, rebases them against `main` and automerges minor/patch updates after checks pass. Major updates, digest-only updates, new pins and lockfile maintenance require review. Weekly lockfile maintenance refreshes transitive dependencies.
 
 | Dependency | Update source |
 |---|---|
 | Rust crates | Cargo manifest and lockfile. |
+| MCP Inspector | npm development dependency and lockfile. |
 | Rust compiler | Docker and CI pins, grouped with documentation versions. `Cargo.toml` defines the minimum compiler. |
 | Container base images | Pinned tags and digests in Dockerfiles. |
-| Tunnel image | Compose fallback and `.env.example` override, updated together. |
+| Tunnel image | `deployment.tunnel_image` in the TOML example. |
 | GitHub Actions | Commit pins and version comments. |
 | Proton Mail Bridge | Release version and Debian package checksum. Review the matching gRPC schema checksum. |
 | actionlint | Release version and archive checksum. |

@@ -164,7 +164,12 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
             output.push_str("* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Folders/Caf&AOk-\"\r\n");
         } else if command.starts_with("EXAMINE ") {
             output.push_str(&format!(
-                "* 42 EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
+                "* {} EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
+                state
+                    .next_uid
+                    .load(Ordering::SeqCst)
+                    .saturating_sub(1)
+                    .min(42),
                 state.generation.load(Ordering::SeqCst),
                 state.next_uid.load(Ordering::SeqCst)
             ));
@@ -176,13 +181,19 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 .split_whitespace()
                 .next()
                 .unwrap();
-            let (low, high) = range.split_once(':').unwrap();
-            let low: u32 = low.parse().unwrap();
-            let high: u32 = high.parse().unwrap();
+            let ranges: Vec<(u32, u32)> = range
+                .split(',')
+                .map(|range| {
+                    let (low, high) = range.split_once(':').unwrap_or((range, range));
+                    (low.parse().unwrap(), high.parse().unwrap())
+                })
+                .collect();
             output.push_str("* SEARCH");
             if !command.contains("no-match") {
                 for uid in 1..=42 {
-                    if uid >= low && uid <= high {
+                    if ranges.iter().any(|(low, high)| uid >= *low && uid <= *high)
+                        && uid != state.vanish.load(Ordering::SeqCst)
+                    {
                         output.push_str(&format!(" {uid}"));
                     }
                 }
@@ -503,4 +514,257 @@ fn validates_filters_and_modified_utf7() {
     })
     .unwrap();
     assert!(query.contains("OR TO") && query.contains("CC") && query.contains("UNSEEN"));
+}
+
+#[tokio::test]
+async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
+    let mut fixture = Fixture::new().await;
+    fixture.state.next_uid.store(5, Ordering::SeqCst);
+    let config = crate::index::IndexConfig {
+        enabled: true,
+        database_file: fixture._dir.path().join("index.db"),
+        key_file: fixture._dir.path().join("index.key"),
+        status_file: fixture._dir.path().join("status.json"),
+        batch_size: 2,
+        batches_per_cycle: 1,
+        ..Default::default()
+    };
+    let index = crate::index::Index::open(config, "test-owner".into())
+        .await
+        .unwrap();
+    fixture.adapter = fixture.adapter.clone().with_index(index.clone());
+    fixture.adapter.index_cycle(&index).await.unwrap();
+    let input = SearchInput {
+        query: Some("bonjour".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let first = fixture.adapter.search(input.clone()).await.unwrap();
+    assert_eq!(first.messages.len(), 1);
+    assert_eq!(first.messages[0].snippet.as_deref(), Some("Bonjour é"));
+    assert_eq!(first.index.as_ref().unwrap().pending, 2);
+    let cursor = first.next_cursor.clone().unwrap();
+    // Adding the remainder of the backfill must not insert new results into this snapshot.
+    fixture.state.next_uid.store(6, Ordering::SeqCst);
+    fixture.adapter.index_cycle(&index).await.unwrap();
+    let second = fixture
+        .adapter
+        .search(SearchInput {
+            cursor: Some(cursor.clone()),
+            ..input.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(second.messages.len(), 1);
+    assert!(second.next_cursor.is_none());
+    let fresh = fixture
+        .adapter
+        .search(SearchInput {
+            limit: Some(10),
+            ..input.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(fresh.messages.len(), 5);
+    assert_eq!(fresh.index.unwrap().pending, 0);
+    // Expunged messages are never returned even before the next reconciliation.
+    fixture.state.vanish.store(5, Ordering::SeqCst);
+    let live = fixture.adapter.search(input.clone()).await.unwrap();
+    assert!(live.messages.is_empty());
+    assert!(live.next_cursor.is_some());
+    assert_eq!(
+        fixture
+            .adapter
+            .search(SearchInput {
+                query: Some("different".into()),
+                cursor: Some(cursor.clone()),
+                ..input.clone()
+            })
+            .await
+            .unwrap_err(),
+        MailError::InvalidReference
+    );
+    fixture.state.generation.store(8, Ordering::SeqCst);
+    assert_eq!(
+        fixture
+            .adapter
+            .search(SearchInput {
+                cursor: Some(cursor),
+                ..input
+            })
+            .await
+            .unwrap_err(),
+        MailError::StaleReference
+    );
+    let commands = fixture.commands();
+    assert!(
+        commands.iter().all(|c| !c.starts_with("SELECT ")
+            && !c.contains("STORE")
+            && !c.contains("BODY.PEEK[2]"))
+    );
+}
+
+#[tokio::test]
+async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
+    let mut fixture = Fixture::new().await;
+    fixture.state.next_uid.store(5, Ordering::SeqCst);
+    let base_adapter = fixture.adapter.clone();
+    let input = SearchInput {
+        query: Some("bonjour".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    for recovery in ["rebuild", "restore", "restart"] {
+        let directory = fixture._dir.path().join(recovery);
+        let config = crate::index::IndexConfig {
+            enabled: true,
+            database_file: directory.join("index.db"),
+            key_file: directory.join("index.key"),
+            status_file: directory.join("status.json"),
+            ..Default::default()
+        };
+        let index = crate::index::Index::open(config.clone(), "test-owner".into())
+            .await
+            .unwrap();
+        base_adapter.index_cycle(&index).await.unwrap();
+        drop(index);
+        // Back up a closed database before its first search snapshot is allocated.
+        let backup = std::fs::read(&config.database_file).unwrap();
+        let key = std::fs::read(&config.key_file).unwrap();
+        let index = crate::index::Index::open(config.clone(), "test-owner".into())
+            .await
+            .unwrap();
+        fixture.adapter = base_adapter.clone().with_index(index.clone());
+        let first = fixture.adapter.search(input.clone()).await.unwrap();
+        let old_cursor = first.next_cursor.unwrap();
+        let mut old_reference = fixture.adapter.references.verify(&old_cursor).unwrap();
+        let Reference::IndexCursor {
+            session: old_session,
+            nonce: old_nonce,
+            ..
+        } = old_reference.clone()
+        else {
+            panic!("expected indexed cursor");
+        };
+        // Recreate the signed payload emitted before instance nonces were added.
+        if let Reference::IndexCursor { nonce, .. } = &mut old_reference {
+            *nonce = None;
+        }
+        let legacy_cursor = fixture.adapter.references.sign(old_reference);
+        fixture.adapter = base_adapter.clone();
+        drop(index);
+        match recovery {
+            "rebuild" => crate::index::Index::rebuild(config.clone()).await.unwrap(),
+            "restore" => std::fs::write(&config.database_file, &backup).unwrap(),
+            "restart" => (),
+            _ => unreachable!(),
+        }
+        assert_eq!(std::fs::read(&config.key_file).unwrap(), key);
+        let index = crate::index::Index::open(config, "test-owner".into())
+            .await
+            .unwrap();
+        fixture.adapter = base_adapter.clone().with_index(index.clone());
+        if recovery == "rebuild" {
+            fixture.adapter.index_cycle(&index).await.unwrap();
+        }
+        let fresh = fixture.adapter.search(input.clone()).await.unwrap();
+        let new_cursor = fresh.next_cursor.unwrap();
+        let Reference::IndexCursor {
+            session: new_session,
+            nonce: new_nonce,
+            ..
+        } = fixture.adapter.references.verify(&new_cursor).unwrap()
+        else {
+            panic!("expected indexed cursor");
+        };
+        if recovery != "restart" {
+            assert_eq!(
+                old_session, new_session,
+                "{recovery} must reproduce ID reuse"
+            );
+        }
+        assert_ne!(old_nonce, new_nonce);
+        let commands = fixture.commands().len();
+        for (request, expected) in [
+            (
+                SearchInput {
+                    cursor: Some(old_cursor.clone()),
+                    ..input.clone()
+                },
+                MailError::CursorExpired,
+            ),
+            (
+                SearchInput {
+                    cursor: Some(legacy_cursor),
+                    ..input.clone()
+                },
+                MailError::CursorExpired,
+            ),
+            (
+                SearchInput {
+                    query: Some("different".into()),
+                    cursor: Some(old_cursor.clone()),
+                    ..input.clone()
+                },
+                MailError::InvalidReference,
+            ),
+            (
+                SearchInput {
+                    folder_ref: Some(fixture.adapter.references.sign(Reference::Folder {
+                        folder: "Archive".into(),
+                    })),
+                    cursor: Some(old_cursor),
+                    ..input.clone()
+                },
+                MailError::InvalidReference,
+            ),
+        ] {
+            assert_eq!(fixture.adapter.search(request).await.unwrap_err(), expected);
+            assert_eq!(fixture.commands().len(), commands, "rejected before IMAP");
+        }
+        let second = fixture
+            .adapter
+            .search(SearchInput {
+                cursor: Some(new_cursor),
+                ..input.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(second.messages.len(), 1);
+        assert_ne!(
+            second.messages[0].message_ref,
+            fresh.messages[0].message_ref
+        );
+        fixture.adapter = base_adapter.clone();
+    }
+}
+
+#[tokio::test]
+async fn query_requires_index_and_live_bridge() {
+    let mut fixture = Fixture::new().await;
+    let input = SearchInput {
+        query: Some("hello".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        fixture.adapter.search(input.clone()).await.unwrap_err(),
+        MailError::IndexUnavailable
+    );
+    let config = crate::index::IndexConfig {
+        enabled: true,
+        database_file: fixture._dir.path().join("index.db"),
+        key_file: fixture._dir.path().join("index.key"),
+        status_file: fixture._dir.path().join("status.json"),
+        ..Default::default()
+    };
+    let index = crate::index::Index::open(config, "test-owner".into())
+        .await
+        .unwrap();
+    fixture.adapter = fixture.adapter.clone().with_index(index);
+    fixture.task.abort();
+    let _ = (&mut fixture.task).await;
+    assert_eq!(
+        fixture.adapter.search(input).await.unwrap_err(),
+        MailError::Unavailable
+    );
 }

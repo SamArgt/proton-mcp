@@ -7,7 +7,7 @@ use std::{
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use super::{HEADER_BYTES, WIRE_BYTES};
+use super::MailLimits;
 
 pub(super) struct GuardStream<T> {
     inner: T,
@@ -20,6 +20,8 @@ pub(super) struct GuardStream<T> {
     ready_start: usize,
     literal_remaining: usize,
     depth: usize,
+    line_limit: usize,
+    depth_limit: usize,
 }
 
 impl<T> std::fmt::Debug for GuardStream<T> {
@@ -43,10 +45,15 @@ impl<T> GuardStream<T> {
         Ok(self.inner)
     }
 
+    #[cfg(test)]
     pub fn new(inner: T) -> Self {
+        Self::configured(inner, &MailLimits::default())
+    }
+
+    pub fn configured(inner: T, limits: &MailLimits) -> Self {
         Self {
             inner,
-            wire_remaining: WIRE_BYTES,
+            wire_remaining: limits.wire_bytes,
             raw: Box::new([0; 8192]),
             raw_start: 0,
             raw_end: 0,
@@ -55,6 +62,8 @@ impl<T> GuardStream<T> {
             ready_start: 0,
             literal_remaining: 0,
             depth: 0,
+            line_limit: limits.wire_line_bytes,
+            depth_limit: limits.wire_depth,
         }
     }
 
@@ -80,7 +89,7 @@ impl<T> GuardStream<T> {
             match byte {
                 b'(' => {
                     self.depth += 1;
-                    if self.depth > 64 {
+                    if self.depth > self.depth_limit {
                         return Err(invalid());
                     }
                 }
@@ -149,7 +158,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for GuardStream<T> {
                 let available = &this.raw[this.raw_start..this.raw_end];
                 let end = available.iter().position(|b| *b == b'\n');
                 let count = end.map_or(available.len(), |index| index + 1);
-                if this.line.len() + count > HEADER_BYTES {
+                if this.line.len() + count > this.line_limit {
                     return Poll::Ready(Err(invalid()));
                 }
                 this.line.extend_from_slice(&available[..count]);
@@ -239,7 +248,7 @@ mod tests {
     #[tokio::test]
     async fn response_lines_and_structure_depth_are_bounded() {
         for data in [
-            vec![b'x'; HEADER_BYTES + 1],
+            vec![b'x'; MailLimits::default().wire_line_bytes + 1],
             format!("{}\r\n", "(".repeat(65)).into_bytes(),
         ] {
             let mut stream = GuardStream::new(data.as_slice());

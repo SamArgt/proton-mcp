@@ -7,13 +7,36 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    auth::{OAuthConfig, StaticTokenConfig},
-    mail::BridgeConfig,
+    auth::{AuthLimits, AuthMode, OAuthConfig, StaticTokenConfig},
+    index::IndexConfig,
+    mail::{BridgeConfig, MailLimits},
 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub auth_mode: AuthMode,
+    #[serde(default = "default_listen_addr")]
+    pub listen_addr: std::net::SocketAddr,
+    pub guided_mailbox: Option<PathBuf>,
+    pub dashboard_token_file: Option<PathBuf>,
+    #[serde(default)]
+    pub http: HttpConfig,
+    #[serde(default)]
+    pub auth_limits: AuthLimits,
+    #[serde(default)]
+    pub dashboard: DashboardConfig,
+    #[serde(default)]
+    pub guided: GuidedConfig,
+    #[serde(default)]
+    pub mail: MailLimits,
+    #[serde(default)]
+    pub index: IndexConfig,
+    // Consumed and validated by the Compose launcher, never by request handling.
+    #[serde(default)]
+    pub deployment: toml::Table,
+    #[serde(default)]
+    pub bridge_helper: toml::Table,
     pub mailbox_owner: String,
     pub reference_key_file: PathBuf,
     pub bridge: BridgeConfig,
@@ -23,6 +46,73 @@ pub struct Config {
     pub allowed_hosts: Vec<String>,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+}
+
+fn default_listen_addr() -> std::net::SocketAddr {
+    "127.0.0.1:8765".parse().unwrap()
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HttpConfig {
+    pub max_request_body_bytes: usize,
+}
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            max_request_body_bytes: 64 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DashboardConfig {
+    pub listen_addr: std::net::SocketAddr,
+    pub origin: String,
+    pub mcp_url: String,
+    pub socket: PathBuf,
+    pub token_file: PathBuf,
+    pub max_concurrent_requests: usize,
+    pub max_request_body_bytes: usize,
+    pub helper_timeout_secs: u64,
+    pub helper_response_bytes: usize,
+    pub poll_interval_ms: u64,
+    pub index_status_bytes: usize,
+    pub index_stale_seconds: u64,
+}
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self {
+            listen_addr: "127.0.0.1:8766".parse().unwrap(),
+            origin: "http://127.0.0.1:8766".into(),
+            mcp_url: "http://127.0.0.1:8765/mcp".into(),
+            socket: "/run/bridge-control/control.sock".into(),
+            token_file: "/run/dashboard-token/mcp-token".into(),
+            max_concurrent_requests: 12,
+            max_request_body_bytes: 16 * 1024,
+            helper_timeout_secs: 8,
+            helper_response_bytes: 8192,
+            poll_interval_ms: 3000,
+            index_status_bytes: 16384,
+            index_stale_seconds: 120,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuidedConfig {
+    pub poll_interval_ms: u64,
+    pub mailbox_file_bytes: usize,
+}
+impl Default for GuidedConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_ms: 1000,
+            mailbox_file_bytes: 16 * 1024,
+        }
+    }
 }
 
 fn default_hosts() -> Vec<String> {
@@ -43,6 +133,74 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.auth_limits.validate().map_err(|e| e.to_string())?;
+        self.mail.validate()?;
+        self.index.validate()?;
+        if [
+            self.http.max_request_body_bytes,
+            self.dashboard.max_request_body_bytes,
+            self.dashboard.helper_response_bytes,
+            self.dashboard.index_status_bytes,
+            self.guided.mailbox_file_bytes,
+        ]
+        .iter()
+        .any(|v| *v > i32::MAX as usize)
+            || self.dashboard.helper_timeout_secs > 86400
+            || self.dashboard.index_stale_seconds > 86400
+            || self.dashboard.poll_interval_ms > 86400000
+            || self.guided.poll_interval_ms > 86400000
+            || self.http.max_request_body_bytes == 0
+            || self.dashboard.max_concurrent_requests == 0
+            || self.dashboard.max_concurrent_requests > tokio::sync::Semaphore::MAX_PERMITS
+            || self.dashboard.max_request_body_bytes == 0
+            || self.dashboard.helper_timeout_secs == 0
+            || self.dashboard.helper_response_bytes == 0
+            || self.dashboard.helper_response_bytes == usize::MAX
+            || self.dashboard.index_status_bytes == 0
+            || self.dashboard.index_status_bytes == usize::MAX
+            || self.dashboard.index_stale_seconds == 0
+            || self.dashboard.poll_interval_ms == 0
+            || self.guided.poll_interval_ms == 0
+            || self.guided.mailbox_file_bytes == 0
+        {
+            return Err(
+                "HTTP, dashboard and guided limits must be positive and representable".into(),
+            );
+        }
+        if matches!(self.auth_mode, AuthMode::StaticToken) && self.static_token.is_none() {
+            return Err("static_token configuration is required".into());
+        }
+        if matches!(self.auth_mode, AuthMode::OAuth) && self.oauth.is_none() {
+            return Err("oauth configuration is required".into());
+        }
+        let mcp_url = url::Url::parse(&self.dashboard.mcp_url)
+            .map_err(|_| "dashboard.mcp_url must be an HTTP(S) URL")?;
+        if !matches!(mcp_url.scheme(), "http" | "https")
+            || mcp_url.host_str().is_none()
+            || !mcp_url.username().is_empty()
+            || mcp_url.password().is_some()
+            || mcp_url.query().is_some()
+            || mcp_url.fragment().is_some()
+        {
+            return Err(
+                "dashboard.mcp_url must be an HTTP(S) URL without credentials, query or fragment"
+                    .into(),
+            );
+        }
+        if self.index.enabled {
+            if self.guided_mailbox.is_none() {
+                return Err(
+                    "index.enabled requires guided_mailbox with a published Proton account binding"
+                        .into(),
+                );
+            }
+            if self.index.fetch_bytes > self.mail.wire_bytes {
+                return Err("index.fetch_bytes must not exceed mail.wire_bytes".into());
+            }
+        }
+        // Offline rebuild remains available when indexing is disabled, so its
+        // deletable paths must always be isolated from credentials and keys.
+        self.validate_index_paths()?;
         if self.mailbox_owner.is_empty()
             || self.mailbox_owner.len() > 256
             || self.mailbox_owner.chars().any(char::is_control)
@@ -100,6 +258,40 @@ impl Config {
         Ok(())
     }
 
+    fn validate_index_paths(&self) -> Result<(), String> {
+        let derived: Vec<PathBuf> = [".lock", "-journal", "-wal", "-shm"]
+            .iter()
+            .map(|suffix| {
+                let mut name = self.index.database_file.as_os_str().to_owned();
+                name.push(suffix);
+                PathBuf::from(name)
+            })
+            .collect();
+        let mut paths = vec![
+            &self.index.key_file,
+            &self.index.database_file,
+            &self.index.status_file,
+            &self.reference_key_file,
+            &self.bridge.credential_file,
+            &self.bridge.certificate_file,
+        ];
+        paths.extend(derived.iter());
+        if let Some(token) = &self.static_token {
+            paths.push(&token.token_file);
+        }
+        if let Some(copy) = &self.dashboard_token_file {
+            paths.push(copy);
+        }
+        for (position, path) in paths.iter().enumerate() {
+            for other in &paths[..position] {
+                if normalized_path(path)? == normalized_path(other)? {
+                    return Err("index data, status, encryption key, reference key and tokens must use separate files".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn reference_key(&self) -> Result<Vec<u8>, String> {
         let key = read_bounded(&self.reference_key_file, 4096, "reference_key_file")?;
         if key.len() < 32 {
@@ -107,6 +299,32 @@ impl Config {
         }
         Ok(key)
     }
+}
+
+fn normalized_path(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|_| "cannot resolve configuration paths")?
+            .join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            component => {
+                resolved.push(component.as_os_str());
+                if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                    resolved = canonical;
+                }
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 pub(crate) fn read_bounded(path: &Path, max: usize, setting: &str) -> Result<Vec<u8>, String> {
@@ -140,6 +358,84 @@ mod tests {
         assert!(config.validate().is_err());
         config.allowed_origins = vec!["https://client.example.org:443".into()];
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_runtime_limits_and_aliased_index_files() {
+        let mut config = example();
+        config.dashboard.poll_interval_ms = 0;
+        assert!(config.validate().is_err());
+        config.dashboard.poll_interval_ms = 3000;
+        config.index.enabled = true;
+        config.index.key_file = config.reference_key_file.clone();
+        assert!(config.validate().is_err());
+        let root = tempfile::tempdir().unwrap();
+        config.index.key_file = root.path().join("child/../reference-key");
+        config.reference_key_file = root.path().join("reference-key");
+        assert!(config.validate().is_err());
+        config.index.key_file = root.path().join("index-key");
+        config.validate().unwrap();
+        config.auth_mode = AuthMode::OAuth;
+        config.oauth = None;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn persistent_index_requires_authoritative_account_binding() {
+        let mut config = example();
+        config.guided_mailbox = None;
+        config.index.enabled = false;
+        config.validate().unwrap();
+        config.index.enabled = true;
+        let error = config.validate().unwrap_err();
+        assert_eq!(
+            error,
+            "index.enabled requires guided_mailbox with a published Proton account binding"
+        );
+        config.guided_mailbox = Some("/run/guided-mail".into());
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn disabled_index_rebuild_paths_cannot_alias_secrets() {
+        let mut config = example();
+        config.guided_mailbox = None;
+        config.index.enabled = false;
+        config.validate().unwrap();
+        config.index.database_file = config.reference_key_file.clone();
+        assert!(config.validate().is_err());
+        config.index.database_file = "/var/lib/proton-mcp/index/search.db".into();
+        config.reference_key_file = "/var/lib/proton-mcp/index/search.db-journal".into();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn dashboard_token_copy_cannot_replace_persistent_keys_in_any_mode() {
+        for mode in [AuthMode::None, AuthMode::StaticToken, AuthMode::OAuth] {
+            for guided in [false, true] {
+                let mut config = example();
+                config.auth_mode = mode;
+                config.index.enabled = false;
+                if !guided {
+                    config.guided_mailbox = None;
+                }
+                config.validate().unwrap();
+                config.dashboard_token_file = Some(config.reference_key_file.clone());
+                assert!(config.validate().is_err());
+                config.dashboard_token_file =
+                    Some(config.static_token.as_ref().unwrap().token_file.clone());
+                assert!(config.validate().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn auth_selection_is_explicit_and_unknown_settings_are_rejected() {
+        let text = include_str!("../deploy/config.example.toml");
+        let mut value: toml::Value = toml::from_str(text).unwrap();
+        value.as_table_mut().unwrap().remove("auth_mode");
+        assert!(value.try_into::<Config>().is_err());
+        assert!(toml::from_str::<Config>(&format!("unknown_setting = true\n{text}")).is_err());
     }
 
     #[test]
