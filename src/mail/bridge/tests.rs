@@ -1036,6 +1036,8 @@ async fn attachment_deadline_includes_semaphore_wait_and_drops_cancelled_session
         MailError::Unavailable
     );
     assert_eq!(fixture.adapter.limits.semaphore.available_permits(), 4);
+    // The timeout assertions are complete; let this phase reach FETCH before cancellation.
+    fixture.adapter.limits.deadline = Duration::from_secs(5);
     let adapter = fixture.adapter.clone();
     let before = fixture.state.fetch_started.load(Ordering::SeqCst);
     let task = tokio::spawn(async move { adapter.read_attachment(input).await });

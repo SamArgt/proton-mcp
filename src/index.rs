@@ -113,11 +113,20 @@ pub struct IndexStatus {
 }
 pub type Coverage = IndexStatus;
 
+// Explicitly unlock when the last owning task exits. Concurrent process spawning
+// can briefly inherit a descriptor before exec closes it; close alone retains flock.
+struct IndexLock(std::fs::File);
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Index {
     pub config: IndexConfig,
     cursor_nonce: String,
     db: Arc<Mutex<Connection>>,
-    _lock: Arc<std::fs::File>,
+    _lock: Arc<IndexLock>,
     queue: Arc<Semaphore>,
     last_status: Mutex<Option<(Instant, bool)>>,
 }
@@ -437,6 +446,21 @@ impl Index {
         })
         .await
     }
+    pub(crate) async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
+        self.run(move |db, _| {
+            let tx = db.transaction().map_err(unavailable)?;
+            tx.execute("DELETE FROM sessions", [])
+                .map_err(unavailable)?;
+            for folder in folders {
+                tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
+                    .map_err(unavailable)?;
+                tx.execute("DELETE FROM folders WHERE name=?", [&folder])
+                    .map_err(unavailable)?;
+            }
+            tx.commit().map_err(unavailable)
+        })
+        .await
+    }
     pub(crate) async fn prune_folders(&self, folders: Vec<String>) -> Result<(), MailError> {
         self.run(move |db, _| {
             let tx = db.transaction().map_err(unavailable)?;
@@ -665,7 +689,7 @@ fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError
         last_synced_at: last,
     })
 }
-fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, std::fs::File), String> {
+fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock), String> {
     let error = |_| {
         "cannot initialize encrypted search index (key, account, schema or storage mismatch)"
             .to_owned()
@@ -813,7 +837,7 @@ fn sidecar(c: &IndexConfig, suffix: &str) -> PathBuf {
     name.push(suffix);
     name.into()
 }
-fn acquire_lock(c: &IndexConfig) -> Result<std::fs::File, String> {
+fn acquire_lock(c: &IndexConfig) -> Result<IndexLock, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -826,7 +850,7 @@ fn acquire_lock(c: &IndexConfig) -> Result<std::fs::File, String> {
         .map_err(|_| "cannot open index lock")?;
     file.try_lock()
         .map_err(|_| "index is in use; stop MCP before rebuilding or starting another writer")?;
-    Ok(file)
+    Ok(IndexLock(file))
 }
 impl Index {
     /// Offline operator action. Remove only derived index data; retain its encryption key.

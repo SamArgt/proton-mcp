@@ -13,7 +13,7 @@ The supported target is x86-64 Linux. Compose uses `linux/amd64`, so ARM hosts r
 - The wrapper runs as UID/GID `10002:10002`. The `bridge-home` volume contains the Proton session, encrypted cache, configuration, `pass` store and GnuPG key.
 - On first start, it creates a passphrase-free local GPG key for unattended restarts. Protect the volume and backups as credentials. Startup rejects missing key material for an existing vault.
 - A volume lock enforces exclusive Bridge ownership. Compose’s `init: true` forwards shutdown signals and reaps child processes.
-- The helper starts the packaged binary in gRPC mode, disables automatic updates and owns its event stream. It publishes the IMAP credential and public certificate through `guided-mail`.
+- The helper starts the packaged binary in gRPC mode, disables automatic updates and owns its event stream. It publishes the shared IMAP/SMTP credential, STARTTLS ports, sending address and public certificate through `guided-mail`.
 - Bridge and MCP communicate over loopback in a shared network namespace. Bridge’s IMAP, SMTP and gRPC interfaces stay private.
 - Daemon output is suppressed and exceptions are sanitized. Bridge’s internal diagnostics remain in its private volume.
 
@@ -40,3 +40,9 @@ python3 deploy/check.py
 The Bridge check uses a disposable, offline volume. It covers non-root startup, keychain persistence, certificate export, volume locking, shutdown, missing-key rejection, synthetic login challenges and the signed-out gRPC handshake. Deployment checks cover Compose topology, documentation links and JSON. Live login and persistence require the [cold-restart acceptance test](deployment.md#cold-restart-test).
 
 [Documentation index](README.md) · [Account dashboard](guided-setup.md)
+
+When adding write support, rebuild/recreate the helper and MCP together: MCP
+requires the published SMTP port and sender in the immutable mailbox snapshot.
+The offline helper tests validate SMTP/sender changes and reject implicit TLS.
+Live SMTP submission and unread-state preservation still require a provisioned
+test account. [Write acceptance](mail-writes.md#configuration-and-acceptance)

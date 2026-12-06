@@ -1,6 +1,6 @@
 # Proton MCP
 
-Self-hosted Rust MCP server for one Proton Mail account. Search mail, optionally index message text, read messages and list attachments without changing unread status. Includes Docker images for the server and Proton Mail Bridge, plus a configurable Codex plugin.
+Self-hosted Rust MCP server for one Proton Mail account. Search mail, optionally index message text, read messages and list attachments without changing unread status. Opt-in [write tools](docs/mail-writes.md) add drafts, sending and organization with separate read/unread permission. Includes Docker images and a configurable Codex plugin.
 
 Requires a paid Proton Mail account, Docker Compose 2.24.4+ and Python 3.11+ (or `uv`) on x86-64 Linux. Development builds use Rust 1.97.1.
 

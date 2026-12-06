@@ -93,7 +93,7 @@ def check_compose():
             services = rendered["services"]
             assert set(services) == ({"bridge", "proton-mcp", "dashboard"} if route == "direct" else
                                      {"bridge", "proton-mcp", "dashboard", "tunnel-client"})
-            assert set(rendered["volumes"]) == {"bridge-home", "dashboard-control", "guided-mail", "guided-keys", "dashboard-token", "mail-index", "index-status"}
+            assert set(rendered["volumes"]) == {"bridge-home", "dashboard-control", "guided-mail", "guided-keys", "dashboard-token", "mail-index", "index-status", "send-receipts"}
             bridge, mcp, ui = services["bridge"], services["proton-mcp"], services["dashboard"]
             assert ui["image"] == mcp["image"]
             assert ui["command"] == ["dashboard", "--config", "/run/mcp-config.toml"] and ui["read_only"]
@@ -110,6 +110,8 @@ def check_compose():
             mounts = {v["target"]: v for v in mcp["volumes"]}
             assert not mounts["/var/lib/proton-mcp/index"].get("read_only")
             assert mounts["/run/guided-mail"]["read_only"]
+            assert not mounts["/var/lib/proton-mcp/sends"].get("read_only")
+            assert all("/var/lib/proton-mcp/sends" not in {v["target"] for v in service["volumes"]} for name, service in services.items() if name != "proton-mcp")
             assert set(bridge["networks"]) == {"default"}
             assert not any(service.get("environment") or service.get("env_file") for service in services.values())
             assert all("/var/lib/proton-mcp/index" not in {v["target"] for v in service["volumes"]}

@@ -1,5 +1,6 @@
 """Synthetic account lifecycle against generated v3 Bridge protocol messages."""
 import base64
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -21,7 +22,7 @@ class GuidedLogin(unittest.IsolatedAsyncioTestCase):
         self.root.mkdir()
         self.api = AsyncMock()
         self.api.GetUserList.return_value = pb.UserListResponse()
-        self.api.MailServerSettings.return_value = pb.ImapSmtpSettings(imapPort=1143)
+        self.api.MailServerSettings.return_value = pb.ImapSmtpSettings(imapPort=1143, smtpPort=1025)
         self.helper = Controller(self.api, (), Handoff(home, self.root))
         self.helper.certificate = AsyncMock(return_value=b"synthetic exported certificate")
         self.user = pb.User(id="synthetic-id", username="synthetic", addresses=["user@example.invalid"],
@@ -76,15 +77,32 @@ class GuidedLogin(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / old).exists())
         self.assertIn("rotated-test-password", (self.root / "current/credential.toml").read_text())
 
+    async def test_smtp_port_and_sender_publish_atomically_and_tls_mode_is_required(self):
+        await self.connected()
+        original = os.readlink(self.root / "current")
+        self.api.MailServerSettings.return_value.smtpPort = 2025
+        self.user.addresses[0] = "sender@example.invalid"
+        self.api.GetUserList.return_value = pb.UserListResponse(users=[self.user])
+        await self.helper.refresh()
+        published = json.loads((self.root / "current/mailbox.json").read_bytes())
+        self.assertEqual(published["smtp_port"], 2025)
+        self.assertEqual(published["sender"], "sender@example.invalid")
+        self.assertNotEqual(os.readlink(self.root / "current"), original)
+        current = os.readlink(self.root / "current")
+        self.api.MailServerSettings.return_value.useSSLForSmtp = True
+        with self.assertRaisesRegex(RecoveryRequired, "settings"):
+            await self.helper.refresh()
+        self.assertEqual(os.readlink(self.root / "current"), current)
+
     async def test_owner_and_certificate_changes_preserve_previous_generation(self):
         await self.connected()
         previous = os.readlink(self.root / "current")
         handoff = Handoff(self.root.parent, self.root)
         with self.assertRaisesRegex(RecoveryRequired, "pin"):
-            handoff.publish(self.user, 1143, b"unexpected certificate")
+            handoff.publish(self.user, 1143, b"unexpected certificate", 1025)
         self.user.id = "different"
         with self.assertRaisesRegex(RecoveryRequired, "conflict"):
-            handoff.publish(self.user, 1143, b"synthetic exported certificate")
+            handoff.publish(self.user, 1143, b"synthetic exported certificate", 1025)
         self.assertEqual(os.readlink(self.root / "current"), previous)
 
     async def test_existing_account_requires_adoption_and_unsupported_challenges_abort(self):

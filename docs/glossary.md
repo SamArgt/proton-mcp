@@ -41,7 +41,11 @@ Use these terms in the design, source code and operational documentation. Backti
 | Tunnel runtime key | The credential the tunnel client uses to poll OpenAI. It authenticates the tunnel process to the control plane. |
 | OAuth access token | A credential issued by the authorization server for the MCP endpoint. An access token for this deployment must identify the configured mailbox owner and grant the required scope. |
 | Owner binding | The server-side mapping from an authenticated identity or static credential to the configured mailbox owner. No-auth mode selects the configured mailbox directly. |
-| `mail.read` | The read-only permission for all six tools and attachment resource reads. OAuth carries it as a scope. The other modes grant it through the deployment’s fixed policy. |
+| `mail.write` | Opt-in capability for drafts, stars, moves and labels. |
+| `mail.read_state` | Independent opt-in capability to mark mail read or unread; requires its own client approval policy. |
+| `mail.send` | Independent opt-in capability for SMTP submission with durable idempotency receipts. |
+| Send receipt | MCP-only persisted outcome and keyed request digest; pending attempts replay as unknown and are never automatically resent. |
+| `mail.read` | Baseline permission for the six read tools and attachment resources, also required for writes. OAuth carries it as a scope. |
 | Reference key | The persistent MCP server secret that authenticates references and cursors. It is separate from all login credentials. |
 | Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. A retained index backup requires its matching key. |
 | Bridge volume | The persistent Docker volume holding Bridge's configuration, Linux keychain and encrypted mail cache. |

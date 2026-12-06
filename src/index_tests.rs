@@ -439,3 +439,41 @@ async fn cancelled_caller_keeps_writer_lock_until_blocking_work_finishes() {
     release_tx.send(()).unwrap();
     finished_rx.await.unwrap();
 }
+
+#[tokio::test]
+async fn writes_invalidate_affected_content_and_every_candidate_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    for folder in ["Drafts", "INBOX"] {
+        index.prepare_folder(folder.into(), 7, 1, 1).await.unwrap();
+        index
+            .put(folder.into(), 7, document(1, "synthetic marker"))
+            .await
+            .unwrap();
+    }
+    let snapshot = index
+        .snapshot("INBOX".into(), 7, "filter".into(), "marker".into())
+        .await
+        .unwrap();
+    index.invalidate(vec!["Drafts".into()]).await.unwrap();
+    assert!(matches!(
+        index
+            .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+            .await,
+        Err(MailError::CursorExpired)
+    ));
+    let remaining = index
+        .run(|db, _| {
+            db.query_row(
+                "SELECT count(*) FROM documents WHERE folder='Drafts'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(unavailable)
+        })
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+}

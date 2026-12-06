@@ -101,11 +101,11 @@ class Controller:
         if self.phase == "verifying" and self.finished_id == user.id:
             self.finish()
         settings = await self.rpc("MailServerSettings", Empty())
-        if settings.useSSLForImap:
+        if settings.useSSLForImap or settings.useSSLForSmtp:
             raise RecoveryRequired("settings")
-        stamp = (user.id, tuple(user.addresses), hashlib.sha256(user.password).digest(), settings.imapPort)
+        stamp = (user.id, tuple(user.addresses), hashlib.sha256(user.password).digest(), settings.imapPort, settings.smtpPort)
         if self.last_export != stamp:
-            self.handoff.publish(user, settings.imapPort, await self.certificate())
+            self.handoff.publish(user, settings.imapPort, await self.certificate(), settings.smtpPort)
             self.last_export = stamp
         self.provision = "ready"
         self.notice = "ready"

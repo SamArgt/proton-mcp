@@ -105,7 +105,7 @@ def render(config, path):
             "network_mode": "service:bridge", "command": ["serve", "--config", "/run/mcp-config.toml"],
             "volumes": [bind, volume("guided-keys", "/etc/proton-mcp"),
                 volume("dashboard-token", "/run/dashboard-token"), volume("guided-mail", "/run/guided-mail", True, True),
-                volume("mail-index", "/var/lib/proton-mcp/index"), volume("index-status", "/run/index-status")]},
+                volume("send-receipts", "/var/lib/proton-mcp/sends"), volume("mail-index", "/var/lib/proton-mcp/index"), volume("index-status", "/run/index-status")]},
     }
     if route == "direct":
         services["bridge"]["ports"] = [{"host_ip": d["mcp_host"], "published": str(d["mcp_port"]), "target": listen_port}]
@@ -136,7 +136,7 @@ def render(config, path):
                          "read_only": True, "bind": {"create_host_path": False}}]}
     return {"name": d["project_name"], "services": services, "networks": {"admin": {}},
             "volumes": {name: {} for name in ("bridge-home", "dashboard-control", "guided-mail", "guided-keys",
-                                               "dashboard-token", "mail-index", "index-status")}}
+                                               "dashboard-token", "mail-index", "index-status", "send-receipts")}}
 
 
 def compose_json(document):

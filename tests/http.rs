@@ -18,6 +18,13 @@ use tower::ServiceExt;
 const TOKEN: &str = "synthetic-test-token-with-at-least-32-characters";
 
 async fn app(mode: AuthMode) -> (tempfile::TempDir, Router) {
+    app_with_permissions(mode, Default::default()).await
+}
+
+async fn app_with_permissions(
+    mode: AuthMode,
+    permissions: proton_mcp::auth::Permissions,
+) -> (tempfile::TempDir, Router) {
     let dir = tempfile::tempdir().unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).unwrap();
@@ -35,6 +42,8 @@ async fn app(mode: AuthMode) -> (tempfile::TempDir, Router) {
         None,
     )
     .await
+    .unwrap()
+    .with_permissions(permissions)
     .unwrap();
     let mail = MailAdapter::new(
         BridgeConfig {
@@ -206,7 +215,10 @@ async fn no_auth_mode_rejects_bad_arguments_and_exposes_only_read_tools() {
         );
     }
     let response = json_response(app, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}), None).await;
-    assert_eq!(response["error"]["code"], -32602);
+    assert_eq!(
+        response["result"]["structuredContent"]["code"],
+        "permission_denied"
+    );
 }
 
 #[tokio::test]
@@ -267,4 +279,68 @@ fn cli_requires_toml_auth_selection_and_disallows_cli_overrides() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-mode"));
+}
+
+#[tokio::test]
+async fn write_permissions_are_checked_before_arguments_or_backend_access() {
+    use proton_mcp::auth::Permissions;
+    for (mode, permissions) in [
+        (AuthMode::None, Permissions::default()),
+        (AuthMode::StaticToken, Permissions::default()),
+        (
+            AuthMode::StaticToken,
+            Permissions {
+                write: true,
+                ..Default::default()
+            },
+        ),
+        (
+            AuthMode::StaticToken,
+            Permissions {
+                read_state: true,
+                ..Default::default()
+            },
+        ),
+        (
+            AuthMode::StaticToken,
+            Permissions {
+                send: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let (_files, app) = app_with_permissions(mode, permissions).await;
+        let listing = json_response(
+            app.clone(),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            Some(TOKEN),
+        )
+        .await;
+        for name in [
+            "mail_create_draft",
+            "mail_update_draft",
+            "mail_send",
+            "mail_set_read_state",
+            "mail_set_starred",
+            "mail_move",
+            "mail_update_labels",
+        ] {
+            let listed = listing["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name);
+            assert_eq!(listed, permissions.allows(name));
+            // Deliberately malformed input must never be parsed by an unauthorized write.
+            let response=json_response(app.clone(),json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{"unknown":"value"}}}),Some(TOKEN)).await;
+            assert_eq!(
+                response["result"]["structuredContent"]["code"],
+                if permissions.allows(name) {
+                    "invalid_arguments"
+                } else {
+                    "permission_denied"
+                }
+            );
+        }
+    }
 }

@@ -74,6 +74,8 @@ pub fn publish_dashboard_token_with_limit(
 #[derive(Deserialize)]
 struct Mailbox {
     port: u16,
+    smtp_port: u16,
+    sender: String,
     owner_hash: String,
 }
 
@@ -107,7 +109,9 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
         return Err("guided mailbox exceeds size limit".into());
     }
     let mailbox: Mailbox = serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
-    if mailbox.port == 0
+    if mailbox.smtp_port == 0
+        || !proton_mcp::mail::write::valid_sender(&mailbox.sender)
+        || mailbox.port == 0
         || mailbox.owner_hash.len() != 64
         || !mailbox.owner_hash.bytes().all(|c| c.is_ascii_hexdigit())
     {
@@ -118,6 +122,8 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
     hash.update(config.mailbox_owner.as_bytes());
     hash.update([0]);
     hash.update(mailbox.owner_hash.as_bytes());
+    config.write.smtp_address = format!("127.0.0.1:{}", mailbox.smtp_port);
+    config.write.sender = mailbox.sender;
     config.bridge.address = format!("127.0.0.1:{}", mailbox.port);
     config.bridge.tls_server_name = "127.0.0.1".into();
     config.bridge.certificate_file = dir.join("cert.pem");
@@ -197,7 +203,7 @@ mod tests {
         for digit in ["a", "b"] {
             fs::write(
                 gen_dir.join("mailbox.json"),
-                serde_json::json!({"port": 2143, "owner_hash": digit.repeat(64)}).to_string(),
+                serde_json::json!({"port": 2143, "smtp_port": 2025, "sender": "me@example.org", "owner_hash": digit.repeat(64)}).to_string(),
             )
             .unwrap();
             let mut config: Config =

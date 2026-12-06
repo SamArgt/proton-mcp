@@ -1,15 +1,20 @@
 # Mail tool contract
 
-These are the public inputs, outputs and error codes. All six tools and attachment resource reads require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
+These are the public inputs, outputs and error codes. All tools and attachment resource reads require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
 
 | Tool | Input fields | Result fields |
 |---|---|---|
-| `mail_list_folders` | Empty object. | `folders[]` with `folder_ref` and `name` for each selectable folder. |
+| `mail_list_folders` | Empty object. | `folders[]` with `folder_ref`, `name`, `kind` and optional system `role` for each selectable folder. |
 | `mail_search` | Optional `query`, `folder_ref` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | `messages[]` with `message_ref`, `sender`, `subject` and `received_at`. An optional `next_cursor` continues the search. Indexed searches also return `index` coverage and optional per-message `snippet`. |
-| `mail_read` | Required `message_ref`. | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. |
+| `mail_read` | Required `message_ref`; optional `draft` (false by default). | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. With `draft: true`, returns complete `content`, `revision`, `starred` and `message_ref` instead; unsupported drafts fail. |
 | `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
 | `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
 | `mail_get_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes` and `sha256`, plus an embedded binary MCP resource containing the complete original file. |
+
+Seven additional opt-in tools support drafts, sending, stars, moves, labels and
+independently authorized read/unread changes. Their complete inputs, outcomes,
+limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
+The six tools above and attachment resources remain side-effect free.
 
 A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to `mail.default_page_size` (20) and accepts 1 through `mail.max_page_size` (50 by default). A continuation repeats the original folder, query and filters.
 
@@ -90,6 +95,13 @@ The client saves the bytes or presents its own download UI. The server does not 
 
 | Tool error code | Meaning | MCP client action |
 |---|---|---|
+| `permission_denied` | The requested write capability is not granted. | Review server grants and token scopes; client approval does not grant server permission. |
+| `unsupported_operation` | Unsupported folder, draft format or safe Bridge operation. | Use a supported message/folder or another mail client. |
+| `draft_conflict` | The draft revision changed. | Read the complete draft again and reconcile the edit. |
+| `outcome_unknown` | A write may have taken effect. | Inspect mailbox state; for sends preserve the original key and never resubmit with a new one. |
+| `rate_limited` | A configured write/send rate was exceeded. | Wait before a new operation. |
+| `idempotency_conflict` | A send key was reused with different content. | Preserve the original request; do not bypass an uncertain send with a new key. |
+| `receipt_unavailable` | Durable receipts are unavailable or full. | Operator recovery is needed; no new send was started. |
 | `invalid_arguments` | Input violates the tool contract, such as a page size above `mail.max_page_size`. | Correct the input. |
 | `invalid_reference` | A reference or cursor is malformed, fails authentication, belongs to another mailbox owner, or disagrees with the current search. | Discard it and start again from a folder listing or search. |
 | `stale_reference` | The folder generation changed after a reference or cursor was issued. | Run a new search and use its message reference. |

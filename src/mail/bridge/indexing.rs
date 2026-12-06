@@ -28,6 +28,7 @@ impl MailAdapter {
     }
 
     pub(crate) async fn index_cycle(&self, index: &Arc<Index>) -> Result<(), MailError> {
+        let _guard = self.write_gate.read().await;
         let folders = self.list_folders().await?;
         let names = folders
             .folders
@@ -232,6 +233,7 @@ impl MailAdapter {
     }
 
     pub(super) async fn search_index(&self, input: SearchInput) -> Result<SearchResult, MailError> {
+        let _guard = self.write_gate.read().await;
         let index = self.index.as_ref().ok_or(MailError::IndexUnavailable)?;
         let folder = self.references.folder(input.folder_ref.as_deref())?;
         let (filters, _, limit) = search_filters_configured(&input, &self.limits.settings)?;

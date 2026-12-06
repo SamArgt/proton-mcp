@@ -1,6 +1,6 @@
 # Mail adapter
 
-The mail adapter translates typed operations into IMAP commands against Bridge. It uses `async-imap` with its Tokio runtime feature and `tokio-rustls` for the TLS upgrade. `mail-parser` decodes bounded MIME headers and text. [Async IMAP and STARTTLS](https://docs.rs/async-imap/latest/async_imap/) · [Tokio TLS](https://docs.rs/tokio-rustls/latest/tokio_rustls/) · [MIME parser](https://docs.rs/mail-parser/latest/mail_parser/)
+The mail adapter translates typed reads and organization operations into IMAP commands and complete send requests into SMTP transactions against Bridge. It uses `async-imap` with its Tokio runtime feature and `tokio-rustls` for the TLS upgrade. `mail-parser` decodes bounded MIME headers and text. [Async IMAP and STARTTLS](https://docs.rs/async-imap/latest/async_imap/) · [Tokio TLS](https://docs.rs/tokio-rustls/latest/tokio_rustls/) · [MIME parser](https://docs.rs/mail-parser/latest/mail_parser/)
 
 ## Bridge certificate verification
 
@@ -72,3 +72,21 @@ The optional index worker reuses the same TLS, read-only IMAP and reference boun
 Use a synthetic IMAP fixture with two folders that reuse a UID, an unread multipart message, and a large attachment. Check stale references after a UIDVALIDITY change, continuation after an empty bounded scan, cancellation during a fetch, and certificate mismatch before login. Verify that a metadata-only lookup transfers no attachment payload and leaves the message unread.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tool contract](mail-tools.md)
+
+## Explicit write boundary
+
+The existing read paths keep EXAMINE and BODY.PEEK. Separate `writing.rs` methods
+use SELECT only for authorized mutations, authenticate opaque references, verify
+UIDVALIDITY/existence, and use targeted Seen/Flagged updates or UIDPLUS mappings.
+They never issue EXPUNGE, CLOSE, Deleted flags or folder deletion. Supported draft
+replacement and label removal are multi-command operations with explicit partial
+results. SMTP authenticates only after the same certificate/name verification.
+[Full write behavior, source evidence and limitations](mail-writes.md)
+
+A shared asynchronous lock serializes local IMAP writes against index cycles and
+indexed searches. Before mutation, affected folders' cached documents/checkpoints
+and all candidate snapshots are invalidated; the existing read-only worker
+repopulates them. Writes can exhaust their deadline while waiting for a long index
+cycle; lowering `index.batches_per_cycle` reduces that wait during backfill. This
+can temporarily reduce search coverage. Live searches and
+reads still validate current Bridge state. Writes work without an index.

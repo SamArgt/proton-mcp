@@ -40,11 +40,11 @@ class SettingsTests(unittest.TestCase):
             output = home / "mail"
             output.mkdir()
             handoff = Handoff(home, output, settings)
-            handoff.publish(user, 1143, b"synthetic certificate")
+            handoff.publish(user, 1143, b"synthetic certificate", 1025)
             current = (output / "current").readlink()
             user.password += b"x"
             with self.assertRaisesRegex(RecoveryRequired, "settings"):
-                handoff.publish(user, 1143, b"synthetic certificate")
+                handoff.publish(user, 1143, b"synthetic certificate", 1025)
             self.assertEqual((output / "current").readlink(), current)
 
 

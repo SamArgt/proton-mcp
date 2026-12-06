@@ -1,10 +1,13 @@
-//! Read-only Bridge access. No caller-supplied identity or connection settings enter this module.
+//! Scoped Bridge access. No caller-supplied identity or connection settings enter this module.
 mod attachment;
 mod bridge;
+mod compose;
 mod mime;
+mod receipts;
 mod refs;
 mod tls;
 mod wire;
+pub mod write;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -140,6 +143,13 @@ pub struct BridgeConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailError {
+    PermissionDenied,
+    UnsupportedOperation,
+    DraftConflict,
+    OutcomeUnknown,
+    RateLimited,
+    ReceiptConflict,
+    ReceiptUnavailable,
     InvalidArguments,
     InvalidReference,
     StaleReference,
@@ -157,6 +167,13 @@ pub enum MailError {
 impl MailError {
     pub fn code(self) -> &'static str {
         match self {
+            Self::PermissionDenied => "permission_denied",
+            Self::UnsupportedOperation => "unsupported_operation",
+            Self::DraftConflict => "draft_conflict",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::RateLimited => "rate_limited",
+            Self::ReceiptConflict => "idempotency_conflict",
+            Self::ReceiptUnavailable => "receipt_unavailable",
             Self::InvalidArguments => "invalid_arguments",
             Self::InvalidReference => "invalid_reference",
             Self::StaleReference => "stale_reference",
@@ -175,6 +192,21 @@ impl MailError {
 impl std::fmt::Display for MailError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::PermissionDenied => "This capability is not authorized.",
+            Self::UnsupportedOperation => {
+                "Bridge cannot safely perform this operation on this message or folder."
+            }
+            Self::DraftConflict => "The draft revision changed. Read the complete draft again.",
+            Self::OutcomeUnknown => {
+                "The operation may have taken effect. Inspect mailbox state before any new request."
+            }
+            Self::RateLimited => "The configured write rate limit was reached.",
+            Self::ReceiptConflict => {
+                "This idempotency key was already used with different content."
+            }
+            Self::ReceiptUnavailable => {
+                "Durable send receipts are unavailable or full. No new send was started."
+            }
             Self::InvalidArguments => "Input violates the mail tool contract.",
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",
             Self::StaleReference => "The folder generation changed; repeat the search.",
@@ -268,6 +300,8 @@ pub struct Folders {
 }
 #[derive(Debug, Serialize)]
 pub struct Folder {
+    pub kind: &'static str,
+    pub role: Option<&'static str>,
     pub folder_ref: String,
     pub name: String,
 }

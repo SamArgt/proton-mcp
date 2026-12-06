@@ -102,6 +102,24 @@ snippet_bytes = 512
 operation_timeout_seconds = 30
 queue_capacity = 8
 
+# Writes are opt-in. OAuth additionally requires matching token scopes.
+# Static-token grants apply to every holder of the existing bearer token.
+[write]
+smtp_address = "127.0.0.1:1025" # Replaced by the guided snapshot in Compose.
+sender = "sender@example.org" # Replaced by the account's first address in Compose.
+receipt_directory = "/var/lib/proton-mcp/sends"
+max_receipts = 10000
+message_bytes = 32768
+recipients = 50
+labels = 16
+writes_per_minute = 60
+sends_per_minute = 10
+
+[write.permissions]
+write = false # mail.write: drafts, stars, moves, labels
+read_state = false # mail.read_state: independent read/unread permission
+send = false # mail.send: sending only
+
 [mail]
 deadline_seconds = 30
 concurrent_sessions = 4

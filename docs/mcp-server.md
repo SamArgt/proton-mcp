@@ -12,12 +12,12 @@
 | `src/config.rs` | Load configuration and secret files and validate startup settings. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
-| `src/mcp.rs` | Register six tools and attachment resources, expose typed schemas and map Rust results into structured metadata, content blocks and tool/resource errors. |
+| `src/mcp.rs` | Register six read tools and seven capability-gated write tools and attachment resources, expose typed schemas and map Rust results into structured metadata, content blocks and tool/resource errors. |
 | `src/index.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/migrations.rs` and `src/index/migrations/` | Validate existing index schemas and account binding, then apply embedded versioned SQL migrations atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
 | `src/mail/refs.rs` | Authenticate owner-bound typed references and search cursors. |
-| `src/mail/bridge.rs` | Execute read-only IMAP operations against Bridge. |
+| `src/mail/bridge.rs` | Execute read-only IMAP operations against Bridge; `bridge/writing.rs` owns explicit writes and `bridge/smtp.rs` owns pinned SMTP. |
 | `src/mail/bridge/indexing.rs` | Synchronize index content through bounded IMAP reads and validate indexed search candidates against Bridge. |
 | `src/mail/tls.rs` | Verify exact Bridge certificate pins, names, validity, usage and TLS signatures. |
 | `src/mail/wire.rs` | Bound IMAP protocol lines, declared literals and nesting before parsing. |
@@ -29,8 +29,8 @@ The transport uses stateless requests and JSON responses; callers do not need a 
 ## Request lifecycle
 
 1. **Start up.** Load the TOML file selected by `--config`, including the auth mode, listener and mailbox snapshot path; Compose mounts this file for the service. Generate missing MCP keys and validate the selected auth configuration. Wait for the first published mailbox, then load its credential and certificate before binding MCP. With indexing enabled, unlock the database, verify its account/schema and apply supported migrations under the writer lock before opening the HTTP listener. A failed migration rolls back and stops startup. A replacement snapshot triggers shutdown so Compose restarts MCP with the new settings. Configuration errors identify the failed setting without exposing its value.
-2. **Resolve access.** In OAuth and static-token modes, Axum middleware checks the bearer credential and owner binding for each request. In no-auth mode it attaches the configured mailbox owner and fixed read-only permissions. Caller-supplied identity headers and tool arguments cannot change this selection. Tool discovery advertises schemas without opening an IMAP session.
-3. **Dispatch.** A `tools/call` request names a tool and supplies arguments. Deserialize into its typed input, enforce limits and `mail.read`, and pass the resolved mailbox owner to the mail adapter. No tool accepts identity or network configuration in its arguments.
+2. **Resolve access.** In OAuth and static-token modes, Axum middleware checks the bearer credential and owner binding for each request. In no-auth mode it attaches the configured mailbox owner and fixed read-only permission. Authenticated modes attach their effective capability grants. Caller-supplied identity headers and tool arguments cannot change this selection. Tool discovery advertises schemas without opening an IMAP session.
+3. **Dispatch.** A `tools/call` request names a tool and supplies arguments. Check the tool-specific capability, deserialize into its typed input, enforce limits and baseline `mail.read`, and pass the resolved mailbox owner to the mail adapter. No tool accepts identity or network configuration in its arguments.
 4. **Read.** The mail adapter acquires a permit, opens a verified IMAP session and executes the operation within the request deadline. The handler awaits that work within the request lifetime so cancellation discards the session.
 5. **Respond.** Return the documented fields in MCP structured content. A completed search with zero matches is a successful result. A backend failure is a tool error. Record duration, tool name, result count and error class. Keep subjects, addresses, bodies, filenames, search terms and credentials out of logs. The binary enables only sanitized `proton_mcp=info` events and disables dependency logging; `RUST_LOG` does not override this filter.
 
@@ -39,3 +39,12 @@ HTTP authentication failures, MCP protocol errors and mail tool errors have diff
 Attachment `resources/read` requests apply the same authorization and cancellation boundary as tool calls, then invoke the same complete-file retrieval path. Resource discovery never scans IMAP: a template is advertised and individual links come from attachment listings. Binary resources contain MIME-decoded bytes encoded as base64, while readable previews use text or image content. Resource errors use JSON-RPC errors with stable mail codes in `data.code`. The client owns file saving; no public download route is added.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail adapter](mail-adapter.md)
+
+## Write execution
+
+`src/mail/write.rs` owns write schemas and limits; `compose.rs` validates the
+supported plain-text MIME boundary; `receipts.rs` persists bounded send outcomes.
+Authorization is checked before backend access even for tools omitted from
+discovery. Cancellation of writes reports an unknown outcome rather than a
+retryable read error. The receipt store retains pending sends after cancellation.
+[Write contracts](mail-writes.md) · [Client policy](codex-plugin.md#independent-write-approvals)

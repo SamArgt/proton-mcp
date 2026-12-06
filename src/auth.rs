@@ -162,11 +162,50 @@ impl fmt::Display for AuthConfigError {
 }
 impl std::error::Error for AuthConfigError {}
 
+/// Independent server capabilities; client approval prompts are a separate policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Permissions {
+    pub write: bool,
+    pub read_state: bool,
+    pub send: bool,
+}
+impl Permissions {
+    fn from_scope(scope: &str) -> Self {
+        let has = |name| scope.split_ascii_whitespace().any(|s| s == name);
+        Self {
+            write: has("mail.write"),
+            read_state: has("mail.read_state"),
+            send: has("mail.send"),
+        }
+    }
+    fn intersect(self, other: Self) -> Self {
+        Self {
+            write: self.write && other.write,
+            read_state: self.read_state && other.read_state,
+            send: self.send && other.send,
+        }
+    }
+    pub fn allows(&self, tool: &str) -> bool {
+        match tool {
+            "mail_send" => self.send,
+            "mail_set_read_state" => self.read_state,
+            "mail_create_draft" | "mail_update_draft" | "mail_set_starred" | "mail_move"
+            | "mail_update_labels" => self.write,
+            _ => true,
+        }
+    }
+    pub fn any(self) -> bool {
+        self.write || self.read_state || self.send
+    }
+}
+
 /// Fixed access policy resolved by the server, never from tool input or identity headers.
 #[derive(Clone, Debug)]
 pub struct Access {
     pub mailbox_owner: String,
     pub mail_read: bool,
+    pub permissions: Permissions,
 }
 
 #[derive(Clone)]
@@ -174,6 +213,7 @@ pub struct Auth {
     owner: Arc<str>,
     mode: Mode,
     limits: AuthLimits,
+    permissions: Permissions,
 }
 
 #[derive(Clone)]
@@ -272,7 +312,16 @@ impl Auth {
             owner: mailbox_owner.into(),
             mode,
             limits,
+            permissions: Permissions::default(),
         })
+    }
+
+    pub fn with_permissions(mut self, permissions: Permissions) -> Result<Self, AuthConfigError> {
+        if matches!(self.mode, Mode::None) && permissions.any() {
+            return Err(AuthConfigError("no-auth mode cannot enable mail writes"));
+        }
+        self.permissions = permissions;
+        Ok(self)
     }
 
     /// Local discovery route and its public RFC 9728 metadata, only in OAuth mode.
@@ -282,15 +331,25 @@ impl Auth {
         };
         let config = &oauth.config;
         let path = Url::parse(&config.metadata_url).ok()?.path().to_owned();
+        let mut scopes = vec!["mail.read"];
+        if self.permissions.write {
+            scopes.push("mail.write");
+        }
+        if self.permissions.read_state {
+            scopes.push("mail.read_state");
+        }
+        if self.permissions.send {
+            scopes.push("mail.send");
+        }
         Some((
             path,
-            json!({"resource": config.resource, "authorization_servers": [config.issuer], "scopes_supported": ["mail.read"], "bearer_methods_supported": ["header"]}),
+            json!({"resource": config.resource, "authorization_servers": [config.issuer], "scopes_supported": scopes, "bearer_methods_supported": ["header"]}),
         ))
     }
 
     async fn check(&self, headers: &HeaderMap) -> Result<Access, Rejection> {
-        match &self.mode {
-            Mode::None => (),
+        let permissions = match &self.mode {
+            Mode::None => Permissions::default(),
             Mode::StaticToken(expected) => {
                 let token = bearer_with_limit(headers, self.limits.max_token_bytes)
                     .ok_or(Rejection::Unauthorized)?;
@@ -298,20 +357,23 @@ impl Auth {
                 if !bool::from(expected.ct_eq(&presented)) {
                     return Err(Rejection::Unauthorized);
                 }
+                self.permissions
             }
             Mode::OAuth(oauth) => tokio::time::timeout(
                 Duration::from_secs(self.limits.verify_timeout_secs),
-                oauth.verify(
+                oauth.verify_permissions(
                     bearer_with_limit(headers, self.limits.max_token_bytes)
                         .ok_or(Rejection::Unauthorized)?,
                 ),
             )
             .await
-            .map_err(|_| Rejection::Unauthorized)??,
-        }
+            .map_err(|_| Rejection::Unauthorized)??
+            .intersect(self.permissions),
+        };
         Ok(Access {
             mailbox_owner: self.owner.to_string(),
             mail_read: true,
+            permissions,
         })
     }
 
@@ -603,7 +665,11 @@ impl OAuth {
         })
     }
 
+    #[cfg(test)]
     async fn verify(&self, token: &str) -> Result<(), Rejection> {
+        self.verify_permissions(token).await.map(|_| ())
+    }
+    async fn verify_permissions(&self, token: &str) -> Result<Permissions, Rejection> {
         let header = decode_header(token).map_err(|_| Rejection::Unauthorized)?;
         // This resource server implements no JOSE critical-header extensions.
         if header
@@ -677,7 +743,7 @@ impl OAuth {
         {
             return Err(Rejection::InsufficientScope);
         }
-        Ok(())
+        Ok(Permissions::from_scope(&claims.scope))
     }
 }
 
@@ -890,6 +956,60 @@ mod tests {
         assert!(redirect.is_err()); // No redirect followed, hence no extra key request.
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn oauth_capabilities_are_independent_and_intersect_deployment_grants() {
+        let auth = Auth {
+            owner: "owner".into(),
+            mode: Mode::OAuth(Arc::new(oauth())),
+            limits: AuthLimits::default(),
+            permissions: Permissions {
+                write: true,
+                read_state: false,
+                send: true,
+            },
+        };
+        let mut token_claims = claims();
+        token_claims["scope"] = json!("mail.read mail.write mail.read_state");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", sign(&token_claims))).unwrap(),
+        );
+        let access = auth.check(&headers).await.unwrap();
+        assert_eq!(
+            access.permissions,
+            Permissions {
+                write: true,
+                read_state: false,
+                send: false
+            }
+        );
+        let supported = auth.metadata().unwrap().1;
+        assert_eq!(
+            supported["scopes_supported"],
+            json!(["mail.read", "mail.write", "mail.send"])
+        );
+        token_claims["scope"] = json!("mail.send");
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", sign(&token_claims))).unwrap(),
+        );
+        assert!(matches!(
+            auth.check(&headers).await,
+            Err(Rejection::InsufficientScope)
+        ));
+        assert!(
+            Auth::new(AuthMode::None, "owner".into(), None, None)
+                .await
+                .unwrap()
+                .with_permissions(Permissions {
+                    read_state: true,
+                    ..Default::default()
+                })
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1240,6 +1360,7 @@ mod tests {
     #[test]
     fn oauth_discovery_and_challenges_advertise_the_selected_resource() {
         let auth = Auth {
+            permissions: Permissions::default(),
             limits: AuthLimits::default(),
             owner: "owner".into(),
             mode: Mode::OAuth(Arc::new(oauth())),
@@ -1285,6 +1406,7 @@ mod tests {
         )
         .unwrap();
         let auth = Auth {
+            permissions: Permissions::default(),
             limits: AuthLimits::default(),
             owner: "configured-owner".into(),
             mode: Mode::OAuth(Arc::new(oauth())),

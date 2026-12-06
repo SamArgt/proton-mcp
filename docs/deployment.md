@@ -23,6 +23,23 @@ The launcher disables Compose's automatic `.env` loading. No `.env` file is requ
 
 The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and limitations are described in [Account dashboard](guided-setup.md).
 
+## Enable mail writes
+
+Writes default off. After configuring the client's [independent approval
+policies](codex-plugin.md#independent-write-approvals), enable only the required
+`[write.permissions]` booleans in ignored `deploy/config.toml` and restart MCP.
+OAuth tokens also need matching `mail.write`, `mail.read_state` or `mail.send`
+scopes; static-token grants apply to everyone holding the token. No-auth remains
+read-only. Guided setup supplies SMTP settings and the account's first sending
+address automatically. Both Bridge listeners stay private to the shared network
+namespace.
+
+Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
+Retain it across restarts and index rebuilds. It stores pending/completed outcomes
+without mail content. If full, new sends stop; no receipts are silently evicted.
+An explicit reset loses duplicate protection. Never reset it as part of ordinary
+Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
+
 ## Migrate an existing environment file
 
 Before using the new launcher, migrate recognized nonsecret settings without displaying values:

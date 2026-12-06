@@ -32,7 +32,7 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Serve read-only mail tools over Streamable HTTP.
+    /// Serve scoped mail tools over Streamable HTTP.
     Serve {
         #[arg(long)]
         config: PathBuf,
@@ -100,6 +100,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         config.auth_limits.clone(),
     )
     .await
+    .map_err(|error| error.to_string())?
+    .with_permissions(config.write.permissions)
     .map_err(|error| error.to_string())?;
     let (reference_owner, generation) = if let Some(root) = guided_mailbox {
         let (owner, name) = tokio::select! {
@@ -113,9 +115,10 @@ async fn run(cli: Cli) -> Result<(), String> {
     let mut mail = MailAdapter::new_configured(
         config.bridge,
         reference_owner.clone(),
-        reference_key,
+        reference_key.clone(),
         config.mail,
-    )?;
+    )?
+    .with_writes(config.write, reference_owner.clone(), reference_key)?;
     if config.index.enabled {
         let index = Index::open(config.index.clone(), reference_owner).await?;
         mail = mail.with_index(index);

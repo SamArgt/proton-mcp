@@ -1,4 +1,4 @@
-"""Publish a complete read-only MCP mailbox snapshot under the wrapper volume lock."""
+"""Publish a complete MCP mailbox snapshot under the wrapper volume lock."""
 import hashlib
 import json
 import os
@@ -31,8 +31,8 @@ class Handoff:
         if self.current.is_symlink() and self.binding is None:
             raise RecoveryRequired("conflict")
 
-    def publish(self, user, port, cert):
-        if not user.id or not user.addresses or not user.password or not 0 < port < 65536:
+    def publish(self, user, port, cert, smtp_port):
+        if not user.id or not user.addresses or not user.password or not 0 < port < 65536 or not 0 < smtp_port < 65536:
             raise RecoveryRequired("settings")
         address = user.addresses[0]
         password = user.password.decode("ascii")
@@ -57,7 +57,7 @@ class Handoff:
             "cert.pem": cert,
             "credential.toml": (f"username = {json.dumps(address, ensure_ascii=False)}\n"
                                 f"password = {json.dumps(password)}\n").encode(),
-            "mailbox.json": json.dumps({"owner_hash": owner_hash, "port": port}).encode(),
+            "mailbox.json": json.dumps({"owner_hash": owner_hash, "port": port, "smtp_port": smtp_port, "sender": address}).encode(),
         }
         old = None
         if self.current.is_symlink():

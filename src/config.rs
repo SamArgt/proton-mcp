@@ -31,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub mail: MailLimits,
     #[serde(default)]
+    pub write: crate::mail::write::WriteConfig,
+    #[serde(default)]
     pub index: IndexConfig,
     // Consumed and validated by the Compose launcher, never by request handling.
     #[serde(default)]
@@ -135,6 +137,16 @@ impl Config {
     fn validate(&self) -> Result<(), String> {
         self.auth_limits.validate().map_err(|e| e.to_string())?;
         self.mail.validate()?;
+        self.write.validate()?;
+        if matches!(self.auth_mode, AuthMode::None) && self.write.permissions.any() {
+            return Err("no-auth mode is read-only".into());
+        }
+        if self.write.permissions.any()
+            && self.guided_mailbox.is_none()
+            && !crate::mail::write::valid_sender(&self.write.sender)
+        {
+            return Err("write.sender must be a literal mailbox address".into());
+        }
         self.index.validate()?;
         if [
             self.http.max_request_body_bytes,
@@ -276,6 +288,11 @@ impl Config {
             &self.bridge.certificate_file,
         ];
         paths.extend(derived.iter());
+        let receipts = [
+            self.write.receipt_directory.join("receipts.json"),
+            self.write.receipt_directory.join("lock"),
+        ];
+        paths.extend(receipts.iter());
         if let Some(token) = &self.static_token {
             paths.push(&token.token_file);
         }

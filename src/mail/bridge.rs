@@ -1,3 +1,5 @@
+mod smtp;
+mod writing;
 use std::{
     future::Future,
     io,
@@ -48,6 +50,8 @@ pub struct MailAdapter {
     references: References,
     limits: Limits,
     index: Option<Arc<crate::index::Index>>,
+    writes: Option<Arc<writing::Writes>>,
+    write_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl MailAdapter {
@@ -113,6 +117,8 @@ impl MailAdapter {
             references: References::new(owner, reference_key)?.with_limit(settings.reference_bytes),
             limits: Limits::new(settings),
             index: None,
+            writes: None,
+            write_gate: Arc::new(tokio::sync::RwLock::new(())),
         })
     }
 
@@ -203,7 +209,10 @@ impl MailAdapter {
                 {
                     return Err(MailError::Unavailable);
                 }
+                let (kind, role) = writing::folder_kind(name.name());
                 folders.push(Folder {
+                    kind,
+                    role,
                     folder_ref: self.references.sign(Reference::Folder {
                         folder: name.name().into(),
                     }),
@@ -669,3 +678,6 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BudgetStream<T> {
 mod tests;
 
 mod indexing;
+
+#[cfg(test)]
+mod write_tests;

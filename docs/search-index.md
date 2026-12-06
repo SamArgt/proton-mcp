@@ -135,3 +135,18 @@ The index is optional to back up because Bridge can rebuild it. If retaining a b
 Synthetic database and IMAP tests cover encryption/account binding, encrypted schema upgrades, migration rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment.md#cold-restart-test).
 
 [Documentation index](README.md) · [Mail tools](mail-tools.md) · [Mail adapter](mail-adapter.md)
+
+## Writes and development schema policy
+
+Authorized IMAP writes invalidate affected folder documents/checkpoints and all
+candidate snapshots before mutation while excluding concurrent index cycles and
+indexed searches. The existing worker refreshes those folders; coverage can be
+incomplete until it catches up. No schema change or new migration is needed for
+these write tools. Durable send receipts are separate and must survive an index
+rebuild.
+
+During current development, future disposable-index schema edits may update the
+development schema directly with an explicitly requested cache rebuild. New
+migration or legacy-compatibility work is not required yet. Existing implemented
+migration behavior above remains accurate and unchanged. Never reset Bridge,
+keys or send receipts as part of an index rebuild.

@@ -9,6 +9,8 @@ The Codex plugin named `proton` tells Codex where to find the MCP endpoint and h
 | `plugins/proton/plugin.json` | Portable plugin manifest with its name, version and description. |
 | `plugins/proton/mcp.json` | Streamable HTTP endpoint and authentication declaration. |
 | `plugins/proton/skills/search-mail/SKILL.md` | Search workflow, cursor handling and untrusted-message guidance. |
+| `plugins/proton/skills/compose-mail/SKILL.md` | Draft revision checks, explicit send intent and receipt handling. |
+| `plugins/proton/skills/organize-mail/SKILL.md` | Folder/label changes and independent read-state approval. |
 | `.agents/plugins/marketplace.json` | Repository marketplace entry pointing to `./plugins/proton`, relative to the repository root. |
 
 The checked-in [plugin manifest](../plugins/proton/plugin.json) contains the following.
@@ -17,8 +19,8 @@ The checked-in [plugin manifest](../plugins/proton/plugin.json) contains the fol
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "proton",
-  "version": "0.1.2",
-  "description": "Search and read Proton Mail through a self-hosted MCP server."
+  "version": "0.2.0",
+  "description": "Search, read, draft, send and organize Proton Mail through a self-hosted MCP server."
 }
 ```
 
@@ -65,12 +67,45 @@ codex mcp add proton --url https://proton.example.com/mcp \
 
 A local Codex process can use an endpoint reachable over a LAN or VPN. A hosted MCP client needs its own route, such as a public HTTPS endpoint or a supported Secure MCP Tunnel. [Codex MCP configuration](https://developers.openai.com/codex/mcp/) · [Hosted connection options](https://developers.openai.com/plugins/deploy/connect-chatgpt)
 
+## Independent write approvals
+
+Server capability grants are configured separately in `[write.permissions]`.
+The server exposes only tools available to the authenticated caller. Keep the
+client's native approval policy enabled; annotations describe side effects but
+do not enforce approval. For an installed Codex plugin, configure:
+
+```toml
+[plugins."proton".mcp_servers.proton]
+default_tools_approval_mode = "writes"
+
+[plugins."proton".mcp_servers.proton.tools.mail_set_read_state]
+approval_mode = "prompt"
+
+[plugins."proton".mcp_servers.proton.tools.mail_send]
+approval_mode = "prompt"
+```
+
+Use the actual installed plugin key if it is marketplace-qualified. For a direct
+MCP registration, the corresponding sections start with `mcp_servers.proton`.
+Other write tools can have their own native per-tool overrides. These settings
+belong in the user's Codex configuration, not the portable plugin manifest; this
+package does not install or change global approval settings. [Native installed
+server policy](https://developers.openai.com/plugins/build/plugins#configure-installed-server-policy)
+
+Read/unread always has its own prompt policy, even when other organization writes
+are allowed. Sending also prompts independently. The server cannot verify that a
+host displayed a prompt: an authorized raw MCP client can exercise its granted
+capabilities. Other hosts must offer equivalent per-tool approval controls before
+enabling these capabilities; otherwise retain read-only access. There is no
+custom dashboard approval service.
+
 ## Installation and verification
 
 1. Connect an explicitly provisioned test account in the dashboard and select the client settings for your deployment. [Route and auth modes](deployment.md#choose-a-variant)
 2. Replace the template endpoint and auth declaration before installing. Use a fresh profile. Install the direct package from the repository marketplace or install the private plugin created from the selected tunnel. Complete the credential step for that variant.
-3. In a new conversation, request the filename on a synthetic test invoice. Verify that the client discovers the six tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone. With indexing enabled, also search for known body text and check the returned coverage before treating missing matches as absent mail. [Search contract](mail-tools.md#full-text-query)
-4. Exercise the [acceptance checks](deployment.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
+3. In a new conversation, request the filename on a synthetic test invoice. Verify that the client discovers the six read tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone. With indexing enabled, also search for known body text and check the returned coverage before treating missing matches as absent mail. [Search contract](mail-tools.md#full-text-query)
+4. Enable only the intended test capabilities and verify tool discovery. Exercise each write on synthetic mail; test that read/unread and send each prompt independently even when ordinary writes are allowed. Cancel each prompt and verify no mutation occurred. Run this for the actual host, plugin/direct registration, route and auth mode. Local protocol tests do not establish client approval behavior.
+5. Exercise the [acceptance checks](deployment.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
 
 For attachment acceptance, send only synthetic text, image and PDF files to the provisioned account. Check `mail_read_attachment` previews, `mail_get_attachment` embedded resources and `resources/read` through the selected direct/tunnel connection. Save a returned file using the client's file capability and compare its decoded size and SHA-256 with the original. Confirm the email remains unread. Verify oversized files fail without a partial download and scanned PDFs report the absence of an extracted text layer. SDK/protocol support and local synthetic tests do not establish that a hosted client renders images, exposes resources or saves files; record each of those outcomes separately.
 

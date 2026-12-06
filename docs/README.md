@@ -10,6 +10,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Development tools](development.md) | Install MCP Inspector and inspect the local server through its browser UI or CLI. |
 | [Authentication](authentication.md) | Bridge login, no-auth, static-token and OAuth modes, owner binding and discovery. |
 | [Mail tool contract](mail-tools.md) | Public tool names, inputs, outputs, pagination and tool errors. |
+| [Mail writes](mail-writes.md) | Opt-in drafts, sending and organization; independent read-state policy, receipts and acceptance. |
 | [Full-text search index](search-index.md) | Database paths and volumes, stored data, synchronization, coverage, schema upgrades and rebuild flows. |
 | [Index database schema](index-schema.md) | Tables, columns, constraints, logical relationships, FTS triggers, search snapshots and schema version history. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
