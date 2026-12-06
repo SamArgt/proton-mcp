@@ -15,6 +15,8 @@ python3 compose/compose.py up -d
 
 [config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. Copy it to ignored `deploy/config.toml` and edit that file for all nonsecret deployment settings, runtime parameters and limits. [compose.py](../deploy/compose/compose.py) validates TOML, renders Compose and forwards the remaining command arguments to Docker. `python3 compose/compose.py --render` prints the topology without starting anything. An alternate configuration uses `python3 compose/compose.py --config /absolute/path/config.toml up -d`.
 
+Run `python3 compose/compose.py --help` (or `-h`) for common commands, local build/start examples and manual upgrades. Put launcher options such as `--config` and `--local` before the command; arguments after it belong to Docker Compose, except for the launcher's `upgrade` command. Use `docker compose COMMAND --help` for all options of a Compose command, or `python3 compose/compose.py upgrade --help` for upgrade options.
+
 The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Ports, auth mode, route, tunnel ID, paths and limits belong in TOML. Image overrides are optional: source checkouts use local build tags and the repository tunnel pin; installed releases use their image manifest. [Stack releases](ci-releases.md#install-or-upgrade-a-release)
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
@@ -100,7 +102,7 @@ python3 deploy/compose/compose.py --local build bridge proton-mcp
 python3 deploy/compose/compose.py --local up -d --force-recreate
 ```
 
-Explicit image overrides still apply. The downloadable deployment bundle has no source build contexts; local builds require a source checkout.
+`--local` applies only to the current invocation and does not build images itself. Repeat it for subsequent local commands, such as `--local ps`, `--local logs -f proton-mcp dashboard` and `--local down`; omitting it resumes use of the selected release. Explicit image overrides still apply. The downloadable deployment bundle has no source build contexts; local builds require a source checkout.
 
 ### Upgrade failures
 

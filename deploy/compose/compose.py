@@ -163,12 +163,60 @@ def run_compose(document, arguments, directory):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__,
-        epilog="Manual upgrades: upgrade --latest or upgrade --release vMAJOR.MINOR.PATCH")
-    parser.add_argument("--config", type=Path, default=ROOT / "config.toml")
+    parser = argparse.ArgumentParser(
+        description="Manage the Proton MCP stack from one TOML file, including the account dashboard.",
+        usage="%(prog)s [-h] [--config CONFIG] [--local] [--render] [COMMAND [ARG ...]]",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Common commands (forwarded to Docker Compose):
+  build bridge proton-mcp       Build both images; the dashboard shares the MCP image
+  up -d                        Start the enabled services in the background
+  up -d --force-recreate        Recreate services after image or TOML changes
+  ps                           Show container status
+  logs -f [SERVICE ...]         Follow logs for all or selected services
+  down                         Stop and remove containers, retaining named volumes
+  config                       Validate and print the Compose configuration
+  exec SERVICE COMMAND ...     Run a command in a running service
+
+Services: bridge, proton-mcp, dashboard, and tunnel-client when the tunnel route is enabled.
+Put launcher options (--config, --local, --render) before the command.
+Arguments after the command are passed through to Docker Compose, except for upgrade.
+
+Local development (run from the source checkout root):
+  # Create the operator configuration once, then edit it for your deployment.
+  test -f deploy/config.toml || cp deploy/config.example.toml deploy/config.toml
+  python3 deploy/compose/compose.py --local build bridge proton-mcp
+  python3 deploy/compose/compose.py --local up -d --force-recreate
+  python3 deploy/compose/compose.py --local ps
+  python3 deploy/compose/compose.py --local logs -f proton-mcp dashboard
+
+  --local bypasses the selected release for this invocation only. Repeat it for
+  subsequent local commands, including down. It does not build images itself.
+  Source checkouts default to local image tags; explicit TOML image overrides
+  still apply. Downloaded release bundles have no source build contexts.
+
+Manual upgrades (run from the checkout or extracted release bundle root):
+  python3 deploy/compose/compose.py upgrade --latest
+  python3 deploy/compose/compose.py upgrade --release vMAJOR.MINOR.PATCH
+  Add --repository OWNER/REPO after upgrade if no installed release or git origin
+  identifies the public GitHub repository. Later commands use the selected release
+  unless --local is supplied.
+
+Configuration and more help:
+  python3 deploy/compose/compose.py --config /absolute/path/config.toml --render
+  python3 deploy/compose/compose.py upgrade --help
+  docker compose --help
+  docker compose build --help
+
+  Nonsecret settings belong in TOML; the launcher never loads .env.
+  See docs/deployment-compose.md for setup, tunnel secrets, upgrades and recovery.
+""")
+    parser.add_argument("--config", type=Path, default=ROOT / "config.toml",
+        help="operator TOML file (default: %(default)s)")
     parser.add_argument("--render", action="store_true", help="print Compose JSON without starting services")
-    parser.add_argument("--local", action="store_true", help="use this checkout/bundle instead of the installed release")
-    parser.add_argument("args", nargs=argparse.REMAINDER)
+    parser.add_argument("--local", action="store_true",
+        help="use this checkout/bundle instead of the selected release for this invocation")
+    parser.add_argument("args", nargs=argparse.REMAINDER, metavar="COMMAND",
+        help="Compose command and arguments, or upgrade (see examples below)")
     args = parser.parse_args()
     args.config = args.config.resolve()
     try:
