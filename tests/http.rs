@@ -316,26 +316,26 @@ async fn write_permissions_are_checked_before_arguments_or_backend_access() {
             Some(TOKEN),
         )
         .await;
-        for name in [
-            "mail_create_draft",
-            "mail_update_draft",
-            "mail_send",
-            "mail_set_read_state",
-            "mail_set_starred",
-            "mail_move",
-            "mail_update_labels",
+        for (name, permitted) in [
+            ("mail_create_draft", permissions.write),
+            ("mail_update_draft", permissions.write),
+            ("mail_send", permissions.send),
+            ("mail_set_read_state", permissions.read_state),
+            ("mail_set_starred", permissions.write),
+            ("mail_move", permissions.write),
+            ("mail_update_labels", permissions.write),
         ] {
             let listed = listing["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|t| t["name"] == name);
-            assert_eq!(listed, permissions.allows(name));
+            assert_eq!(listed, permitted);
             // Deliberately malformed input must never be parsed by an unauthorized write.
             let response=json_response(app.clone(),json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{"unknown":"value"}}}),Some(TOKEN)).await;
             assert_eq!(
                 response["result"]["structuredContent"]["code"],
-                if permissions.allows(name) {
+                if permitted {
                     "invalid_arguments"
                 } else {
                     "permission_denied"
@@ -343,4 +343,12 @@ async fn write_permissions_are_checked_before_arguments_or_backend_access() {
             );
         }
     }
+    assert!(
+        !Permissions {
+            write: true,
+            read_state: true,
+            send: true,
+        }
+        .allows("mail_unknown")
+    );
 }

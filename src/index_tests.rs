@@ -441,7 +441,56 @@ async fn cancelled_caller_keeps_writer_lock_until_blocking_work_finishes() {
 }
 
 #[tokio::test]
-async fn writes_invalidate_affected_content_and_every_candidate_snapshot() {
+async fn cancelled_queued_work_cannot_recreate_a_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker = tokio::spawn({
+        let index = index.clone();
+        async move {
+            index
+                .run(move |_, _| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    entered_rx.await.unwrap();
+    let queued = tokio::spawn({
+        let index = index.clone();
+        async move { index.prepare_folder("INBOX".into(), 7, 1, 1).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while index.queue.available_permits() != index.config.queue_capacity - 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    queued.abort();
+    assert!(queued.await.unwrap_err().is_cancelled());
+    release_tx.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while index.queue.available_permits() != index.config.queue_capacity {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        index.fresh_boundary("INBOX".into(), 7).await,
+        Err(MailError::IndexUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn writes_invalidate_only_affected_content_and_snapshots() {
     let root = tempfile::tempdir().unwrap();
     let index = Index::open(configuration(root.path()), "owner".into())
         .await
@@ -457,12 +506,36 @@ async fn writes_invalidate_affected_content_and_every_candidate_snapshot() {
         .snapshot("INBOX".into(), 7, "filter".into(), "marker".into())
         .await
         .unwrap();
+    let drafts = index
+        .snapshot("Drafts".into(), 7, "filter".into(), "marker".into())
+        .await
+        .unwrap();
     index.invalidate(vec!["Drafts".into()]).await.unwrap();
+    let page = index
+        .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
     assert!(matches!(
         index
-            .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+            .page(drafts, "Drafts".into(), 7, "filter".into(), 0, 10)
             .await,
         Err(MailError::CursorExpired)
+    ));
+    // Work fetched before invalidation cannot restore documents or checkpoints.
+    assert!(matches!(
+        index
+            .put("Drafts".into(), 7, document(1, "stale content"))
+            .await,
+        Err(MailError::IndexUnavailable)
+    ));
+    assert!(matches!(
+        index.failed("Drafts".into(), 7, 1).await,
+        Err(MailError::IndexUnavailable)
+    ));
+    assert!(matches!(
+        index.finish_range("Drafts".into(), 7, 1, 1, vec![1]).await,
+        Err(MailError::IndexUnavailable)
     ));
     let remaining = index
         .run(|db, _| {

@@ -162,6 +162,14 @@ impl fmt::Display for AuthConfigError {
 }
 impl std::error::Error for AuthConfigError {}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capability {
+    Read,
+    Write,
+    ReadState,
+    Send,
+}
+
 /// Independent server capabilities; client approval prompts are a separate policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -187,12 +195,14 @@ impl Permissions {
         }
     }
     pub fn allows(&self, tool: &str) -> bool {
-        match tool {
-            "mail_send" => self.send,
-            "mail_set_read_state" => self.read_state,
-            "mail_create_draft" | "mail_update_draft" | "mail_set_starred" | "mail_move"
-            | "mail_update_labels" => self.write,
-            _ => true,
+        crate::mcp::tool_spec(tool).is_some_and(|spec| self.permits(spec.capability))
+    }
+    pub(crate) fn permits(&self, capability: Capability) -> bool {
+        match capability {
+            Capability::Read => true,
+            Capability::Write => self.write,
+            Capability::ReadState => self.read_state,
+            Capability::Send => self.send,
         }
     }
     pub fn any(self) -> bool {

@@ -20,6 +20,7 @@ const STRUCTURE: &str = "(((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \
 
 struct State {
     commands: Mutex<Vec<String>>,
+    inbox_only: AtomicBool,
     generation: AtomicU32,
     next_uid: AtomicU32,
     vanish: AtomicU32,
@@ -91,6 +92,7 @@ impl Fixture {
         .unwrap();
         let state = Arc::new(State {
             commands: Mutex::new(Vec::new()),
+            inbox_only: AtomicBool::new(false),
             generation: AtomicU32::new(7),
             next_uid: AtomicU32::new(43),
             vanish: AtomicU32::new(0),
@@ -201,7 +203,11 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         if command.starts_with("LOGIN ") {
             // Authentication is only possible after the TLS handshake.
         } else if command.starts_with("LIST ") {
-            output.push_str("* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Folders/Caf&AOk-\"\r\n");
+            if state.inbox_only.load(Ordering::SeqCst) {
+                output.push_str("* LIST () \"/\" \"INBOX\"\r\n");
+            } else {
+                output.push_str("* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Folders/Caf&AOk-\"\r\n");
+            }
         } else if command.starts_with("EXAMINE ") {
             output.push_str(&format!(
                 "* {} EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
@@ -1234,4 +1240,103 @@ async fn attachment_tools_and_resources_round_trip_over_authenticated_http() {
             .unwrap();
     assert_eq!(result["error"]["code"], -32602);
     assert_eq!(result["error"]["data"]["code"], "stale_reference");
+}
+
+#[tokio::test]
+async fn indexed_search_deadline_includes_write_gate_wait() {
+    let mut fixture = Fixture::new().await;
+    fixture.adapter.limits.deadline = Duration::from_millis(20);
+    let held = fixture.adapter.write_gate.write().await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.adapter.search(SearchInput {
+            query: Some("synthetic".into()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("search ignored its deadline while waiting for the gate");
+    assert!(matches!(result, Err(MailError::Unavailable)));
+    assert!(fixture.commands().is_empty());
+    drop(held);
+}
+
+#[tokio::test]
+async fn indexer_yields_to_writes_and_does_not_restore_invalidated_content() {
+    let mut fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.state.next_uid.store(5, Ordering::SeqCst);
+    fixture.state.delay.store(true, Ordering::SeqCst);
+    fixture.adapter.limits.deadline = Duration::from_millis(500);
+    let index = crate::index::Index::open(
+        crate::index::IndexConfig {
+            enabled: true,
+            database_file: fixture._dir.path().join("index.db"),
+            key_file: fixture._dir.path().join("index.key"),
+            status_file: fixture._dir.path().join("status.json"),
+            batch_size: 4,
+            batches_per_cycle: 1,
+            ..Default::default()
+        },
+        "test-owner".into(),
+    )
+    .await
+    .unwrap();
+    fixture.adapter = fixture.adapter.clone().with_index(index.clone());
+    let worker = tokio::spawn({
+        let adapter = fixture.adapter.clone();
+        let index = index.clone();
+        async move { adapter.index_cycle(&index).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.state.fetch_started.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // One slow message must not force a write to wait for the rest of the batch.
+    let held = tokio::time::timeout(Duration::from_secs(1), fixture.adapter.write_gate.write())
+        .await
+        .expect("worker held the gate across multiple message deadlines");
+    assert!(!worker.is_finished());
+    index.invalidate(vec!["INBOX".into()]).await.unwrap();
+    drop(held);
+    assert_eq!(worker.await.unwrap(), Err(MailError::IndexUnavailable));
+    assert_eq!(
+        index.known("INBOX".into(), 7, 1, 4).await,
+        Err(MailError::IndexUnavailable)
+    );
+    assert_eq!(fixture.state.fetch_started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progress() {
+    let mut fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.state.next_uid.store(3, Ordering::SeqCst);
+    fixture.state.delay.store(true, Ordering::SeqCst);
+    fixture.adapter.limits.deadline = Duration::from_millis(100);
+    let index = crate::index::Index::open(
+        crate::index::IndexConfig {
+            database_file: fixture._dir.path().join("index.db"),
+            key_file: fixture._dir.path().join("index.key"),
+            status_file: fixture._dir.path().join("status.json"),
+            ..Default::default()
+        },
+        "test-owner".into(),
+    )
+    .await
+    .unwrap();
+    fixture.adapter.index_cycle(&index).await.unwrap();
+    let snapshot = index
+        .snapshot("INBOX".into(), 7, "filter".into(), "synthetic".into())
+        .await
+        .unwrap();
+    let page = index
+        .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.coverage.failed, 2);
+    assert_eq!(page.coverage.pending, 0);
 }

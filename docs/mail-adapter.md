@@ -83,10 +83,15 @@ replacement and label removal are multi-command operations with explicit partial
 results. SMTP authenticates only after the same certificate/name verification.
 [Full write behavior, source evidence and limitations](mail-writes.md)
 
-A shared asynchronous lock serializes local IMAP writes against index cycles and
-indexed searches. Before mutation, affected folders' cached documents/checkpoints
-and all candidate snapshots are invalidated; the existing read-only worker
-repopulates them. Writes can exhaust their deadline while waiting for a long index
-cycle; lowering `index.batches_per_cycle` reduces that wait during backfill. This
-can temporarily reduce search coverage. Live searches and
-reads still validate current Bridge state. Writes work without an index.
+A shared asynchronous lock serializes local IMAP writes against indexed searches
+and each bounded background operation. The worker releases it between message
+fetches and database updates, so a queued write need not wait for a whole indexing
+cycle. Lock waits, semaphore waits and network work share the mail deadline.
+Invalidated folders reject stale background results and checkpoint updates.
+
+Before a content or location mutation, affected folders' cached documents,
+checkpoints and candidate snapshots are invalidated; other folders' snapshots
+remain usable. The worker repopulates affected folders, temporarily reducing their
+search coverage. Read-state changes retain cached text because searches check
+Seen live; star changes invalidate only the Starred view. Live searches and reads
+still validate current Bridge state. Writes work without an index.

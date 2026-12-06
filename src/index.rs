@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -200,6 +201,8 @@ impl Index {
         let config = self.config.clone();
         let timeout = Duration::from_secs(config.operation_timeout_seconds);
         let deadline = Instant::now() + timeout;
+        let cancelled = CancellationToken::new();
+        let _cancel_on_drop = cancelled.clone().drop_guard();
         tokio::time::timeout(
             timeout,
             tokio::task::spawn_blocking(move || {
@@ -208,11 +211,14 @@ impl Index {
                 // Retain the writer lock until it finishes, even if Index is dropped.
                 let _lock = lock;
                 let mut connection = db.lock().map_err(unavailable)?;
-                if Instant::now() >= deadline {
+                if cancelled.is_cancelled() || Instant::now() >= deadline {
                     return Err(MailError::IndexUnavailable);
                 }
                 connection
-                    .progress_handler(1000, Some(move || Instant::now() >= deadline))
+                    .progress_handler(
+                        1000,
+                        Some(move || cancelled.is_cancelled() || Instant::now() >= deadline),
+                    )
                     .map_err(unavailable)?;
                 let result = f(&mut connection, &config);
                 connection
@@ -281,6 +287,7 @@ impl Index {
         high: u32,
     ) -> Result<Vec<u32>, MailError> {
         self.run(move |db, c| {
+            require_folder(db, &folder, generation)?;
             let mut q = db
                 .prepare(
                     "SELECT uid FROM documents
@@ -311,6 +318,7 @@ impl Index {
         document: Document,
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
+            require_folder(db, &folder, generation)?;
             db.execute(
                 "INSERT INTO documents(
                      folder,generation,uid,subject,sender,recipients,body,truncated,failed
@@ -342,6 +350,7 @@ impl Index {
         uid: u32,
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
+            require_folder(db, &folder, generation)?;
             db.execute(
                 "INSERT INTO documents(
                      folder,generation,uid,subject,sender,recipients,body,truncated,failed,failed_at
@@ -403,6 +412,7 @@ impl Index {
         fresh: bool,
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
+            require_folder(db, &folder, generation)?;
             let tx = db.transaction().map_err(unavailable)?;
             let old: Vec<u32> = {
                 let mut q = tx
@@ -449,9 +459,9 @@ impl Index {
     pub(crate) async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
         self.run(move |db, _| {
             let tx = db.transaction().map_err(unavailable)?;
-            tx.execute("DELETE FROM sessions", [])
-                .map_err(unavailable)?;
             for folder in folders {
+                tx.execute("DELETE FROM sessions WHERE folder=?", [&folder])
+                    .map_err(unavailable)?;
                 tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
                     .map_err(unavailable)?;
                 tx.execute("DELETE FROM folders WHERE name=?", [&folder])
@@ -653,6 +663,23 @@ impl Index {
         result
     }
 }
+// A worker can yield to writes between messages. Missing or replaced folders
+// invalidate its pending work, including blocking SQL queued before cancellation.
+fn require_folder(db: &Connection, folder: &str, generation: u32) -> Result<(), MailError> {
+    let present: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE name=? AND generation=?)",
+            params![folder, generation],
+            |row| row.get(0),
+        )
+        .map_err(unavailable)?;
+    if present {
+        Ok(())
+    } else {
+        Err(MailError::IndexUnavailable)
+    }
+}
+
 fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError> {
     let (indexed, truncated, failed): (i64, i64, i64) = db
         .query_row(

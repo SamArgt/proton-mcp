@@ -39,7 +39,10 @@ Call `mail_read` with `draft: true` to obtain a complete `content` object,
 composition content. Ordinary `mail_read` remains the bounded preview API.
 Only single-part plain-text drafts from the configured sender are supported.
 Attachments, rich text, display-name addresses, reply/thread headers, unsupported
-flags, duplicate composition headers, non-UTF-8/ASCII charsets and decoding problems are rejected to avoid silently discarding them.
+flags, duplicate composition headers, non-UTF-8/ASCII body charsets and decoding
+problems are rejected to avoid silently discarding them. Valid Unicode, including
+a literal replacement character (`�`), is preserved; malformed UTF-8 bytes are
+rejected instead of being silently replaced.
 
 `mail_update_draft` checks the current revision, preserves omitted fields and the
 star, appends the replacement, verifies its complete content, then moves the old
@@ -110,6 +113,9 @@ resend. This reduces duplicate sends; it does not promise exactly-once delivery.
 
 `write.receipt_directory` is private to MCP (0700; files 0600) with an exclusive
 process lock. Compose mounts the separate `send-receipts` volume only in MCP.
+Compose requires `/var/lib/proton-mcp/sends`; standalone deployments may configure
+another private writable path. Include receipts and their matching reference key
+in [stopped-stack backups](deployment.md#recovery-and-backups).
 The configured `max_receipts` cap blocks new sends without evicting old records.
 Storage failure prevents new sends; a failure to persist an SMTP outcome reports
 unknown. Restart and search-index rebuild retain receipts. Do not delete this

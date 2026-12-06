@@ -119,22 +119,78 @@ pub(super) fn decode(
     if addresses(msg.from())? != vec![sender.to_owned()] {
         return Err(fail);
     }
-    let body = msg.body_text(0).ok_or(fail)?;
-    if body.contains('\u{fffd}') {
+    let part = &msg.parts[0];
+    let headers = raw.get(..part.offset_body as usize).ok_or(fail)?;
+    let transfer = raw
+        .get(part.offset_body as usize..part.offset_end as usize)
+        .ok_or(fail)?;
+    let (body, charset) =
+        super::attachment::decode(headers, transfer, limits.message_bytes).map_err(|_| fail)?;
+    if charset
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("us-ascii"))
+        && !body.is_ascii()
+    {
         return Err(fail);
     }
+    // Validate bytes, not the presence of U+FFFD: that character can be intentional.
+    let body = String::from_utf8(body).map_err(|_| fail)?;
     let content = DraftContent {
         to: addresses(msg.to())?,
         cc: addresses(msg.cc())?,
         bcc: addresses(msg.bcc())?,
         subject: msg.subject().unwrap_or_default().into(),
-        body: body.into_owned(),
+        body,
     };
     if content.subject.contains('\u{fffd}') {
-        return Err(fail);
+        validate_unicode_subject(msg.header_raw("Subject").ok_or(fail)?)?;
     }
     content.validate(limits, false).map_err(|_| fail)?;
     Ok(content)
+}
+
+/// When the permissive header parser reports U+FFFD, verify the original UTF-8
+/// encoded words so actual corruption remains unsupported. Other subjects keep
+/// the parser's existing charset support and folding behavior.
+fn validate_unicode_subject(mut raw: &str) -> Result<(), MailError> {
+    let fail = MailError::UnsupportedOperation;
+    while let Some((_, rest)) = raw.split_once("=?") {
+        let Some((word, tail)) = rest.split_once("?=") else {
+            break;
+        };
+        let mut fields = word.splitn(3, '?');
+        let charset = fields.next().ok_or(fail)?;
+        let encoding = fields.next().ok_or(fail)?;
+        let data = fields.next().ok_or(fail)?;
+        let (header, data) = match encoding {
+            "b" | "B" => (
+                b"Content-Transfer-Encoding: base64\r\n\r\n".as_slice(),
+                data.to_owned(),
+            ),
+            "q" | "Q" => (
+                b"Content-Transfer-Encoding: quoted-printable\r\n\r\n".as_slice(),
+                data.replace('_', " "),
+            ),
+            _ => return Err(fail),
+        };
+        let (decoded, _) =
+            super::attachment::decode(header, data.as_bytes(), raw.len()).map_err(|_| fail)?;
+        match charset
+            .split('*')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "utf-8" | "utf8" => {
+                std::str::from_utf8(&decoded).map_err(|_| fail)?;
+            }
+            "us-ascii" | "ascii" if decoded.is_ascii() => (),
+            _ => return Err(fail),
+        }
+        raw = tail;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,6 +216,57 @@ mod tests {
         let mut bad = c.clone();
         bad.subject = "Hello\r\nBcc: other@example.org".into();
         assert!(bad.validate(&WriteConfig::default(), true).is_err());
+    }
+
+    #[test]
+    fn literal_replacement_characters_and_empty_content_roundtrip() {
+        for text in ["", "A literal � is valid Unicode 📨"] {
+            let content = DraftContent {
+                to: vec!["to@example.org".into()],
+                cc: vec![],
+                bcc: vec![],
+                subject: text.into(),
+                body: text.into(),
+            };
+            let raw = encode(&content, "me@example.org", "test", true);
+            assert_eq!(
+                decode(&raw, &WriteConfig::default(), "me@example.org").unwrap(),
+                content
+            );
+        }
+        for subject in ["A literal �", "=?UTF-8?Q?A_literal_=EF=BF=BD?="] {
+            let raw = format!(
+                "From: me@example.org\r\nSubject: {subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nA literal �"
+            );
+            let content =
+                decode(raw.as_bytes(), &WriteConfig::default(), "me@example.org").unwrap();
+            assert_eq!(content.subject, "A literal �");
+            assert_eq!(content.body, "A literal �");
+        }
+    }
+
+    #[test]
+    fn corrupted_text_still_cannot_be_edited() {
+        for (subject, charset, encoding, body) in [
+            ("Synthetic", "utf-8", "base64", "/w=="),
+            ("Synthetic", "utf-8", "quoted-printable", "=FF"),
+            ("Synthetic", "us-ascii", "base64", "77+9"),
+            ("=?UTF-8?B?/w==?=", "utf-8", "base64", "Ym9keQ=="),
+            ("=?UTF-8?Q?=FF?=", "utf-8", "base64", "Ym9keQ=="),
+        ] {
+            let raw = format!(
+                "From: me@example.org\r\nSubject: {subject}\r\nContent-Type: text/plain; charset={charset}\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n{body}"
+            );
+            assert_eq!(
+                decode(raw.as_bytes(), &WriteConfig::default(), "me@example.org"),
+                Err(MailError::UnsupportedOperation)
+            );
+        }
+        let raw = b"From: me@example.org\r\nSubject: \xff\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbody";
+        assert_eq!(
+            decode(raw, &WriteConfig::default(), "me@example.org"),
+            Err(MailError::UnsupportedOperation)
+        );
     }
 }
 

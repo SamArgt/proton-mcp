@@ -35,6 +35,8 @@ address automatically. Both Bridge listeners stay private to the shared network
 namespace.
 
 Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
+The renderer rejects any other `write.receipt_directory`; omitted settings use
+this default. Standalone deployments can choose another private writable directory.
 Retain it across restarts and index rebuilds. It stores pending/completed outcomes
 without mail content. If full, new sends stop; no receipts are silently evicted.
 An explicit reset loses duplicate protection. Never reset it as part of ordinary
@@ -122,6 +124,7 @@ The complete checked-in parameter inventory is [config.example.toml](../deploy/c
 | `[deployment]` | Route, container images, host ports, project and tunnel settings. |
 | `[mail]` | IMAP concurrency/deadline, transfer/parser/MIME limits, search scan/page sizes and reference/input bounds. |
 | `[index]` | Polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
+| `[write]` and `[write.permissions]` | Independent write grants, SMTP/sender settings, content/rate limits and durable send-receipt storage. |
 | `[http]` | MCP request-body limit. |
 | `[auth_limits]` | Token/discovery/key limits, cache lifetime and network/verification timeouts. |
 | `[dashboard]` | Listener/origin/client URL, helper limits, polling and status limits. |
@@ -149,9 +152,16 @@ Stop the stack before backing up these volumes, preserving ownership and permiss
 | `bridge-home` | Proton session, keychain, cache, private certificate key and owner binding. |
 | `guided-mail` | Published IMAP credential and public certificate. |
 | `guided-keys` | Reference key, optional MCP token and separate index key. |
+| `send-receipts` | Pending and completed send outcomes and idempotency bindings. Preserve with the matching reference key and account. |
 | `mail-index` | Rebuildable encrypted search database. Retain its matching key if backing it up. |
 
 Also save TOML configuration and tunnel secrets. `dashboard-control` holds a disposable socket. `dashboard-token` is a derived static-token copy. `index-status` contains disposable counts/status only. `python3 compose.py down -v` deletes persistent volumes.
+
+Restore send receipts together with the matching `guided-keys` and mailbox state.
+Keep the receipt directory owned by MCP's container UID 10001, mode 0700, with
+files mode 0600. A missing or older receipt backup loses duplicate protection for
+sends absent from that backup; do not retry uncertain submissions with new keys.
+An index rebuild never requires removing receipts. See [durable receipt behavior](mail-writes.md#sending-and-durable-receipts).
 
 ## Cold-restart test
 

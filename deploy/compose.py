@@ -70,6 +70,8 @@ def render(config, path):
         raise ValueError("unsupported Compose runtime paths")
     if config["dashboard"]["socket"] != "/run/bridge-control/control.sock" or config["dashboard"]["token_file"] != config["dashboard_token_file"]:
         raise ValueError("unsupported dashboard paths")
+    if config.get("write", {}).get("receipt_directory", "/var/lib/proton-mcp/sends") != "/var/lib/proton-mcp/sends":
+        raise ValueError("Compose send receipts must use their dedicated volume")
     for value, root in ((config["reference_key_file"], "/etc/proton-mcp"),
                         (config["static_token"]["token_file"], "/etc/proton-mcp"),
                         (config["index"]["key_file"], "/etc/proton-mcp"),

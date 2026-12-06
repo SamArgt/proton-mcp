@@ -143,6 +143,18 @@ def check_compose():
         raise AssertionError("aliased key accepted")
     except ValueError:
         pass
+    for path in ("/var/lib/proton-mcp/custom-sends", "/run/index-status", "/etc/proton-mcp", "relative-sends"):
+        modified = copy.deepcopy(original)
+        modified["write"]["permissions"]["send"] = True
+        modified["write"]["receipt_directory"] = path
+        try:
+            compose.render(modified, example)
+            raise AssertionError("receipt path outside its dedicated volume accepted")
+        except ValueError:
+            pass
+    modified = copy.deepcopy(original)
+    del modified["write"]
+    compose.render(modified, example)  # Omitted settings use the server's default receipt path.
 
 
 def check_migration():

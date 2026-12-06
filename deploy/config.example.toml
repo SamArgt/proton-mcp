@@ -107,7 +107,7 @@ queue_capacity = 8
 [write]
 smtp_address = "127.0.0.1:1025" # Replaced by the guided snapshot in Compose.
 sender = "sender@example.org" # Replaced by the account's first address in Compose.
-receipt_directory = "/var/lib/proton-mcp/sends"
+receipt_directory = "/var/lib/proton-mcp/sends" # Fixed dedicated volume path in Compose.
 max_receipts = 10000
 message_bytes = 32768
 recipients = 50

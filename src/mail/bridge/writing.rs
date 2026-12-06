@@ -131,31 +131,6 @@ impl MailAdapter {
         }
         Ok(())
     }
-    async fn folders_checked(&self, session: &mut Connection) -> Result<Vec<String>, MailError> {
-        let names = session
-            .list(None, Some("*"))
-            .await
-            .map_err(unavailable)?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(unavailable)?;
-        if names.len() > self.limits.settings.max_folders {
-            return Err(MailError::Unavailable);
-        }
-        names
-            .into_iter()
-            .filter(|n| !n.attributes().contains(&NameAttribute::NoSelect))
-            .map(|n| {
-                if n.name().len() > self.limits.settings.folder_name_bytes
-                    || n.name().chars().any(char::is_control)
-                {
-                    Err(MailError::Unavailable)
-                } else {
-                    Ok(n.name().to_owned())
-                }
-            })
-            .collect()
-    }
     pub async fn set_read_state(&self, input: ReadStateInput) -> Result<WriteResult, MailError> {
         self.set_flag(
             "mail_set_read_state",
@@ -200,7 +175,11 @@ impl MailAdapter {
                 result.outcome = "unchanged";
                 return Ok(result);
             }
-            self.invalidate(vec![folder]).await?;
+            // Seen is checked live, and neither flag changes cached message text.
+            // Flagged can change membership only in Bridge's Starred view.
+            if flag == "\\Flagged" {
+                self.invalidate(vec!["Starred".into()]).await?;
+            }
             session
                 .uid_store(
                     uid.to_string(),

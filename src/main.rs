@@ -16,7 +16,7 @@ use proton_mcp::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser)]
-#[command(version, about = "Read-only Proton Mail MCP server")]
+#[command(version, about = "Scoped Proton Mail MCP server")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

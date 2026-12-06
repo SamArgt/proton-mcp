@@ -79,7 +79,7 @@ Successfully processed content and scan checkpoints survive normal restarts. New
 
 Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decodes MIME transfer encodings and character sets, selects a representation from multipart alternatives and extracts readable HTML without fetching remote resources. Oversized messages are marked truncated; failures are counted and retried.
 
-Repeated failures stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing uses bounded background work and yields between batches so interactive calls can proceed.
+Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
 
 Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed` and `last_synced_at`. Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
 
@@ -180,12 +180,16 @@ Synthetic database and IMAP tests cover encryption/account binding, encrypted sc
 
 ## Writes and development schema policy
 
-Authorized IMAP writes invalidate affected folder documents/checkpoints and all
-candidate snapshots before mutation while excluding concurrent index cycles and
-indexed searches. The existing worker refreshes those folders; coverage can be
-incomplete until it catches up. No schema change or new migration is needed for
-these write tools. Durable send receipts are separate and must survive an index
-rebuild.
+Authorized content and location writes invalidate affected folder documents,
+checkpoints and candidate snapshots before mutation while excluding concurrent
+index operations and indexed searches. Unrelated snapshots remain usable.
+Read-state changes preserve the cache because Seen is checked live; star changes
+invalidate only the Starred view. Background results and checkpoints cannot be
+stored for a folder invalidated since they were fetched. The existing worker
+refreshes affected folders; coverage can be incomplete until it catches up.
+Indexed search includes lock waits in its mail deadline. No schema change or new
+migration is needed for these write tools. Durable send receipts are separate and
+must survive an index rebuild.
 
 During current development, future disposable-index schema edits may update the
 development schema directly with an explicitly requested cache rebuild. New

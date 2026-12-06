@@ -1,4 +1,4 @@
-//! Read-only Proton Mail MCP service.
+//! Scoped Proton Mail MCP service with side-effect-free reads and opt-in writes.
 pub mod auth;
 pub mod config;
 pub mod index;

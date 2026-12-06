@@ -194,10 +194,14 @@ impl TestPeer {
                         .unwrap();
                     let mut raw = vec![0; len + 2];
                     stream.read_exact(&mut raw).await.unwrap();
-                    let parsed =
-                        compose::decode(&raw[..len], &WriteConfig::default(), "me@example.org")
-                            .unwrap();
-                    assert_eq!(parsed.bcc, vec!["hidden@example.org"]);
+                    // The synthetic server must not reuse the client's strict decoder.
+                    let parsed = mail_parser::MessageParser::default()
+                        .parse(&raw[..len])
+                        .unwrap();
+                    assert_eq!(
+                        parsed.bcc().unwrap().first().unwrap().address(),
+                        Some("hidden@example.org")
+                    );
                 }
                 stream
                     .get_mut()
@@ -473,7 +477,7 @@ async fn draft_revision_conflicts_and_unread_replacement_reject_before_append() 
 async fn replacement_is_verified_before_old_draft_moves_to_trash() {
     let old = compose::encode(&content(), "me@example.org", "old", true);
     let mut updated = content();
-    updated.body = "Changed body".into();
+    updated.body = "Changed body with a literal �".into();
     let new = compose::encode(&updated, "me@example.org", "new", true);
     let peer = TestPeer::new(
         vec![
@@ -779,4 +783,124 @@ async fn receipt_persistence_failure_prevents_smtp_access() {
     assert_eq!(result.unwrap_err(), MailError::ReceiptUnavailable);
     assert!(!peer.task.is_finished());
     peer.task.abort();
+}
+
+#[tokio::test]
+async fn created_drafts_with_literal_replacement_characters_are_verified() {
+    let mut value = content();
+    value.subject = "A literal � in the subject".into();
+    value.body = "A literal � in the body".into();
+    let raw = compose::encode(&value, "me@example.org", "synthetic", true);
+    let peer = TestPeer::new(
+        vec![
+            caps(),
+            folders(),
+            append(),
+            select("EXAMINE \"Drafts\""),
+            draft_fetch(2, &raw, true),
+        ],
+        false,
+        permissions(),
+    )
+    .await;
+    let result = peer.adapter.create_draft(value).await.unwrap();
+    assert_eq!(result.outcome, "applied");
+    assert!(result.revision.is_some());
+    assert!(
+        peer.task
+            .await
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("APPEND"))
+    );
+}
+
+#[tokio::test]
+async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
+    for starred in [false, true] {
+        let mut peer = TestPeer::new(
+            vec![
+                select("SELECT \"INBOX\""),
+                flags(1, ""),
+                ok(if starred {
+                    "UID STORE 1 +FLAGS.SILENT (\\Flagged)"
+                } else {
+                    "UID STORE 1 +FLAGS.SILENT (\\Seen)"
+                }),
+            ],
+            false,
+            permissions(),
+        )
+        .await;
+        let index = crate::index::Index::open(
+            crate::index::IndexConfig {
+                database_file: peer._dir.path().join("index.db"),
+                key_file: peer._dir.path().join("index.key"),
+                status_file: peer._dir.path().join("status.json"),
+                ..Default::default()
+            },
+            "owner".into(),
+        )
+        .await
+        .unwrap();
+        let mut snapshots = Vec::new();
+        for folder in ["INBOX", "Starred"] {
+            index.prepare_folder(folder.into(), 7, 1, 1).await.unwrap();
+            index
+                .put(
+                    folder.into(),
+                    7,
+                    crate::index::Document {
+                        uid: 1,
+                        subject: "synthetic".into(),
+                        sender: "me@example.org".into(),
+                        recipients: String::new(),
+                        body: "marker".into(),
+                        truncated: false,
+                    },
+                )
+                .await
+                .unwrap();
+            snapshots.push(
+                index
+                    .snapshot(folder.into(), 7, "filter".into(), "marker".into())
+                    .await
+                    .unwrap(),
+            );
+        }
+        peer.adapter = peer.adapter.clone().with_index(index.clone());
+        let reference = peer.reference("INBOX", 1);
+        if starred {
+            peer.adapter
+                .set_starred(StarredInput {
+                    message_ref: reference,
+                    starred: true,
+                })
+                .await
+                .unwrap();
+        } else {
+            peer.adapter
+                .set_read_state(ReadStateInput {
+                    message_ref: reference,
+                    read: true,
+                })
+                .await
+                .unwrap();
+        }
+        let inbox = index
+            .page(snapshots[0], "INBOX".into(), 7, "filter".into(), 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(inbox.coverage.indexed, 1);
+        assert_eq!(inbox.items[0].snippet, "marker");
+        let star = index
+            .page(snapshots[1], "Starred".into(), 7, "filter".into(), 0, 10)
+            .await;
+        if starred {
+            assert!(matches!(star, Err(MailError::CursorExpired)));
+        } else {
+            assert_eq!(star.unwrap().coverage.indexed, 1);
+        }
+        peer.task.await.unwrap();
+    }
 }

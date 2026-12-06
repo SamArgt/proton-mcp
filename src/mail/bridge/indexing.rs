@@ -27,15 +27,33 @@ impl MailAdapter {
         }
     }
 
+    // Keep the lock before the semaphore everywhere. Starting this deadline
+    // first also bounds searches queued behind a writer.
+    async fn index_read<T>(
+        &self,
+        future: impl Future<Output = Result<T, MailError>>,
+    ) -> Result<T, MailError> {
+        tokio::time::timeout(self.limits.deadline, async {
+            let _guard = self.write_gate.read().await;
+            future.await
+        })
+        .await
+        .map_err(|_| MailError::Unavailable)?
+    }
+
     pub(crate) async fn index_cycle(&self, index: &Arc<Index>) -> Result<(), MailError> {
-        let _guard = self.write_gate.read().await;
-        let folders = self.list_folders().await?;
-        let names = folders
-            .folders
-            .iter()
-            .map(|f| self.references.folder(Some(&f.folder_ref)))
-            .collect::<Result<Vec<_>, _>>()?;
-        index.prune_folders(names.clone()).await?;
+        let names = self
+            .index_read(async {
+                let folders = self.list_folders().await?;
+                let names = folders
+                    .folders
+                    .iter()
+                    .map(|f| self.references.folder(Some(&f.folder_ref)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                index.prune_folders(names.clone()).await?;
+                Ok(names)
+            })
+            .await?;
         let mut failure = None;
         for folder in names {
             if let Err(error) = self.index_folder(index, folder).await {
@@ -46,34 +64,38 @@ impl MailAdapter {
     }
 
     async fn index_folder(&self, index: &Arc<Index>, folder: String) -> Result<(), MailError> {
-        let (generation, upper, exists) = self
-            .bounded(async {
-                let mut session = self.connect().await?;
-                let mailbox = session.examine(&folder).await.map_err(unavailable)?;
-                Ok((
-                    mailbox
-                        .uid_validity
-                        .filter(|g| *g > 0)
-                        .ok_or(MailError::Unavailable)?,
-                    mailbox
-                        .uid_next
-                        .ok_or(MailError::Unavailable)?
-                        .saturating_sub(1),
-                    mailbox.exists,
-                ))
+        let (generation, upper, mut next, mut fresh) = self
+            .index_read(async {
+                let (generation, upper, exists) = self
+                    .bounded(async {
+                        let mut session = self.connect().await?;
+                        let mailbox = session.examine(&folder).await.map_err(unavailable)?;
+                        Ok((
+                            mailbox
+                                .uid_validity
+                                .filter(|g| *g > 0)
+                                .ok_or(MailError::Unavailable)?,
+                            mailbox
+                                .uid_next
+                                .ok_or(MailError::Unavailable)?
+                                .saturating_sub(1),
+                            mailbox.exists,
+                        ))
+                    })
+                    .await?;
+                let next = index
+                    .prepare_folder(folder.clone(), generation, upper, exists)
+                    .await?;
+                if exists == 0 {
+                    index
+                        .finish_range(folder.clone(), generation, 1, u32::MAX, Vec::new())
+                        .await?;
+                    return Ok((generation, upper, 0, upper));
+                }
+                let fresh = index.fresh_boundary(folder.clone(), generation).await?;
+                Ok((generation, upper, next, fresh))
             })
             .await?;
-        let mut next = index
-            .prepare_folder(folder.clone(), generation, upper, exists)
-            .await?;
-        if exists == 0 {
-            // A successfully examined empty folder is complete, including stale stored rows.
-            index
-                .finish_range(folder.clone(), generation, 1, u32::MAX, Vec::new())
-                .await?;
-            return Ok(());
-        }
-        let mut fresh = index.fresh_boundary(folder.clone(), generation).await?;
         // Fresh arrivals get a separate bounded pass, without resetting historical progress.
         for _ in 0..index.config.batches_per_cycle {
             if fresh >= upper {
@@ -84,8 +106,7 @@ impl MailAdapter {
             let uids = self
                 .index_range(index, &folder, generation, low, high)
                 .await?;
-            index
-                .finish_fresh_range(folder.clone(), generation, low, high, uids)
+            self.index_read(index.finish_fresh_range(folder.clone(), generation, low, high, uids))
                 .await?;
             fresh = high;
         }
@@ -97,8 +118,7 @@ impl MailAdapter {
             let uids = self
                 .index_range(index, &folder, generation, low, next)
                 .await?;
-            index
-                .finish_range(folder.clone(), generation, low, next, uids)
+            self.index_read(index.finish_range(folder.clone(), generation, low, next, uids))
                 .await?;
             next = low.saturating_sub(1);
             index.publish_status(false).await?;
@@ -113,23 +133,28 @@ impl MailAdapter {
         low: u32,
         high: u32,
     ) -> Result<Vec<u32>, MailError> {
-        let uids = self
-            .bounded(async {
-                let mut session = self.connect().await?;
-                check_generation(&mut session, folder, generation).await?;
-                let mut uids: Vec<_> = session
-                    .uid_search(format!("UID {low}:{high}"))
-                    .await
-                    .map_err(unavailable)?
-                    .into_iter()
-                    .filter(|u| *u >= low && *u <= high)
-                    .collect();
-                uids.sort_unstable_by(|a, b| b.cmp(a));
-                Ok(uids)
+        let (uids, known) = self
+            .index_read(async {
+                let uids = self
+                    .bounded(async {
+                        let mut session = self.connect().await?;
+                        check_generation(&mut session, folder, generation).await?;
+                        let mut uids: Vec<_> = session
+                            .uid_search(format!("UID {low}:{high}"))
+                            .await
+                            .map_err(unavailable)?
+                            .into_iter()
+                            .filter(|u| *u >= low && *u <= high)
+                            .collect();
+                        uids.sort_unstable_by(|a, b| b.cmp(a));
+                        Ok(uids)
+                    })
+                    .await?;
+                let known = index
+                    .known(folder.to_owned(), generation, low, high)
+                    .await?;
+                Ok((uids, known))
             })
-            .await?;
-        let known = index
-            .known(folder.to_owned(), generation, low, high)
             .await?;
         let known: std::collections::HashSet<_> = known.into_iter().collect();
         let mut consecutive_failures = 0;
@@ -137,17 +162,36 @@ impl MailAdapter {
             if known.contains(uid) {
                 continue;
             }
-            match self.index_document(folder, generation, *uid, index).await {
+            let document = self
+                .index_read(async {
+                    // A write may have invalidated this folder since enumeration.
+                    index.fresh_boundary(folder.to_owned(), generation).await?;
+                    self.index_document(folder, generation, *uid, index).await
+                })
+                .await;
+            // Commit separately so even a timed-out extraction can be recorded.
+            // Each SQL update verifies the folder still exists: a write between
+            // extraction and commit must not let stale work repopulate its cache.
+            let succeeded = match document {
                 Ok(document) => {
-                    index.put(folder.to_owned(), generation, document).await?;
-                    consecutive_failures = 0;
+                    self.index_read(index.put(folder.to_owned(), generation, document))
+                        .await?;
+                    true
                 }
-                Err(MailError::StaleReference) => return Err(MailError::StaleReference),
+                Err(error @ (MailError::StaleReference | MailError::IndexUnavailable)) => {
+                    return Err(error);
+                }
                 Err(_) => {
-                    index.failed(folder.to_owned(), generation, *uid).await?;
-                    consecutive_failures += 1;
+                    self.index_read(index.failed(folder.to_owned(), generation, *uid))
+                        .await?;
+                    false
                 }
-            }
+            };
+            consecutive_failures = if succeeded {
+                0
+            } else {
+                consecutive_failures + 1
+            };
             index.publish_status(consecutive_failures > 0).await?;
             if consecutive_failures >= index.config.max_consecutive_failures {
                 return Err(MailError::Unavailable);
@@ -233,7 +277,12 @@ impl MailAdapter {
     }
 
     pub(super) async fn search_index(&self, input: SearchInput) -> Result<SearchResult, MailError> {
-        let _guard = self.write_gate.read().await;
+        // Keep the large IMAP future out of each enclosing HTTP dispatch frame.
+        self.index_read(Box::pin(self.search_index_locked(input)))
+            .await
+    }
+
+    async fn search_index_locked(&self, input: SearchInput) -> Result<SearchResult, MailError> {
         let index = self.index.as_ref().ok_or(MailError::IndexUnavailable)?;
         let folder = self.references.folder(input.folder_ref.as_deref())?;
         let (filters, _, limit) = search_filters_configured(&input, &self.limits.settings)?;

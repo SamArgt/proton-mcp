@@ -186,39 +186,47 @@ impl MailAdapter {
         .map_err(|_| MailError::Unavailable)
     }
 
+    async fn folders_checked(&self, session: &mut Connection) -> Result<Vec<String>, MailError> {
+        let names = session
+            .list(Some(""), Some("*"))
+            .await
+            .map_err(unavailable)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(unavailable)?;
+        if names.len() > self.limits.settings.max_folders {
+            return Err(MailError::Unavailable);
+        }
+        names
+            .into_iter()
+            .filter(|n| !n.attributes().contains(&NameAttribute::NoSelect))
+            .map(|n| {
+                if n.name().len() > self.limits.settings.folder_name_bytes
+                    || n.name().chars().any(char::is_control)
+                {
+                    Err(MailError::Unavailable)
+                } else {
+                    Ok(n.name().to_owned())
+                }
+            })
+            .collect()
+    }
     pub async fn list_folders(&self) -> Result<Folders, MailError> {
         self.bounded(async {
             let mut session = self.connect().await?;
-            let names = session
-                .list(Some(""), Some("*"))
-                .await
-                .map_err(unavailable)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(unavailable)?;
-            if names.len() > self.limits.settings.max_folders {
-                return Err(MailError::Unavailable);
-            }
-            let mut folders = Vec::new();
-            for name in names {
-                if name.attributes().contains(&NameAttribute::NoSelect) {
-                    continue;
-                }
-                if name.name().len() > self.limits.settings.folder_name_bytes
-                    || name.name().contains(['\0', '\r', '\n'])
-                {
-                    return Err(MailError::Unavailable);
-                }
-                let (kind, role) = writing::folder_kind(name.name());
-                folders.push(Folder {
-                    kind,
-                    role,
-                    folder_ref: self.references.sign(Reference::Folder {
-                        folder: name.name().into(),
-                    }),
-                    name: decode_folder(name.name())?,
-                });
-            }
+            let names = self.folders_checked(&mut session).await?;
+            let folders = names
+                .into_iter()
+                .map(|name| {
+                    let (kind, role) = writing::folder_kind(&name);
+                    Ok(Folder {
+                        kind,
+                        role,
+                        name: decode_folder(&name)?,
+                        folder_ref: self.references.sign(Reference::Folder { folder: name }),
+                    })
+                })
+                .collect::<Result<Vec<_>, MailError>>()?;
             Ok(Folders { folders })
         })
         .await
