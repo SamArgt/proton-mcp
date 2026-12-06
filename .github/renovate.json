@@ -49,9 +49,10 @@
     {
       "customType": "regex",
       "description": "Track the tunnel image shipped with every stack release",
-      "managerFilePatterns": ["/^deploy/release\\.json$/"],
+      "managerFilePatterns": ["/^deploy/release\\.json$/", "/^deploy/kubernetes/components/tunnel/kustomization\\.yaml$/"],
       "matchStrings": [
-        "(?<depName>ghcr\\.io/openai/tunnel-client):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+        "(?<depName>ghcr\\.io/openai/tunnel-client):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "\"newName\":\\s*\"(?<depName>ghcr\\.io/openai/tunnel-client)\",\\s*\"newTag\":\\s*\"(?<currentValue>v[0-9.]+)\",\\s*\"digest\":\\s*\"(?<currentDigest>sha256:[a-f0-9]{64})\""
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker"

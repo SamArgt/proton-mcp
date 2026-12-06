@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: proton-mcp
+spec:
+  template:
+    spec:
+      containers:
+        - name: tunnel-client
+          image: ghcr.io/openai/tunnel-client
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              trap 'exit 0' TERM INT
+              url=$(cat /run/tunnel-generated/health-url)
+              until wget -q -T 2 -O /dev/null "$url"; do
+                sleep 2 & wait $!
+              done
+              exec /usr/bin/tunnel-client run --config /run/tunnel-generated/config.yaml
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: tunnel-generated
+              mountPath: /run/tunnel-generated
+              readOnly: true
+            - name: tunnel-secrets
+              mountPath: /run/tunnel-secrets
+              readOnly: true
+            - name: tunnel-tmp
+              mountPath: /tmp
+      volumes:
+        - name: tunnel-generated
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tunnel-secrets
+          secret:
+            secretName: proton-mcp-tunnel
+            defaultMode: 288
+        - name: tunnel-tmp
+          emptyDir:
+            sizeLimit: 32Mi

@@ -21,7 +21,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(paths), {path + "**" if path.endswith("/") else path for path in STACK_PATHS})
 
     def test_docs_and_nonimage_configuration_do_not_build_images(self):
-        for path in ("docs/deployment.md", "deploy/compose.py", "deploy/config.example.toml",
+        for path in ("docs/deployment.md", "deploy/compose/compose.py", "deploy/config.example.toml",
                      "package.json", "package-lock.json"):
             with self.subTest(path=path):
                 result = classify([path])
@@ -136,8 +136,8 @@ class GitTests(unittest.TestCase):
 
     def test_each_component_and_deployment_input_releases_the_stack(self):
         release = self.release()
-        for path in ("src/main.rs", "deploy/bridge/Dockerfile", "deploy/compose.py",
-                     "deploy/upgrade.py", "deploy/config.example.toml",
+        for path in ("src/main.rs", "deploy/bridge/Dockerfile", "deploy/compose/compose.py",
+                     "deploy/compose/upgrade.py", "deploy/config.example.toml",
                      ".github/actions/build-image/action.yml", ".github/scripts/package_release.py"):
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)

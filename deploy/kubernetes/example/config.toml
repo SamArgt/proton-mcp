@@ -1,0 +1,54 @@
+# Application settings only. Images, namespace, storage and resources are Kustomize settings.
+# See deploy/config.example.toml for the full inventory of optional limits.
+auth_mode = "static-token" # static-token, oauth, or none (read-only)
+listen_addr = "0.0.0.0:8765" # Set 127.0.0.1:8765 when enabling the tunnel component.
+mailbox_owner = "personal"
+guided_mailbox = "/run/guided-mail"
+reference_key_file = "/etc/proton-mcp/reference-key"
+dashboard_token_file = "/run/dashboard-token/mcp-token"
+allowed_hosts = ["localhost", "127.0.0.1", "::1", "proton-mcp", "proton-mcp.proton-mcp.svc.cluster.local"]
+allowed_origins = []
+
+[deployment]
+route = "direct" # Enable components/tunnel in kustomization.yaml for tunnel.
+tunnel_id = "tunnel_your_id"
+tunnel_health_listen_addr = "127.0.0.1:8080"
+oauth_trusted_origins = "https://auth.example.com"
+
+# Replaced by the helper's published snapshot; never put Bridge credentials here.
+[bridge]
+address = "127.0.0.1:1143"
+tls_server_name = "127.0.0.1"
+certificate_file = "/run/guided-mail/cert.pem"
+credential_file = "/run/guided-mail/credential.toml"
+
+[static_token]
+token_file = "/etc/proton-mcp/mcp-token"
+
+# Configure these only when selecting OAuth.
+[oauth]
+issuer = "https://auth.example.com"
+subject = "example-owner"
+resource = "https://proton.example.com/mcp"
+metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
+
+[dashboard]
+listen_addr = "0.0.0.0:8766"
+origin = "http://127.0.0.1:8766"
+mcp_url = "http://127.0.0.1:8765/mcp"
+socket = "/run/bridge-control/control.sock"
+token_file = "/run/dashboard-token/mcp-token"
+
+[index]
+enabled = false
+database_file = "/var/lib/proton-mcp/index/search.db"
+key_file = "/etc/proton-mcp/index-key"
+status_file = "/run/index-status/status.json"
+
+[write]
+receipt_directory = "/var/lib/proton-mcp/sends"
+
+[write.permissions]
+write = false
+read_state = false
+send = false

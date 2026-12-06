@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: proton-mcp
+resources:
+- ../base
+configMapGenerator:
+- name: proton-mcp-config
+  files:
+  - config.toml
+
+# Enable with matching deployment.route and listen_addr in config.toml:
+# components:
+#   - ../components/tunnel
+# Customize images, storage and resources here; keep base/ unchanged.

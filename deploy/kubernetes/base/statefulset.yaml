@@ -1,0 +1,326 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: proton-mcp
+spec:
+  serviceName: proton-mcp-headless
+  replicas: 1
+  revisionHistoryLimit: 3
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: proton-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: proton-mcp
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        - name: prepare-bridge-volumes
+          image: proton-bridge:local
+          securityContext:
+            runAsUser: 10002
+            runAsGroup: 10002
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              for root in "$@"; do
+                if [ ! -e "$root/data" ]; then
+                  mkdir -m 700 "$root/data"
+                  chmod u=rwx,go=,ug-s "$root/data"
+                fi
+                test -d "$root/data" && test ! -L "$root/data"
+                test "$(stat -c %u "$root/data")" = "$(id -u)"
+                test "$(stat -c %a "$root/data")" = 700
+              done
+
+              for root in /volumes/guided-mail /volumes/dashboard-control; do
+                if [ ! -e "$root/data" ]; then
+                  mkdir "$root/data"
+                  chgrp 10001 "$root/data"
+                  chmod 2750 "$root/data"
+                fi
+                test -d "$root/data" && test ! -L "$root/data"
+                test "$(stat -c %u:%g:%a "$root/data")" = 10002:10001:2750
+              done
+            - prepare
+            - /volumes/bridge-home
+          volumeMounts:
+            - name: bridge-home
+              mountPath: /volumes/bridge-home
+            - name: guided-mail
+              mountPath: /volumes/guided-mail
+            - name: dashboard-control
+              mountPath: /volumes/dashboard-control
+        - name: prepare-mcp-volumes
+          image: proton-mcp:local
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              umask 077
+              for root in "$@"; do
+                if [ ! -e "$root/data" ]; then
+                  mkdir -m 700 "$root/data"
+                  chmod u=rwx,go=,ug-s "$root/data"
+                fi
+                test -d "$root/data" && test ! -L "$root/data"
+                test "$(stat -c %u "$root/data")" = "$(id -u)"
+                test "$(stat -c %a "$root/data")" = 700
+              done
+            - prepare
+            - /volumes/guided-keys
+            - /volumes/send-receipts
+            - /volumes/mail-index
+            - /volumes/dashboard-token
+            - /volumes/index-status
+          volumeMounts:
+            - name: guided-keys
+              mountPath: /volumes/guided-keys
+            - name: send-receipts
+              mountPath: /volumes/send-receipts
+            - name: mail-index
+              mountPath: /volumes/mail-index
+            - name: dashboard-token
+              mountPath: /volumes/dashboard-token
+            - name: index-status
+              mountPath: /volumes/index-status
+      containers:
+        - name: bridge
+          image: proton-bridge:local
+          args:
+            - --dashboard
+          securityContext:
+            runAsUser: 10002
+            runAsGroup: 10002
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /run/config
+              readOnly: true
+            - name: bridge-home
+              mountPath: /home/bridge
+              subPath: data
+            - name: guided-mail
+              mountPath: /run/guided-mail
+              subPath: data
+            - name: dashboard-control
+              mountPath: /run/bridge-control
+              subPath: data
+            - name: bridge-tmp
+              mountPath: /tmp
+        - name: proton-mcp
+          image: proton-mcp:local
+          args:
+            - serve
+            - --config
+            - /run/config/config.toml
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          ports:
+            - name: mcp
+              containerPort: 8765
+          readinessProbe:
+            exec:
+              command:
+                - proton-mcp
+                - healthcheck
+                - --config
+                - /run/config/config.toml
+                - --target
+                - mcp
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: config
+              mountPath: /run/config
+              readOnly: true
+            - name: guided-keys
+              mountPath: /etc/proton-mcp
+              subPath: data
+            - name: guided-mail
+              mountPath: /run/guided-mail
+              readOnly: true
+              subPath: data
+            - name: dashboard-token
+              mountPath: /run/dashboard-token
+              subPath: data
+            - name: send-receipts
+              mountPath: /var/lib/proton-mcp/sends
+              subPath: data
+            - name: mail-index
+              mountPath: /var/lib/proton-mcp/index
+              subPath: data
+            - name: index-status
+              mountPath: /run/index-status
+              subPath: data
+            - name: mcp-tmp
+              mountPath: /tmp
+        - name: dashboard
+          image: proton-mcp:local
+          args:
+            - dashboard
+            - --config
+            - /run/config/config.toml
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+          ports:
+            - name: dashboard
+              containerPort: 8766
+          readinessProbe:
+            exec:
+              command:
+                - proton-mcp
+                - healthcheck
+                - --config
+                - /run/config/config.toml
+                - --target
+                - dashboard
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command:
+                - proton-mcp
+                - healthcheck
+                - --config
+                - /run/config/config.toml
+                - --target
+                - dashboard
+            periodSeconds: 10
+            timeoutSeconds: 3
+            initialDelaySeconds: 15
+            failureThreshold: 6
+          volumeMounts:
+            - name: config
+              mountPath: /run/config
+              readOnly: true
+            - name: dashboard-control
+              mountPath: /run/bridge-control
+              readOnly: true
+              subPath: data
+            - name: dashboard-token
+              mountPath: /run/dashboard-token
+              readOnly: true
+              subPath: data
+            - name: index-status
+              mountPath: /run/index-status
+              readOnly: true
+              subPath: data
+      volumes:
+        - name: config
+          configMap:
+            name: proton-mcp-config
+        - name: guided-mail
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: dashboard-control
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: dashboard-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: index-status
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: bridge-tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: mcp-tmp
+          emptyDir:
+            sizeLimit: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: bridge-home
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
+    - metadata:
+        name: guided-keys
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: send-receipts
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: mail-index
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 2Gi

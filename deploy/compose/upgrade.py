@@ -16,8 +16,13 @@ import urllib.request
 
 ASSET = "proton-mcp-deploy.tar.gz"
 BUNDLE_FILES = (
-    "compose.py", "upgrade.py", "release.json", "config.example.toml",
+    "compose/compose.py", "compose/upgrade.py", "release.json", "config.example.toml",
     "bridge/guided/settings.py", "images.json",
+    "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
+    "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
+    "kubernetes/components/tunnel/patch.yaml", "kubernetes/components/tunnel/prepare.json",
+    "kubernetes/example/kustomization.yaml",
+    "kubernetes/example/config.toml", "kubernetes/check.py",
 )
 IMAGE_FIELDS = {"mcp_image", "bridge_image", "tunnel_image"}
 TAG = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -64,7 +69,7 @@ def active_root(config):
         raise ValueError("Invalid active release pointer")
     root = state / digest / "deploy"
     manifest(root)
-    if not (root / "compose.py").is_file():
+    if not (root / "compose/compose.py").is_file():
         raise ValueError("Active release launcher is missing")
     return root
 
@@ -138,7 +143,7 @@ def unpack(archive, destination):
 
 
 def render_release(root, config):
-    result = subprocess.run([sys.executable, str(root / "compose.py"), "--local", "--config",
+    result = subprocess.run([sys.executable, str(root / "compose/compose.py"), "--local", "--config",
                              str(config), "--render"], check=True, capture_output=True, text=True)
     return json.loads(result.stdout)
 

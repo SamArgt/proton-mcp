@@ -6,6 +6,7 @@
 
 | Path | Responsibility |
 |---|---|
+| `src/deployment.rs` | Local health probes and init-only preparation of the official tunnel configuration and derived authorization header. |
 | `src/main.rs` | Parse CLI arguments, construct dependencies, start the HTTP listener and manage shutdown. |
 | `src/dashboard/` | Separate Axum command serving the private UI, constrained Bridge operations over a Unix socket and on-demand access to the static MCP token copy. |
 | `src/guided.rs` | Generate persistent MCP keys, publish the dashboard token copy, load the published Bridge snapshot and detect replacement snapshots. |
@@ -24,7 +25,7 @@
 | `src/mail/mime.rs` | Select MIME parts, decode bounded text and extract attachment metadata. |
 | `src/mail/attachment.rs` | Decode original attachment bytes and produce bounded text, image and PDF previews. |
 
-The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited by `http.max_request_body_bytes` (64 KiB by default). Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment.md#direct-route-setup).
+The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited by `http.max_request_body_bytes` (64 KiB by default). Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment-compose.md#direct-route-setup).
 
 Tool input schemas are generated from the Rust input types. The shared generator recursively expresses type unions as `anyOf` branches with one type each, including nullable search filters and draft patch fields in `$defs`. This avoids MCP Inspector's type-array portability warnings while preserving explicit nulls, optional fields and validation constraints. Existing composition rules remain independent constraints; annotation values such as defaults and examples are not rewritten. This schema representation does not establish compatibility with every hosted client.
 
@@ -50,3 +51,9 @@ Authorization is checked before backend access even for tools omitted from
 discovery. Cancellation of writes reports an unknown outcome rather than a
 retryable read error. The receipt store retains pending sends after cancellation.
 [Write contracts](mail-writes.md) · [Client policy](codex-plugin.md#independent-write-approvals)
+
+## Deployment commands
+
+`healthcheck --config PATH --target mcp|dashboard` probes only loopback, without proxy environment variables, redirects, credentials or mailbox access, with a two-second timeout. The dashboard probe sends its configured origin authority as Host and checks the page independently of Bridge. MCP readiness checks `/healthz`; before guided activation there is no listener.
+
+`prepare-tunnel --config PATH --output-dir DIRECTORY` is an init-only command. It validates the tunnel route/listener and selected auth settings, reuses the persistent static token, and atomically writes owner-only native tunnel configuration, a nonsecret health URL and, in static-token mode, a derived bearer header. The output must be separate from persistent state. OAuth/none remove a stale header. JSON serialization is used as valid YAML to avoid interpolating configuration into shell commands. The runtime key is referenced by path and never read by this command.

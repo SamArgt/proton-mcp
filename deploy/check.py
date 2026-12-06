@@ -11,8 +11,10 @@ import copy
 import unittest
 try:
     import tomllib
+    import yaml  # Available to the Kubernetes checker in the same interpreter.
 except ImportError:
-    os.execvp("uv", ["uv", "--cache-dir", "/tmp/proton-mcp-uv-cache", "run", "--python", "3.13", "python", *sys.argv])
+    os.execvp("uv", ["uv", "--cache-dir", "/tmp/proton-mcp-uv-cache", "run", "--python", "3.13", "--with", "PyYAML==6.0.3", "python", *sys.argv])
+sys.path.insert(0, str(Path(__file__).resolve().parent / "compose"))
 import compose
 from urllib.parse import unquote, urlsplit
 
@@ -102,7 +104,7 @@ def check_compose():
             assert all(v.get("read_only") for v in ui["volumes"])
             assert {v["target"] for v in ui["volumes"]} == {"/run/mcp-config.toml", "/run/bridge-control", "/run/dashboard-token", "/run/index-status"}
             assert bridge["command"] == ["--dashboard"] and "10001" in bridge["group_add"]
-            assert bridge["platform"] == "linux/amd64" and bridge["init"] is True
+            assert bridge["platform"] == "linux/amd64"
             assert Path(bridge["build"]["context"]) == ROOT / "deploy/bridge"
             assert Path(mcp["build"]["context"]) == ROOT
             assert mcp["network_mode"] == "service:bridge" and not mcp.get("ports")
@@ -171,6 +173,7 @@ if __name__ == "__main__":
     check_development_tools()
     check_compose()
     check_environment_templates()
-    suite = unittest.defaultTestLoader.discover(str(ROOT / "deploy"), pattern="test_*.py")
+    subprocess.run([sys.executable, str(ROOT / "deploy/kubernetes/check.py")], check=True)
+    suite = unittest.defaultTestLoader.discover(str(ROOT / "deploy/compose"), pattern="test_*.py")
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         sys.exit(1)

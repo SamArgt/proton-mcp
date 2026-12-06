@@ -1,7 +1,5 @@
 "use strict";
-const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const configuredMcpUrl = "{{mcp_url}}";
-const configuredTokenFile = "{{token_file}}";
 const el = (id) => document.getElementById(id);
 const accountLabels = {
   signed_out: "Signed out",
@@ -281,19 +279,14 @@ function connectionHelp() {
   clearToken();
   const mode = el("connection").dataset.mode;
   const direct = el("route").value === "direct";
-  const command = el("client-command");
-  command.hidden = true;
   el("token-controls").hidden = mode !== "static-token";
   if (direct && mode === "static-token") {
     el("client-help").textContent =
-      "Copy the MCP token into your client’s bearer-token setting. Codex CLI instructions are below.";
-    command.textContent =
-      'export PROTON_MCP_TOKEN="$(python3 compose.py exec -T proton-mcp cat ' + shellQuote(configuredTokenFile) + ')"\ncodex mcp add proton --url ' + shellQuote(configuredMcpUrl) + ' --bearer-token-env-var PROTON_MCP_TOKEN';
-    command.hidden = false;
+      "Use " + configuredMcpUrl + ". Copy the MCP token into your client’s bearer-token setting.";
   } else if (direct) {
     el("client-help").textContent =
       mode === "oauth"
-        ? "Register your configured public MCP URL and complete OAuth as the mailbox owner."
+        ? "Use " + configuredMcpUrl + ". Complete OAuth as the mailbox owner."
         : "Use " + configuredMcpUrl + ". Choose no authentication.";
   } else {
     el("client-help").textContent =
@@ -305,8 +298,6 @@ function connectionHelp() {
         ? " The tunnel client supplies the local MCP authorization header."
         : "");
   }
-  el("client-command-details").hidden = command.hidden;
-  if (command.hidden) el("client-command-details").open = false;
 }
 el("route").onchange = connectionHelp;
 connectionHelp();

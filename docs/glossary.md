@@ -10,7 +10,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
 | Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
 | MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
-| Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching deployment launcher. Installed manually as a unit. |
+| Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching Compose launcher and Kustomize manifests. Installed manually as a unit. |
 | Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
@@ -24,7 +24,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | Mailbox owner | The identity authorized to access the configured Proton Mail account. Each deployment serves one mailbox owner. |
 | Operator | The person who deploys the containers and manages Proton sign-in through the dashboard. One person can be both operator and mailbox owner. |
 | Authorization server | The OAuth service that authenticates the mailbox owner and issues OAuth access tokens. The MCP server is the OAuth resource server. |
-| Direct route | The MCP client connects to the MCP server through a local host mapping or a reachable HTTPS reverse proxy. |
+| Direct route | The MCP client connects to the MCP server through a local port-forward, a cluster Service, a host mapping or a reachable HTTPS reverse proxy. |
 | Tunnel route | The deployment uses OpenAI Secure MCP Tunnel. Its `tunnel-client` service polls OpenAI outbound and forwards requests to the private MCP endpoint. |
 | Reverse proxy | Optional component on the direct route that terminates HTTPS and forwards MCP and, in OAuth mode, discovery requests. |
 
@@ -49,7 +49,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | `mail.read` | Baseline permission for the six read tools and attachment resources, also required for writes. OAuth carries it as a scope. |
 | Reference key | The persistent MCP server secret that authenticates references and cursors. It is separate from all login credentials. |
 | Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. A retained index backup requires its matching key. |
-| Bridge volume | The persistent Docker volume holding Bridge's configuration, Linux keychain and encrypted mail cache. |
+| Bridge volume | The persistent Docker volume or Kubernetes PVC holding Bridge's configuration, Linux keychain and encrypted mail cache. |
 
 ## Mail data and identifiers
 

@@ -24,3 +24,6 @@ __pycache__/
 # Downloaded deployment releases and generated release manifest.
 .*.releases/
 /deploy/images.json
+
+# Operator Kubernetes installation (including any local secret files).
+/deploy/kubernetes/local/

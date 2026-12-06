@@ -450,27 +450,7 @@ summary {
 #token-status:empty {
   display: none;
 }
-.command-details {
-  margin-top: 1.5rem;
-  border-top: 1px solid var(--border-weak);
-  padding-top: 1rem;
-}
-.command-details summary {
-  width: fit-content;
-  color: var(--primary);
-  font-size: 0.875rem;
-  font-weight: 500;
-}
-#client-command {
-  display: block;
-  margin-top: 0.875rem;
-  padding: 1rem;
-  border: 1px solid var(--border-weak);
-  border-radius: var(--radius);
-  background: var(--background-lowered);
-  white-space: pre-wrap;
-  line-height: 1.65;
-}
+
 code {
   font:
     0.8125rem/1.5 ui-monospace,

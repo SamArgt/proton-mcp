@@ -11,7 +11,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "deploy"))
+sys.path.insert(0, str(ROOT / "deploy/compose"))
 from upgrade import ASSET, BUNDLE_FILES, manifest
 
 
@@ -36,6 +36,15 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
     with tarfile.open(archive, "w:gz") as tar:
         for name in BUNDLE_FILES:
             data = encoded if name == "images.json" else (ROOT / "deploy" / name).read_bytes()
+            if name in ("kubernetes/base/kustomization.yaml", "kubernetes/components/tunnel/kustomization.yaml"):
+                document = json.loads(data)
+                fields = {"proton-mcp": "mcp_image", "proton-bridge": "bridge_image",
+                          "ghcr.io/openai/tunnel-client": "tunnel_image"}
+                for entry in document["images"]:
+                    image, digest = images["images"][fields[entry["name"]]].split("@")
+                    repository_name, tag = image.rsplit(":", 1)
+                    entry.update(newName=repository_name, newTag=tag, digest=digest)
+                data = (json.dumps(document, indent=2) + "\n").encode()
             info = tarfile.TarInfo("deploy/" + name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
@@ -45,7 +54,8 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
              "Images (linux/amd64 for MCP and Bridge):", ""]
     notes.extend(f"- {name}: `{image}`" for name, image in images["images"].items())
     notes.extend(["", "Manual upgrade:", "", "```sh",
-                  f"python3 deploy/compose.py upgrade --release v{version}", "```", "",
+                  f"python3 deploy/compose/compose.py upgrade --release v{version}", "```", "",
+                  "Kubernetes: copy deploy/kubernetes/example to deploy/kubernetes/local, then follow docs/deployment-kubernetes.md at this source tag.", "",
                   "Image checks and synthetic deployment tests do not establish live Proton or hosted-tunnel compatibility.", ""])
     (output / "release-notes.md").write_text("\n".join(notes))
 

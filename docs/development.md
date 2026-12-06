@@ -18,12 +18,12 @@ The committed [package-lock.json](../package-lock.json) pins the dependency tree
 
 ## Connect to the local MCP server
 
-Follow the [deployment quickstart](deployment.md#quickstart) using **direct + static-token** and an explicitly provisioned test account. Wait for the dashboard to show the MCP endpoint as reachable. Inspector connects to the running server; it does not start Bridge or the Rust service.
+Follow the [deployment quickstart](deployment-compose.md#quickstart) using **direct + static-token** and an explicitly provisioned test account. Wait for the dashboard to show the MCP endpoint as reachable. Inspector connects to the running server; it does not start Bridge or the Rust service.
 
 Obtain the generated MCP token with **Copy** under **Connect an MCP client** in the dashboard. Alternatively, run the following from `deploy/` in your own terminal:
 
 ```sh
-python3 compose.py exec -T proton-mcp cat /etc/proton-mcp/mcp-token
+python3 compose/compose.py exec -T proton-mcp cat /etc/proton-mcp/mcp-token
 ```
 
 From the repository root, create a private Inspector configuration:
@@ -75,9 +75,9 @@ npm run inspector:cli -- --config deploy/private/inspector.json --server proton 
 npm run inspector:cli -- --config deploy/private/inspector.json --server proton --method tools/call --tool-name mail_list_folders
 ```
 
-For another direct endpoint, change `url` in the private configuration. No-auth mode omits `headers`; OAuth requires the authorization server and client registration described in [Authentication](authentication.md#oauth-mode). The tunnel route does not publish the host's port 8765, so these local commands target the direct route. A 401 indicates missing or invalid authentication; a 403 can indicate owner/scope or Host/Origin rejection. Keep the configured access restrictions and TLS verification enabled. [Deployment troubleshooting](deployment.md#troubleshooting)
+For another direct endpoint, change `url` in the private configuration. No-auth mode omits `headers`; OAuth requires the authorization server and client registration described in [Authentication](authentication.md#oauth-mode). The tunnel route does not publish the host's port 8765, so these local commands target the direct route. A 401 indicates missing or invalid authentication; a 403 can indicate owner/scope or Host/Origin rejection. Keep the configured access restrictions and TLS verification enabled. [Deployment troubleshooting](deployment-compose.md#troubleshooting)
 
-Inspector discovery alone does not establish Bridge readiness, unread preservation or hosted-client compatibility. Those require the [deployment acceptance checks](deployment.md#cold-restart-test).
+Inspector discovery alone does not establish Bridge readiness, unread preservation or hosted-client compatibility. Those require the [deployment acceptance checks](deployment-compose.md#cold-restart-test).
 
 ## Index schema
 

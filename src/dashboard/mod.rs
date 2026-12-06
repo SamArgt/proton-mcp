@@ -35,7 +35,6 @@ struct Dashboard {
     settings: DashboardConfig,
     max_token_bytes: usize,
     index_status_file: Option<PathBuf>,
-    source_token_file: PathBuf,
     route: String,
 }
 
@@ -79,11 +78,6 @@ pub async fn serve(options: Options) -> Result<(), String> {
         settings: options.clone(),
         max_token_bytes: config.auth_limits.max_token_bytes,
         index_status_file: config.index.enabled.then_some(config.index.status_file),
-        source_token_file: config
-            .static_token
-            .as_ref()
-            .map(|token| token.token_file.clone())
-            .unwrap_or_default(),
         route: config
             .deployment
             .get("route")
@@ -150,11 +144,6 @@ fn router(state: Arc<Dashboard>) -> Router {
                         .replace(
                             "{{poll_interval_ms}}",
                             &state.settings.poll_interval_ms.to_string(),
-                        )
-                        .replace(
-                            r#""{{token_file}}""#,
-                            &serde_json::to_string(&state.source_token_file.to_string_lossy())
-                                .expect("string serializes"),
                         )
                         .replace(
                             r#""{{mcp_url}}""#,
@@ -356,7 +345,6 @@ mod tests {
             settings: DashboardConfig::default(),
             max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
             index_status_file: None,
-            source_token_file: "/etc/proton-mcp/mcp-token".into(),
             route: "direct".into(),
         })
     }
@@ -565,10 +553,32 @@ mod tests {
             settings: DashboardConfig::default(),
             max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
             index_status_file: None,
-            source_token_file: "/etc/proton-mcp/mcp-token".into(),
             route: "direct".into(),
         });
         let app = router(state);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/dashboard.js")
+                    .header(header::HOST, "127.0.0.1:8766")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let script = std::str::from_utf8(&bytes).unwrap();
+        assert!(script.contains("http://127.0.0.1:8765/mcp"));
+        for internal in [
+            "{{mcp_url}}",
+            "compose.py",
+            "/etc/proton-mcp",
+            "configuredTokenFile",
+        ] {
+            assert!(!script.contains(internal));
+        }
         for (method, path, host, origin, expected) in [
             ("GET", "/", "127.0.0.1:8766", "", 200),
             ("GET", "/", "unexpected.example", "", 403),

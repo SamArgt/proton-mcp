@@ -4,7 +4,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 
 | Page | What it owns |
 |---|---|
-| [Architecture](architecture.md) | Container topology, image mapping, access boundaries and state ownership. |
+| [Architecture](architecture.md) | Deployment-agnostic components, connection routes, access boundaries and state ownership. |
 | [Shared glossary](glossary.md) | Canonical names for components, credentials, folders, references and cursors. |
 | [MCP server](mcp-server.md) | Rust modules, request lifecycle, deadlines and error boundaries. |
 | [Development tools](development.md) | Install MCP Inspector and inspect the local server through its browser UI or CLI. |
@@ -14,7 +14,9 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Full-text search index](search-index.md) | Database paths and volumes, stored data, synchronization, coverage, schema validation and rebuild flows. |
 | [Index database schema](index-schema.md) | Tables, columns, constraints, logical relationships, FTS triggers, search snapshots and current schema version. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
-| [Deployment and recovery](deployment.md) | Dashboard quickstart, route/auth settings, recovery and acceptance checks. |
+| [Deployment](deployment.md) | Choose Docker Compose or Kubernetes. |
+| [Docker Compose deployment](deployment-compose.md) | Container/network topology and image mapping, quickstart, route/auth settings, upgrades, recovery and acceptance. |
+| [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup, storage and upgrades. |
 | [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
 | [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |

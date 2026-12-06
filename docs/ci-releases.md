@@ -10,7 +10,8 @@
 | MCP image inputs in `Dockerfile`, `.dockerignore`, Cargo files and `src/` | Build and smoke-test the MCP image. |
 | Bridge image inputs in `deploy/bridge/` | Build Bridge and run offline persistence/login checks. |
 | Bridge check scripts | Rebuild/check Bridge in the PR. Image releases depend on image inputs. |
-| Documentation, deployment, plugin or npm development-tool files | Relative links and heading anchors, JSON, plugin example/manifest and npm manifest/lock consistency, and all six route/auth Compose variants, each including the dashboard. |
+| Documentation, deployment, plugin or npm development-tool files | Relative links and heading anchors, JSON, plugin example/manifest and npm manifest/lock consistency, and all six route/auth variants for both Compose and Kubernetes, each including the dashboard. |
+| Kubernetes manifests or image inputs | Official tunnel image configuration checks with networking disabled, plus an isolated kind smoke test with fresh volumes and a synthetic STARTTLS peer; no real Proton account. |
 | `plugins/` | Plugin version validation. |
 | `.github/` or `deploy/release.json` | All checks, including automation tests and workflow linting. |
 
@@ -38,7 +39,7 @@ Publication runs as one serialized job:
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
 4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish the release and mark it latest only after every artifact is available.
 
-The bundle contains an explicit allowlist of launcher/support files, the example configuration, release metadata and the image manifest. Operator configuration, secrets, volumes and mailbox data are never packaged. It contains no local build contexts.
+The bundle contains an explicit allowlist of Compose launcher/support files, the Kustomize base/component/example/checker, example configuration, release metadata and the image manifest. Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secrets, volumes and mailbox data are never packaged. It contains no local build contexts.
 
 Retries reuse the same commit's draft version. Completed releases and older queued commits are no-ops. Unpublished image tags/assets may be replaced while retrying a draft; published releases must remain unchanged. Failed changes remain included in the next release. Retain release history and tags; a force-push across published history requires investigation.
 
@@ -49,20 +50,24 @@ Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable
 With an existing operator configuration, run from the repository or extracted bundle root:
 
 ```sh
-python3 deploy/compose.py upgrade --release v0.2.0
+python3 deploy/compose/compose.py upgrade --release v0.2.0
 ```
 
 Or explicitly select the latest completed stable release:
 
 ```sh
-python3 deploy/compose.py upgrade --latest
+python3 deploy/compose/compose.py upgrade --latest
 ```
 
 `v0.2.0` is an example; use a published stack release. The repository is taken from the installed bundle or the checkout's GitHub `origin`. If neither is available, add `--repository OWNER/REPO` to the first upgrade command. An extracted release bundle can also be used for a first installation: copy its `deploy/config.example.toml` to `deploy/config.toml`, configure it, then run the upgrade command. First use still requires account sign-in and, on the tunnel route, the tunnel secret setup.
 
 The upgrade is always manual. It downloads and verifies the selected bundle, validates deployment configuration and pulls all enabled images before stopping the current stack. It recreates the stack together because Bridge, MCP and tunnel share a network namespace. The dashboard uses the MCP image. Configuration, project name, named volumes, keys and receipts are retained.
 
-See [manual upgrades](deployment.md#manual-upgrades) for overrides, local builds, backups and failure recovery. Neither Renovate nor the release workflow accesses a running deployment.
+See [manual upgrades](deployment-compose.md#manual-upgrades) for overrides, local builds, backups and failure recovery. Neither Renovate nor the release workflow accesses a running deployment.
+
+## Kubernetes releases
+
+Use the [Kubernetes upgrade procedure](deployment-kubernetes.md#upgrades). Copy the local installation into a verified new bundle and use native diff/apply. There is no Kubernetes Python launcher or automatic upgrade process. The default installation uses one base and an optional tunnel component; authentication variants are generated only for checks.
 
 ## Dependency updates
 
@@ -79,7 +84,7 @@ Enable the hosted Renovate GitHub App for the repository. The [configuration](..
 | Proton Mail Bridge | Release version and Debian package checksum. Review the matching gRPC schema checksum. |
 | actionlint | Release version and archive checksum. |
 
-Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Merging a Bridge or tunnel update publishes a new stack release; installing it remains manual. Bridge upgrades require a live cold restart, and tunnel upgrades require hosted-client verification. [Acceptance test](deployment.md#cold-restart-test)
+Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Merging a Bridge or tunnel update publishes a new stack release; installing it remains manual. Bridge upgrades require a live cold restart, and tunnel upgrades require hosted-client verification. [Acceptance test](deployment-compose.md#cold-restart-test)
 
 ## Maintain and verify the automation
 

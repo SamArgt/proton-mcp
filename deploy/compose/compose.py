@@ -16,7 +16,7 @@ except ImportError:
 
 import upgrade
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DEPLOYMENT_FIELDS = {
     "route", "project_name", "mcp_image", "bridge_image", "bridge_platform", "tunnel_image",
     "dashboard_host", "dashboard_port", "mcp_host", "mcp_port", "tunnel_id",
@@ -102,7 +102,7 @@ def render(config, path):
                 volume("dashboard-token", "/run/dashboard-token", True),
                 volume("index-status", "/run/index-status", True)]},
         "bridge": {"image": d["bridge_image"], "platform": d["bridge_platform"],
-            "build": {"context": str(ROOT / "bridge")}, "init": True, "command": ["--dashboard"],
+            "build": {"context": str(ROOT / "bridge")}, "command": ["--dashboard"],
             "group_add": ["10001"], "restart": "unless-stopped", "volumes": [bind,
                 volume("bridge-home", "/home/bridge"), volume("dashboard-control", "/run/bridge-control"),
                 volume("guided-mail", "/run/guided-mail")]},
@@ -177,7 +177,7 @@ def main():
             forwarded = ["--config", str(args.config)]
             if args.render:
                 forwarded.append("--render")
-            os.execv(sys.executable, [sys.executable, str(active / "compose.py"), *forwarded, *args.args])
+            os.execv(sys.executable, [sys.executable, str(active / "compose/compose.py"), *forwarded, *args.args])
         if args.args and args.args[0] == "upgrade":
             upgrade.run(args.args[1:], args.config, ROOT, run_compose)
             return

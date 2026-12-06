@@ -15,7 +15,7 @@ from unittest.mock import patch
 import compose
 import upgrade
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent / ".github/scripts"))
 import package_release
 
@@ -85,7 +85,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(set(document["volumes"]), set(self.calls[2][0]["volumes"]))
         self.assertIn("--wait", self.calls[3][1])
         # A normal invocation of the original launcher follows the installed release.
-        rendered = subprocess.check_output([sys.executable, str(ROOT / "compose.py"),
+        rendered = subprocess.check_output([sys.executable, str(ROOT / "compose/compose.py"),
                     "--config", str(self.config), "--render"], text=True)
         self.assertEqual(json.loads(rendered)["services"]["proton-mcp"]["image"], images["mcp_image"])
 
@@ -116,10 +116,29 @@ class UpgradeTests(unittest.TestCase):
             upgrade.install(previous, self.config, "Example/proton-mcp", "v0.2.1", self.docker)
         self.assertIn(":0.2.0@", self.calls[2][0]["services"]["proton-mcp"]["image"])
         self.assertIn(":0.2.1@", self.calls[3][0]["services"]["proton-mcp"]["image"])
-        rendered = subprocess.check_output([sys.executable, str(ROOT / "compose.py"),
+        rendered = subprocess.check_output([sys.executable, str(ROOT / "compose/compose.py"),
                     "--config", str(self.config), "--render"], text=True)
         self.assertIn(":0.2.1@", json.loads(rendered)["services"]["proton-mcp"]["image"])
         self.assertEqual(self.config.read_bytes(), self.original)
+
+    def test_kubernetes_bundle_uses_release_images_for_every_container(self):
+        from collections import Counter
+        upgrade.unpack(self.archive, self.directory / "kubernetes-bundle")
+        root = self.directory / "kubernetes-bundle/deploy/kubernetes"
+        images = upgrade.manifest(self.output)["images"]
+        example = root / "example"
+        for tunnel in (False, True):
+            if tunnel:
+                path = example / "kustomization.yaml"
+                path.write_text(path.read_text() + "\ncomponents:\n  - ../components/tunnel\n")
+            rendered = subprocess.check_output(["kubectl", "kustomize", str(example)], text=True)
+            actual = Counter(line.strip().split(": ", 1)[1] for line in rendered.splitlines()
+                             if line.strip().startswith("image: "))
+            expected = Counter({images["mcp_image"]: 4 if tunnel else 3, images["bridge_image"]: 2})
+            if tunnel:
+                expected[images["tunnel_image"]] = 1
+            self.assertEqual(actual, expected)
+            self.assertNotIn(":local", rendered)
 
     def test_explicit_overrides_survive_and_tunnel_is_pulled(self):
         def change(config):
@@ -198,7 +217,7 @@ class UpgradeTests(unittest.TestCase):
     def test_edited_cached_bundle_is_not_executed(self):
         self.install()
         root = upgrade.active_root(self.config)
-        (root / "compose.py").write_text("raise RuntimeError('modified bundle executed')")
+        (root / "compose/compose.py").write_text("raise RuntimeError('modified bundle executed')")
         self.calls.clear()
         with self.assertRaisesRegex(ValueError, "Cached release has changed"):
             self.install()
@@ -219,7 +238,7 @@ class UpgradeTests(unittest.TestCase):
             names = set(tar.getnames())
         self.assertEqual(names, {"deploy/" + name for name in upgrade.BUNDLE_FILES})
         self.assertNotIn("deploy/config.toml", names)
-        for name, kind in (("../escaped", tarfile.REGTYPE), ("deploy/compose.py", tarfile.SYMTYPE)):
+        for name, kind in (("../escaped", tarfile.REGTYPE), ("deploy/compose/compose.py", tarfile.SYMTYPE)):
             data = io.BytesIO()
             with tarfile.open(fileobj=data, mode="w:gz") as tar:
                 member = tarfile.TarInfo(name)

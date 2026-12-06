@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Render all six Kubernetes variants locally; never contact a cluster or mailbox."""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+try:
+    import tomllib
+    import yaml
+except ImportError:
+    os.execvp("uv", ["uv", "run", "--cache-dir", "/tmp/proton-mcp-uv-cache", "--python", "3.13",
+                     "--with", "PyYAML==6.0.3", "python", *sys.argv])
+
+ROOT = Path(__file__).resolve().parent
+
+
+def build(directory):
+    rendered = subprocess.check_output(["kubectl", "kustomize", str(directory)], text=True)
+    return list(yaml.safe_load_all(rendered))
+
+
+def verify(objects, route, mode):
+    assert all(o["metadata"].get("namespace") == "proton-mcp" for o in objects)
+    assert {o["kind"] for o in objects} == {"ConfigMap", "Service", "StatefulSet"}
+    services = {o["metadata"]["name"]: o["spec"] for o in objects if o["kind"] == "Service"}
+    assert set(services) == {"proton-mcp-dashboard", "proton-mcp-headless"} | ({"proton-mcp"} if route == "direct" else set())
+    assert all(s["type"] == "ClusterIP" for s in services.values())
+    assert services["proton-mcp-dashboard"]["publishNotReadyAddresses"] is True
+    assert all(not s.get("publishNotReadyAddresses", False) for name, s in services.items() if name != "proton-mcp-dashboard")
+    configmap, = [o for o in objects if o["kind"] == "ConfigMap"]
+    assert configmap["metadata"]["name"].startswith("proton-mcp-config-")
+    config = tomllib.loads(configmap["data"]["config.toml"])
+    assert config["auth_mode"] == mode and config["deployment"]["route"] == route
+    assert config["listen_addr"] == ("0.0.0.0:8765" if route == "direct" else "127.0.0.1:8765")
+    assert config["dashboard"]["listen_addr"] == "0.0.0.0:8766"
+    assert config["dashboard"]["origin"] == "http://127.0.0.1:8766"
+    statefulset, = [o for o in objects if o["kind"] == "StatefulSet"]
+    spec = statefulset["spec"]
+    assert spec["replicas"] == 1
+    assert spec["persistentVolumeClaimRetentionPolicy"] == {"whenDeleted": "Retain", "whenScaled": "Retain"}
+    assert {v["metadata"]["name"]: v["spec"]["resources"]["requests"]["storage"] for v in spec["volumeClaimTemplates"]} == {
+        "bridge-home": "10Gi", "guided-keys": "1Gi", "send-receipts": "1Gi", "mail-index": "2Gi"}
+    assert all(v["spec"]["accessModes"] == ["ReadWriteOnce"] for v in spec["volumeClaimTemplates"])
+    pod = spec["template"]["spec"]
+    assert pod["nodeSelector"] == {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+    assert pod["automountServiceAccountToken"] is False
+    assert not pod.get("hostNetwork")
+    assert pod["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["config"]["configMap"]["name"] == configmap["metadata"]["name"]
+    assert not any("hostPath" in v for v in volumes.values())
+    containers = {c["name"]: c for c in pod["containers"]}
+    assert set(containers) == {"bridge", "proton-mcp", "dashboard"} | ({"tunnel-client"} if route == "tunnel" else set())
+    assert containers["dashboard"]["image"] == containers["proton-mcp"]["image"]
+    assert "livenessProbe" not in containers["proton-mcp"] and "startupProbe" not in containers["proton-mcp"]
+    assert containers["proton-mcp"]["readinessProbe"]["exec"]["command"][-1] == "mcp"
+    assert containers["dashboard"]["livenessProbe"]["exec"]["command"][-1] == "dashboard"
+    expected_mounts = {
+        "bridge": {"config", "bridge-home", "guided-mail", "dashboard-control", "bridge-tmp"},
+        "dashboard": {"config", "dashboard-control", "dashboard-token", "index-status"},
+        "proton-mcp": {"config", "guided-keys", "guided-mail", "dashboard-token", "send-receipts", "mail-index", "index-status", "mcp-tmp"},
+        "tunnel-client": {"tunnel-generated", "tunnel-secrets", "tunnel-tmp"},
+    }
+    for name, c in containers.items():
+        assert {m["name"] for m in c["volumeMounts"]} == expected_mounts[name]
+        security = c["securityContext"]
+        assert security["runAsUser"] == (10002 if name == "bridge" else 10001)
+        assert security["readOnlyRootFilesystem"] and not security["allowPrivilegeEscalation"]
+        assert security["capabilities"]["drop"] == ["ALL"]
+        assert not any("hostPort" in p for p in c.get("ports", []))
+    assert all(m.get("readOnly") for m in containers["dashboard"]["volumeMounts"])
+    assert next(m for m in containers["proton-mcp"]["volumeMounts"] if m["name"] == "guided-mail")["readOnly"]
+    assert [c["name"] for c in pod["initContainers"]] == ["prepare-bridge-volumes", "prepare-mcp-volumes"] + (["prepare-tunnel"] if route == "tunnel" else []), [c["name"] for c in pod["initContainers"]]
+    if route == "tunnel":
+        tunnel = containers["tunnel-client"]
+        assert tunnel["image"] == json.loads((ROOT.parent / "release.json").read_text())["tunnel_image"]
+        assert "wget" in tunnel["command"][-1] and "exec /usr/bin/tunnel-client run" in tunnel["command"][-1]
+        assert all(m.get("readOnly") for m in tunnel["volumeMounts"] if m["name"] != "tunnel-tmp")
+        assert volumes["tunnel-secrets"]["secret"]["secretName"] == "proton-mcp-tunnel"
+        assert sum(any(m["name"] == "tunnel-secrets" for m in c["volumeMounts"]) for c in [*pod["containers"], *pod["initContainers"]]) == 1
+        prep = pod["initContainers"][-1]
+        assert prep["args"][0] == "prepare-tunnel"
+        assert prep["image"] == containers["proton-mcp"]["image"]
+        assert {m["name"] for m in prep["volumeMounts"]} == {"config", "guided-keys", "tunnel-generated"}
+
+
+def check():
+    # Copy only source manifests, never local/ or operator files.
+    with tempfile.TemporaryDirectory(prefix="proton-kustomize-") as temporary:
+        root = Path(temporary)
+        for name in ("base", "components", "example"):
+            shutil.copytree(ROOT / name, root / name)
+        original = (root / "example/config.toml").read_text()
+        original_kustomization = yaml.safe_load((root / "example/kustomization.yaml").read_text())
+        for route in ("direct", "tunnel"):
+            for mode in ("oauth", "static-token", "none"):
+                config = original.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
+                kustomization = copy.deepcopy(original_kustomization)
+                if route == "tunnel":
+                    config = config.replace('route = "direct"', 'route = "tunnel"').replace('listen_addr = "0.0.0.0:8765"', 'listen_addr = "127.0.0.1:8765"')
+                    kustomization["components"] = ["../components/tunnel"]
+                (root / "example/config.toml").write_text(config)
+                (root / "example/kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+                objects = build(root / "example")
+                verify(objects, route, mode)
+                print(f"Checked Kubernetes {route} + {mode}: Services, configuration, probes, state and credential boundaries.")
+        before = next(o["metadata"]["name"] for o in objects if o["kind"] == "ConfigMap")
+        (root / "example/config.toml").write_text(config + '\n# configuration revision\n')
+        after_objects = build(root / "example")
+        after = next(o["metadata"]["name"] for o in after_objects if o["kind"] == "ConfigMap")
+        assert before != after
+        assert after in json.dumps(next(o for o in after_objects if o["kind"] == "StatefulSet")["spec"]["template"])
+
+
+if __name__ == "__main__":
+    check()

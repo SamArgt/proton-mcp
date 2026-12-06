@@ -1,0 +1,44 @@
+[
+  {
+    "op": "add",
+    "path": "/spec/template/spec/initContainers/-",
+    "value": {
+      "name": "prepare-tunnel",
+      "image": "proton-mcp:local",
+      "securityContext": {
+        "runAsUser": 10001,
+        "runAsGroup": 10001,
+        "allowPrivilegeEscalation": false,
+        "readOnlyRootFilesystem": true,
+        "capabilities": {
+          "drop": [
+            "ALL"
+          ]
+        }
+      },
+      "args": [
+        "prepare-tunnel",
+        "--config",
+        "/run/config/config.toml",
+        "--output-dir",
+        "/run/tunnel-generated"
+      ],
+      "volumeMounts": [
+        {
+          "name": "config",
+          "mountPath": "/run/config",
+          "readOnly": true
+        },
+        {
+          "name": "guided-keys",
+          "mountPath": "/etc/proton-mcp",
+          "subPath": "data"
+        },
+        {
+          "name": "tunnel-generated",
+          "mountPath": "/run/tunnel-generated"
+        }
+      ]
+    }
+  }
+]

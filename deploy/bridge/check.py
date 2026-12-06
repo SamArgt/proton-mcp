@@ -40,7 +40,7 @@ try:
     assert "TLS certificate exported" in output
     assert run(image, "--export-cert").startswith("-----BEGIN CERTIFICATE-----")
     assert run("--entrypoint", "id", image, "-u") == "10002"
-    docker("run", "-d", "--name", name, "--init", "--platform", "linux/amd64",
+    docker("run", "-d", "--name", name, "--platform", "linux/amd64",
            "--network", "none", "-v", volume + ":/home/bridge", image)
     time.sleep(3)
     state = json.loads(docker("inspect", name))[0]
@@ -60,7 +60,7 @@ try:
     settings_test = Path(__file__).with_name("test_settings.py").resolve()
     run("-e", "PYTHONPATH=/opt/proton-dashboard", "-v", str(settings_test) + ":/tmp/test_settings.py:ro",
         "--entrypoint", "python3", image, "-B", "/tmp/test_settings.py")
-    docker("run", "-d", "--name", name, "--init", "--platform", "linux/amd64",
+    docker("run", "-d", "--name", name, "--platform", "linux/amd64",
            "--network", "none", "-v", volume + ":/home/bridge", image, "--dashboard")
     probe = (
         "import json,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "

@@ -1,5 +1,6 @@
 #[cfg(unix)]
 mod dashboard;
+mod deployment;
 mod guided;
 
 use std::{path::PathBuf, sync::Arc};
@@ -24,6 +25,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Probe a local listener without credentials or mailbox access.
+    Healthcheck {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, value_enum)]
+        target: deployment::Target,
+    },
+    /// Prepare the official tunnel client's configuration and derived token header.
+    PrepareTunnel {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
     /// Serve the private account dashboard independently of MCP and Bridge.
     #[cfg(unix)]
     Dashboard(dashboard::Options),
@@ -57,6 +72,12 @@ async fn main() -> std::process::ExitCode {
 
 async fn run(cli: Cli) -> Result<(), String> {
     let config_path = match cli.command {
+        Command::Healthcheck { config, target } => {
+            return deployment::healthcheck(&Config::load(&config)?, target).await;
+        }
+        Command::PrepareTunnel { config, output_dir } => {
+            return deployment::prepare_tunnel(&Config::load(&config)?, &output_dir);
+        }
         #[cfg(unix)]
         Command::Dashboard(options) => return dashboard::serve(options).await,
         Command::IndexRebuild { config } => {

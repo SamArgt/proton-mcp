@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
+      kubernetes: ${{ steps.changes.outputs.kubernetes }}
       docs: ${{ steps.changes.outputs.docs }}
       automation: ${{ steps.changes.outputs.automation }}
       plugin: ${{ steps.changes.outputs.plugin }}
@@ -70,7 +71,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-kubernetes
       - run: python3 deploy/check.py
+
+  kubernetes:
+    needs: changes
+    if: needs.changes.outputs.kubernetes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-kubernetes
+      - uses: ./.github/actions/build-image
+        with:
+          component: proton-mcp
+      - uses: ./.github/actions/build-image
+        with:
+          component: proton-bridge
+      - run: python3 deploy/kubernetes/tests/tunnel.py --mcp-image proton-mcp:ci
+      - run: python3 deploy/kubernetes/smoke.py --mcp-image proton-mcp:ci --bridge-image proton-bridge:ci
 
   plugin-version:
     needs: changes
@@ -133,7 +154,7 @@ jobs:
   check:
     name: CI required
     if: always()
-    needs: [changes, rust, deployment, plugin-version, automation, images]
+    needs: [changes, rust, deployment, kubernetes, plugin-version, automation, images]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

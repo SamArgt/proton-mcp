@@ -15,9 +15,10 @@ on:
       - deploy/bridge/entrypoint.sh
       - deploy/bridge/guided/**
       - deploy/release.json
-      - deploy/compose.py
-      - deploy/upgrade.py
+      - deploy/compose/compose.py
+      - deploy/compose/upgrade.py
       - deploy/config.example.toml
+      - deploy/kubernetes/**
       - .github/workflows/release.yml
       - .github/actions/build-image/**
       - .github/scripts/automation.py
@@ -61,6 +62,8 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft \
             --title "Proton MCP $RELEASE_TAG" --notes 'Stack build and verification are pending.'
+      - uses: ./.github/actions/setup-kubernetes
+        if: steps.plan.outputs.changed == 'true'
       - name: Check deployment and release automation
         if: steps.plan.outputs.changed == 'true'
         run: |

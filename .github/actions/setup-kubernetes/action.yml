@@ -1,0 +1,30 @@
+name: Kubernetes check tools
+description: Install versioned kubectl, kind and the YAML parser for isolated deployment checks.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        # renovate: datasource=github-releases depName=kubernetes/kubernetes
+        KUBECTL_VERSION: v1.36.1
+        # renovate: datasource=github-releases depName=kubernetes-sigs/kind
+        KIND_VERSION: v0.31.0
+      run: |
+        set -euo pipefail
+        mkdir -p proton-kubernetes-tools
+        cd proton-kubernetes-tools
+        curl --fail --location --proto '=https' --tlsv1.2 \
+          "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl" -o kubectl
+        curl --fail --location --proto '=https' --tlsv1.2 \
+          "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl.sha256" -o kubectl.sha256
+        echo "$(cat kubectl.sha256)  kubectl" | sha256sum -c -
+        curl --fail --location --proto '=https' --tlsv1.2 \
+          "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64" -o kind-linux-amd64
+        curl --fail --location --proto '=https' --tlsv1.2 \
+          "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64.sha256sum" -o kind.sha256sum
+        sha256sum -c kind.sha256sum
+        mv kind-linux-amd64 kind
+        chmod +x kubectl kind
+        echo "$PWD" >> "$GITHUB_PATH"
+        python3 -m pip install --disable-pip-version-check PyYAML==6.0.3

@@ -13,15 +13,15 @@ flowchart LR
         Worker["Index worker"]
         Search["Indexed mail_search"]
     end
-    DB[("Encrypted database / mail-index")]
-    Status[("Sanitized progress / index-status")]
+    DB[("Encrypted search cache")]
+    Status[("Sanitized progress")]
     UI["Account dashboard"]
     Worker -->|Read-only IMAP| Bridge
     Worker -->|Text and checkpoints| DB
     Search -->|Query and snapshots| DB
     Search -->|Live candidate validation| Bridge
     Worker -->|Publish counts and timestamps| Status
-    Status -->|Read-only mount| UI
+    Status -->|Read progress| UI
 ```
 
 ## Storage and access
@@ -32,7 +32,7 @@ SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randoml
 
 Startup verifies the key, account and current schema. Any nonempty database with a different schema is rejected. Error messages omit database content and search terms.
 
-Compose gives only MCP access to `mail-index` and the key volume. The dashboard reads a separate sanitized `index-status` snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, initialization and rebuilding.
+Both deployment platforms give only MCP access to the search database and its encryption key. The dashboard has read-only access to a separate sanitized progress snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, initialization and rebuilding.
 
 Each indexed record belongs to a folder, UIDVALIDITY and UID. Folder occurrences are kept independently, so Proton labels may duplicate indexed content. The Message-ID header is not used as a unique identity. Stored text consists of decoded subject, sender, recipients and bounded body text. Attachment payloads are not indexed.
 
@@ -125,7 +125,7 @@ flowchart LR
     Create -->|Failure: roll back| Stop
 ```
 
-A release upgrade reuses a matching cache. If its schema differs, rebuild explicitly before starting MCP with the selected release. Check startup failures with `python3 compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
+A release upgrade reuses a matching cache. If its schema differs, rebuild explicitly before starting MCP with the selected release. Check startup failures with `python3 compose/compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
 
 ## Recovery
 
@@ -139,12 +139,14 @@ A normal restart resumes indexed content and folder scan checkpoints. Indexed se
 | Key/account mismatch or malformed schema | Restore matching state or explicitly discard the derived cache with a rebuild. A rebuild preserves the existing key, so an invalid key file must be repaired separately. |
 | Re-extract existing mail or discard a damaged cache | Stop MCP, rebuild, then restart it and allow coverage to refill. |
 
-To rebuild intentionally, leave Bridge available, stop MCP first and run the operator command from `deploy/`:
+For Kubernetes, use the [stopped-workload maintenance procedure](deployment-kubernetes.md#rebuild-the-index).
+
+For Docker, to rebuild intentionally, leave Bridge available, stop MCP first and run the operator command from `deploy/`:
 
 ```sh
-python3 compose.py stop proton-mcp
-python3 compose.py run --rm --no-deps proton-mcp index-rebuild --config /run/mcp-config.toml
-python3 compose.py up -d proton-mcp
+python3 compose/compose.py stop proton-mcp
+python3 compose/compose.py run --rm --no-deps proton-mcp index-rebuild --config /run/mcp-config.toml
+python3 compose/compose.py up -d proton-mcp
 ```
 
 The rebuild command acquires the exclusive index lock and refuses to run while another writer holds it. It removes only the database, its `-journal`/`-wal`/`-shm` sidecars and the sanitized status file. It retains the lock file and encryption key, and does not touch Proton mail, Bridge's cache, the MCP token or reference key. Do not remove the whole `guided-keys` volume: it also stores the reference key and any static MCP token.
@@ -153,13 +155,13 @@ The next MCP start creates the current schema and begins indexing from Bridge. T
 
 Corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status.
 
-To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
+To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment-compose.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
 
 The index is optional to back up because Bridge can rebuild it. If retaining a backup, stop writes and preserve the matching database and key together. Deleting the database is not a promise of forensic erasure from filesystem snapshots or backups.
 
 ## Verification
 
-Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment.md#cold-restart-test).
+Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment-compose.md#cold-restart-test).
 
 [Documentation index](README.md) · [Mail tools](mail-tools.md) · [Mail adapter](mail-adapter.md)
 

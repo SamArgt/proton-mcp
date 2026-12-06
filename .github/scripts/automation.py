@@ -19,7 +19,7 @@ IMAGE_PATHS = {
 VERSION_FILE = "deploy/release.json"
 # Keep these aligned with release.yml push.paths, including the shipped launcher.
 STACK_PATHS = tuple(dict.fromkeys(p for paths in IMAGE_PATHS.values() for p in paths)) + (
-    VERSION_FILE, "deploy/compose.py", "deploy/upgrade.py", "deploy/config.example.toml",
+    VERSION_FILE, "deploy/compose/compose.py", "deploy/compose/upgrade.py", "deploy/config.example.toml", "deploy/kubernetes/",
     ".github/workflows/release.yml", ".github/scripts/automation.py", ".github/scripts/package_release.py",
 )
 PLUGIN_MANIFEST = "plugins/proton/plugin.json"
@@ -53,7 +53,8 @@ def classify(paths):
     images = [name for name, patterns in IMAGE_PATHS.items()
               if automation or any(matches(p, patterns) for p in paths)
               or (name == "proton-bridge" and any(p in paths for p in ("deploy/bridge/check.py", "deploy/bridge/test_guided.py", "deploy/bridge/test_settings.py")))]
-    return {"rust": rust, "docs": docs, "automation": automation,
+    kubernetes = automation or any(matches(p, ("deploy/kubernetes/", *IMAGE_PATHS["proton-mcp"], *IMAGE_PATHS["proton-bridge"])) for p in paths)
+    return {"rust": rust, "docs": docs, "automation": automation, "kubernetes": kubernetes,
             "plugin": automation or any(p.startswith("plugins/") for p in paths),
             "images": {"include": [{"component": name} for name in images]},
             "has_images": bool(images)}

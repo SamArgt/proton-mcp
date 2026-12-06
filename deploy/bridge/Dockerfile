@@ -30,7 +30,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 COPY --from=verified /package/bridge.deb /tmp/bridge.deb
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && apt-get update \
-    && apt-get install -y --no-install-recommends /tmp/bridge.deb ca-certificates gnupg pass openssl util-linux python3-grpcio python3-protobuf \
+    && apt-get install -y --no-install-recommends /tmp/bridge.deb ca-certificates gnupg pass openssl util-linux tini python3-grpcio python3-protobuf \
     && rm -rf /var/lib/apt/lists/* /tmp/bridge.deb \
     && groupadd --gid 10002 bridge \
     && useradd --uid 10002 --gid 10002 --create-home --home-dir /home/bridge bridge \
@@ -43,4 +43,4 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/bridge-entrypoint
 ENV HOME=/home/bridge GNUPGHOME=/home/bridge/.gnupg PASSWORD_STORE_DIR=/home/bridge/.password-store
 USER 10002:10002
 WORKDIR /home/bridge
-ENTRYPOINT ["bridge-entrypoint"]
+ENTRYPOINT ["/usr/bin/tini", "--", "bridge-entrypoint"]

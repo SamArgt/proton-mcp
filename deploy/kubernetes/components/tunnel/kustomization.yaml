@@ -1,0 +1,31 @@
+{
+  "apiVersion": "kustomize.config.k8s.io/v1alpha1",
+  "kind": "Component",
+  "patches": [
+    {
+      "path": "patch.yaml"
+    },
+    {
+      "patch": "apiVersion: v1\nkind: Service\nmetadata:\n  name: proton-mcp\n$patch: delete\n"
+    },
+    {
+      "target": {
+        "kind": "StatefulSet",
+        "name": "proton-mcp"
+      },
+      "path": "prepare.json"
+    }
+  ],
+  "images": [
+    {
+      "name": "ghcr.io/openai/tunnel-client",
+      "newName": "ghcr.io/openai/tunnel-client",
+      "newTag": "v0.0.22",
+      "digest": "sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9"
+    },
+    {
+      "name": "proton-mcp",
+      "newTag": "local"
+    }
+  ]
+}

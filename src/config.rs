@@ -34,7 +34,7 @@ pub struct Config {
     pub write: crate::mail::write::WriteConfig,
     #[serde(default)]
     pub index: IndexConfig,
-    // Consumed and validated by the Compose launcher, never by request handling.
+    // Consumed by deployment launchers/preparation and dashboard route guidance.
     #[serde(default)]
     pub deployment: toml::Table,
     #[serde(default)]

@@ -2,7 +2,7 @@
 
 The operator signs in to Proton through the dashboard. Bridge persists that session. MCP independently enforces `oauth`, `static-token` or `none` on the selected direct or tunnel route. Missing or invalid configuration for the selected mode fails startup.
 
-The account dashboard trusts its private operator route in all three modes. Any browser on that route can manage Bridge login. The [deployment guide](deployment.md#quickstart) covers local dashboard access through the laptop's loopback interface.
+The account dashboard trusts its private operator route in all three modes. Any browser on that route can manage Bridge login. The [deployment guide](deployment-compose.md#quickstart) covers local dashboard access through the laptop's loopback interface.
 
 | Credential | Presented by | Accepted by | Purpose |
 |---|---|---|---|
@@ -39,7 +39,7 @@ Set `auth_mode = "none"` explicitly in `config.toml`. Each request uses the conf
 
 ## Static-token mode
 
-In the dashboard deployment, MCP generates a random 64-character hexadecimal token on first start and reuses it from `guided-keys`. Authentication compares it in constant time on every MCP request. Missing or incorrect tokens yield 401 with a Bearer challenge. The token grants `mail.read` plus every explicitly enabled `[write.permissions]` capability. Enabling writes authorizes every holder of the existing token; there is no separate write token. Operators can use **Reveal** or **Copy** under **Connect an MCP client** in the private dashboard. The dashboard receives only a read-only token copy, never the reference key. Direct clients receive it through their credential configuration. On the tunnel route, the tunnel client supplies it as a local authorization header. [Dashboard token access](guided-setup.md#runtime-behavior) · [Client setup](codex-plugin.md#direct-connection) · [Tunnel setup](deployment.md#secure-mcp-tunnel-setup)
+In the dashboard deployment, MCP generates a random 64-character hexadecimal token on first start and reuses it from `guided-keys`. Authentication compares it in constant time on every MCP request. Missing or incorrect tokens yield 401 with a Bearer challenge. The token grants `mail.read` plus every explicitly enabled `[write.permissions]` capability. Enabling writes authorizes every holder of the existing token; there is no separate write token. Operators can use **Reveal** or **Copy** under **Connect an MCP client** in the private dashboard. The dashboard receives only a read-only token copy, never the reference key. Direct clients receive it through their credential configuration. On the tunnel route, the tunnel client supplies it as a local authorization header. [Dashboard token access](guided-setup.md#runtime-behavior) · [Client setup](codex-plugin.md#direct-connection) · [Tunnel setup](deployment-compose.md#secure-mcp-tunnel-setup)
 
 ## OAuth mode
 
@@ -56,7 +56,7 @@ The authorization server must issue signed JWT access tokens; opaque-token intro
 
 OAuth bounds are configured under `[auth_limits]` in [config.example.toml](../deploy/config.example.toml). `verify_timeout_secs` covers verification and waiting for a key refresh (12 seconds by default). `key_ttl_secs` controls key-cache lifetime (300 seconds), and `refresh_interval_secs` limits refreshes for unknown key IDs (60 seconds). Token size, metadata response size, key count and network timeouts are also bounded there. Failure to refresh an expired cache rejects authentication. The server does not trust a key URL supplied by a token. Restart after changing issuer, owner binding or static-token files.
 
-On the tunnel route, the tunnel client forwards MCP discovery and the OAuth bearer. Keep the browser login endpoint reachable, configure the discovery origins, and match the issuer’s token audience to the resource advertised through the hosted connection. [Tunnel OAuth settings](deployment.md#secure-mcp-tunnel-setup)
+On the tunnel route, the tunnel client forwards MCP discovery and the OAuth bearer. Keep the browser login endpoint reachable, configure the discovery origins, and match the issuer’s token audience to the resource advertised through the hosted connection. [Tunnel OAuth settings](deployment-compose.md#secure-mcp-tunnel-setup)
 
 A successful OAuth login grants access to the deployment’s connected mailbox through its owner binding.
 

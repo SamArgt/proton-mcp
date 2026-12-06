@@ -115,7 +115,7 @@ resend. This reduces duplicate sends; it does not promise exactly-once delivery.
 process lock. Compose mounts the separate `send-receipts` volume only in MCP.
 Compose requires `/var/lib/proton-mcp/sends`; standalone deployments may configure
 another private writable path. Include receipts and their matching reference key
-in [stopped-stack backups](deployment.md#recovery-and-backups).
+in [stopped-stack backups](deployment-compose.md#recovery-and-backups).
 The configured `max_receipts` cap blocks new sends without evicting old records.
 Storage failure prevents new sends; a failure to persist an SMTP outcome reports
 unknown. Restart and search-index rebuild retain receipts. Do not delete this

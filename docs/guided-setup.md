@@ -1,27 +1,25 @@
 # Account dashboard
 
-An always-on private UI manages Proton sign-in and shows account, sync and MCP status. Any browser on the operator’s route can open it, including during a Bridge or MCP outage. Start with the [deployment quickstart](deployment.md#quickstart).
+A private UI manages Proton sign-in and shows account, sync and MCP status. Any browser on the operator’s route can open it, including during a Bridge or MCP outage. Start with the [deployment guides](deployment.md).
 
 ## Component flow
 
-The dashboard sends login and status actions to the Bridge login helper. The helper manages Bridge and publishes the mailbox settings that MCP needs to connect.
+The dashboard sends login and status actions to the Bridge login helper over a restricted Unix socket. The helper manages Bridge through authenticated gRPC and publishes the mailbox settings that MCP needs to connect. The diagram shows these logical responsibilities independently of deployment boundaries.
 
 ```mermaid
 flowchart LR
     UI["Account dashboard"]
-    subgraph Container["Bridge container"]
-        Helper["Bridge login helper"]
-        Bridge["Proton Mail Bridge"]
-    end
-    Settings[("Mailbox settings / guided-mail")]
+    Helper["Bridge login helper"]
+    Bridge["Proton Mail Bridge"]
+    Settings[("Published mailbox settings")]
     MCP["MCP server"]
-    UI -->|Unix socket| Helper
-    Helper <-->|Authenticated gRPC| Bridge
+    UI -->|Login and status| Helper
+    Helper <-->|Account control| Bridge
     Helper -->|Publish snapshot| Settings
-    Settings -->|Read-only mount| MCP
+    Settings -->|Read settings| MCP
 ```
 
-Bridge keeps its session and keychain in its own volume. MCP receives the published credential, ports, sender and public certificate. The dashboard can operate while MCP waits for these settings.
+Bridge keeps its session and keychain in its own persistent state. MCP has read-only access to the published credential, ports, sender and public certificate. The dashboard can operate while MCP waits for these settings.
 
 ## Account lifecycle
 
@@ -53,7 +51,7 @@ The dashboard follows the visual tokens and component conventions of [Proton's w
 
 Local HTML and CSS use a system-font fallback; no external stylesheets, fonts or scripts are loaded. The layout adapts to narrow screens and the browser's light/dark preference, with visible keyboard focus and status text alongside color indicators.
 
-Page navigation links to service status, account management and MCP clients. **Connect an MCP client** starts expanded; the Docker-host command is under **Codex CLI setup** in direct static-token mode. Closing the connection panel still clears a revealed token.
+Page navigation links to service status, account management and MCP clients. **Connect an MCP client** starts expanded and shows the MCP URL, authentication guidance and token controls. Deployment and CLI commands belong in the platform guides. Closing the connection panel clears a revealed token.
 
 The masked token field contains only a bullet placeholder until Reveal is requested; Hide empties the field rather than retaining a secret behind a password mask.
 
@@ -75,11 +73,11 @@ Token access uses a same-origin JSON `POST /api/token` after a button click, nev
 
 The endpoint only reads the configured `dashboard.token_file`. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
 
-Compose gives the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
+Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
 
 MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot.
 
-Outside Compose, publication is opt-in with root `dashboard_token_file` in TOML; it must point to a separate file from the persistent keys.
+For standalone processes, publication is opt-in with root `dashboard_token_file` in TOML; it must point to a separate file from the persistent keys.
 
 ### Mailbox publication and persistence
 
@@ -89,10 +87,10 @@ Both the helper and MCP enforce `mail.credential_field_bytes` on credential fiel
 
 The Bridge volume keeps the session, keychain, private key and pinned account. Unexpected account or certificate changes require recovery from matching state.
 
-Container boundaries and image mapping are defined in [Architecture](architecture.md#runtime-architecture). Operations and backups are covered in [Deployment](deployment.md#recovery-and-backups).
+Container boundaries, image mapping and storage are defined in the deployment architecture for [Compose](deployment-compose.md#deployment-architecture) and [Kubernetes](deployment-kubernetes.md#deployment-architecture). Each guide also covers operations and backups.
 
 ## Verification
 
-Synthetic tests cover login challenges, logout, reconnect, owner binding, credential publication and the token endpoint's mode, browser-origin, JSON and size restrictions. Live Proton login and hosted-client compatibility remain deployment acceptance checks. [Cold-restart test](deployment.md#cold-restart-test)
+Synthetic tests cover login challenges, logout, reconnect, owner binding, credential publication and the token endpoint's mode, browser-origin, JSON and size restrictions. Live Proton login and hosted-client compatibility remain deployment acceptance checks. [Cold-restart test](deployment-compose.md#cold-restart-test)
 
 [Documentation index](README.md) · [Deployment](deployment.md) · [Search index](search-index.md)
