@@ -3,7 +3,10 @@ use std::{sync::Arc, time::Instant};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
-use schemars::JsonSchema;
+use schemars::{
+    JsonSchema, Schema,
+    transform::{RecursiveTransform, Transform},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -225,7 +228,37 @@ pub(crate) struct ToolSpec {
 }
 
 fn schema<T: JsonSchema>() -> serde_json::Map<String, Value> {
-    schemars::schema_for!(T).as_object().unwrap().clone()
+    let mut schema = schemars::schema_for!(T);
+    RecursiveTransform(split_type_unions).transform(&mut schema);
+    schema.as_object().unwrap().clone()
+}
+
+fn split_type_unions(schema: &mut Schema) {
+    let Some(types) = schema.get("type").and_then(Value::as_array).cloned() else {
+        return;
+    };
+    // Single-type branches avoid Inspector's portability warning while retaining
+    // explicit nulls, optional properties and all sibling constraints.
+    schema.remove("type");
+    let branches = Value::Array(
+        types
+            .into_iter()
+            .map(|kind| json!({"type": kind}))
+            .collect(),
+    );
+    if schema.get("anyOf").is_some() {
+        // An existing union is an independent constraint; do not overwrite it.
+        schema
+            .as_object_mut()
+            .unwrap()
+            .entry("allOf")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("generated allOf must be an array")
+            .push(json!({"anyOf": branches}));
+    } else {
+        schema.insert("anyOf".into(), branches);
+    }
 }
 
 impl ToolSpec {
@@ -500,5 +533,103 @@ impl ServerHandler for ProtonMcp {
             "mail operation completed"
         );
         Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_preserve_nullable_inputs_and_constraints() {
+        let tools = tools();
+        let search = &tools
+            .iter()
+            .find(|t| t.name == "mail_search")
+            .unwrap()
+            .input_schema;
+        assert!(search.get("required").is_none());
+        assert_eq!(search["additionalProperties"], false);
+        for field in [
+            "query",
+            "folder_ref",
+            "sender",
+            "recipient",
+            "subject",
+            "since",
+            "before",
+            "cursor",
+        ] {
+            assert_eq!(
+                search["properties"][field],
+                json!({"anyOf": [{"type": "string"}, {"type": "null"}]})
+            );
+        }
+        assert_eq!(
+            search["properties"]["unread"],
+            json!({"anyOf": [{"type": "boolean"}, {"type": "null"}]})
+        );
+        assert_eq!(
+            search["properties"]["limit"],
+            json!({"anyOf": [{"type": "integer"}, {"type": "null"}], "minimum": 0, "format": "uint32"})
+        );
+
+        let draft = &tools
+            .iter()
+            .find(|t| t.name == "mail_update_draft")
+            .unwrap()
+            .input_schema;
+        assert_eq!(
+            draft["required"],
+            json!(["message_ref", "expected_revision", "patch"])
+        );
+        assert_eq!(draft["properties"]["patch"]["$ref"], "#/$defs/DraftPatch");
+        let patch = &draft["$defs"]["DraftPatch"];
+        assert!(patch.get("required").is_none());
+        assert_eq!(patch["additionalProperties"], false);
+        for field in ["to", "cc", "bcc"] {
+            assert_eq!(
+                patch["properties"][field],
+                json!({"anyOf": [{"type": "array"}, {"type": "null"}], "items": {"type": "string"}})
+            );
+        }
+        for field in ["subject", "body"] {
+            assert_eq!(
+                patch["properties"][field],
+                json!({"anyOf": [{"type": "string"}, {"type": "null"}]})
+            );
+        }
+    }
+
+    #[test]
+    fn type_unions_preserve_existing_composition_and_annotation_data() {
+        let mut schema = schemars::json_schema!({
+            "type": "object",
+            "properties": {
+                "value": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                    "anyOf": [{"const": 1}, {"type": "null"}],
+                    "allOf": [{"maximum": 10}]
+                }
+            },
+            "default": {"type": ["string", "null"]},
+            "examples": [{"type": ["array", "null"]}]
+        });
+        let original = schema.clone();
+        RecursiveTransform(split_type_unions).transform(&mut schema);
+        assert_eq!(schema.get("default"), original.get("default"));
+        assert_eq!(schema.get("examples"), original.get("examples"));
+        assert_eq!(
+            schema.get("properties").unwrap()["value"],
+            json!({
+                "minimum": 0,
+                "anyOf": [{"const": 1}, {"type": "null"}],
+                "allOf": [
+                    {"maximum": 10},
+                    {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+                ]
+            })
+        );
     }
 }
