@@ -1,47 +1,30 @@
 # Architecture
 
-One deployment serves one Proton Mail account through six read tools, attachment resources and seven opt-in write tools. Rust handles HTTP, capability authorization and IMAP/SMTP access. Proton Mail Bridge owns the Proton session, decryption and synchronization.
+One deployment serves one Proton Mail account through six read tools, attachment resources and seven opt-in write tools.
+
+The MCP server authorizes client requests and accesses mail through Proton Mail Bridge. Bridge owns the Proton session, decryption and synchronization. The account dashboard lets the operator manage sign-in and service status.
 
 ## Runtime architecture
 
-Each service runs in its own container. The direct and tunnel paths are deployment alternatives.
-
-The [Compose renderer](../deploy/compose.py) reads `config.toml` and defines Bridge, MCP and the dashboard for the selected `deployment.route`. All six route/auth combinations use the same validated topology. Nonsecret settings and limits live in TOML; Compose does not load `.env`.
+The main mail flow is client → MCP server → Bridge → Proton Mail. Each service inside the Docker host runs in its own container.
 
 ```mermaid
-flowchart TD
-    Browser["Operator browser"]
+flowchart LR
     Client["MCP client"]
-    Hosted["OpenAI tunnel endpoint"]
+    Browser["Operator browser"]
     subgraph Host["Docker host"]
-        UI["dashboard container"]
-        subgraph Net["Shared network namespace"]
-            subgraph MCPContainer["proton-mcp container"]
-                MCP["MCP endpoint"]
-                Indexer["Optional index worker"]
-            end
-            Bridge["bridge container"]
-            Tunnel["tunnel-client container, when enabled"]
-        end
-        SearchDB[("Encrypted search database / mail-index")]
-        Keys[("Persistent MCP and index keys / guided-keys")]
-        Status[("Sanitized index progress / index-status")]
+        MCP["MCP server"]
+        UI["Account dashboard"]
+        Bridge["Proton Mail Bridge"]
     end
-    Browser -->|Private admin route on port 8766| UI
-    UI -->|Login and status over Unix socket| Bridge
-    Client -->|Direct route| MCP
-    Client -->|Tunnel route| Hosted
-    Tunnel -->|Outbound HTTPS polling| Hosted
-    Tunnel -->|Loopback HTTP on port 8765| MCP
-    MCP -->|IMAP/SMTP with verified STARTTLS| Bridge
-    Indexer -->|Read-only IMAP with verified STARTTLS| Bridge
-    MCP -->|Indexed queries and search snapshots| SearchDB
-    MCP -->|Load persistent keys| Keys
-    Indexer -->|Decoded text and scan checkpoints| SearchDB
-    Indexer -->|Publish counts and timestamps| Status
-    Status -->|Read-only mount| UI
+    Client -->|Mail tools and attachments| MCP
+    Browser -->|Private admin route| UI
+    MCP -->|Mail access| Bridge
+    UI -->|Sign-in and status| Bridge
     Bridge -->|Account and mail sync| Proton["Proton Mail"]
 ```
+
+Detailed views: [connection routes](#connection-routes), [dashboard and mailbox setup](guided-setup.md#component-flow), [search indexing](search-index.md#component-flow) and [MCP request lifecycle](mcp-server.md#request-lifecycle).
 
 | Service | Image | Process |
 |---|---|---|
@@ -50,11 +33,41 @@ flowchart TD
 | `bridge` | `proton-bridge` | Proton Mail Bridge and the Python login helper communicate over authenticated gRPC. |
 | `tunnel-client` | `ghcr.io/openai/tunnel-client` | Forwards hosted requests to MCP when the tunnel route is selected. |
 
+The [Compose renderer](../deploy/compose.py) reads `config.toml` and defines the services for the selected route and auth mode. Nonsecret settings and limits live in TOML; Compose does not load `.env`.
+
+## Connection routes
+
+Direct and tunnel routes are alternatives. On the direct route, local clients use the host loopback mapping; remote clients use an HTTPS reverse proxy. On the tunnel route, the tunnel client polls OpenAI outbound to receive requests and return responses.
+
+```mermaid
+flowchart LR
+    Client["MCP client"]
+    Direct["Host loopback or HTTPS proxy"]
+    Hosted["OpenAI tunnel endpoint"]
+    subgraph Net["Bridge network namespace"]
+        Tunnel["Tunnel client, when enabled"]
+        MCP["MCP endpoint"]
+    end
+    Client -->|Direct route| Direct
+    Direct --> MCP
+    Client -->|Tunnel route| Hosted
+    Hosted <-->|Tunnel polls over HTTPS| Tunnel
+    Tunnel -->|Loopback HTTP| MCP
+```
+
+Bridge, MCP and the optional tunnel client share a network namespace. MCP accesses Bridge over verified STARTTLS. Bridge's mail listeners stay private; only the direct route publishes the MCP port on host loopback.
+
+The dashboard has its own private operator route. [Deployment variants and ports](deployment.md#choose-a-variant)
+
 ## Access boundaries
 
-The dashboard opens independently of Bridge and MCP. It trusts its private operator route and uses a restricted Unix socket for login/status actions. In static-token mode it can reveal or copy the MCP token from a separate read-only token volume; it cannot access MCP's reference key. Bridge publishes the IMAP/SMTP ports, sending address, shared credential and public certificate to a volume mounted read-only by MCP. [Dashboard behavior](guided-setup.md)
+The dashboard opens independently of Bridge and MCP. It trusts its private operator route and uses a restricted Unix socket for login/status actions. In static-token mode it can reveal or copy the MCP token from a separate read-only token volume; it cannot access MCP's reference key.
 
-The direct route exposes MCP on host loopback, with HTTPS proxy access when configured. The tunnel route uses outbound polling. MCP independently enforces the selected mode. OAuth validates an external authorization server’s tokens and owner binding, static-token checks the deployment’s generated bearer token, and no-auth grants access to callers on the route. [Deployment variants](deployment.md#choose-a-variant) · [Authentication](authentication.md)
+Bridge publishes the IMAP/SMTP ports, sending address, shared credential and public certificate to a volume mounted read-only by MCP. [Dashboard behavior](guided-setup.md#component-flow)
+
+MCP independently enforces the selected auth mode. OAuth validates an external authorization server's tokens and owner binding. Static-token checks the generated bearer token. No-auth grants read-only access to callers on the route. [Authentication](authentication.md)
+
+Write tools require separate ordinary-write, read-state and send capabilities. Client approval policy is independent of server authorization. [Write behavior and limitations](mail-writes.md)
 
 ## State ownership
 
@@ -71,22 +84,20 @@ The direct route exposes MCP on host loopback, with HTTPS proxy access when conf
 | Index progress | MCP writes sanitized counts and timestamps to `index-status`; dashboard mounts it read-only. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 
-Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged. Indexed search snapshots expire on restart, so clients must repeat those searches. [Backups and recovery](deployment.md#recovery-and-backups)
+Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged.
+
+Indexed search snapshots expire on restart, so clients must repeat those searches. [Backups and recovery](deployment.md#recovery-and-backups)
 
 ## Full-text index
 
-The optional index worker runs inside MCP and reads Bridge through the same verified, read-only IMAP boundary. SQLCipher encrypts SQLite FTS5 storage in a dedicated volume. `mail_search` routes requests with `query` to the index and validates candidates against Bridge; other mail operations retain their live IMAP paths. The index is a rebuildable cache. The dashboard and tunnel never mount its database or key. [Index lifecycle and coverage](search-index.md) · [Tables and schema](index-schema.md)
+The optional index worker runs inside MCP and reads Bridge through verified, read-only IMAP. It maintains an encrypted, rebuildable search cache. `mail_search` requests with `query` use the index and validate candidates against Bridge; other mail operations retain their live IMAP paths.
 
-Before opening the HTTP listener, MCP validates the index key, account binding and application schema, then applies supported upgrades atomically through `rusqlite_migration` under the exclusive database lock. Failed migrations roll back and stop startup. Rebuild is an explicit operator action that discards derived content while preserving the encryption key. Indexed cursors bind to the running index instance and expire across restart, rebuild or restore. [Migration and rebuild flows](search-index.md#schema-upgrades)
+The dashboard receives sanitized progress only; neither it nor the tunnel mounts the database or key. See the [index component flow](search-index.md#component-flow), [schema upgrades and rebuilds](search-index.md#schema-upgrades) and [database schema](index-schema.md).
 
 ## Verification
 
-The repository implements the dashboard, six mail tools, three auth modes, Compose variants and Codex plugin template. Synthetic tests cover their local contracts. Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. [Acceptance checks](deployment.md#cold-restart-test)
+Synthetic tests cover local contracts for the dashboard, mail tools, authentication, Compose variants and Codex plugin template.
+
+Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. [Acceptance checks](deployment.md#cold-restart-test)
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tools](mail-tools.md)
-
-Write tools preserve existing read-tool semantics and use independent ordinary
-write, read-state and send capabilities. Native client approval policy remains
-separate. Draft replacement verifies the new content before moving the old copy
-to Trash; SMTP submission persists a pending receipt before network work.
-[Write behavior and limitations](mail-writes.md)

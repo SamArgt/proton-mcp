@@ -2,6 +2,27 @@
 
 An always-on private UI manages Proton sign-in and shows account, sync and MCP status. Any browser on the operator’s route can open it, including during a Bridge or MCP outage. Start with the [deployment quickstart](deployment.md#quickstart).
 
+## Component flow
+
+The dashboard sends login and status actions to the Bridge login helper. The helper manages Bridge and publishes the mailbox settings that MCP needs to connect.
+
+```mermaid
+flowchart LR
+    UI["Account dashboard"]
+    subgraph Container["Bridge container"]
+        Helper["Bridge login helper"]
+        Bridge["Proton Mail Bridge"]
+    end
+    Settings[("Mailbox settings / guided-mail")]
+    MCP["MCP server"]
+    UI -->|Unix socket| Helper
+    Helper <-->|Authenticated gRPC| Bridge
+    Helper -->|Publish snapshot| Settings
+    Settings -->|Read-only mount| MCP
+```
+
+Bridge keeps its session and keychain in its own volume. MCP receives the published credential, ports, sender and public certificate. The dashboard can operate while MCP waits for these settings.
+
 ## Account lifecycle
 
 ```mermaid
@@ -16,7 +37,9 @@ stateDiagram-v2
     Connected --> SignedOut: Sign out or session expires
 ```
 
-A single existing connected account requires **Use signed-in account** before publication. Reconnect is bound to the original Proton account. The dashboard supports password sign-in, TOTP and separate mailbox passwords. Hardware-key-only challenges, human verification and recovery of locked accounts are current UI limitations. Existing Bridge configurations must use IMAP STARTTLS.
+A single existing connected account requires **Use signed-in account** before publication. Reconnect is bound to the original Proton account. Existing Bridge configurations must use IMAP STARTTLS.
+
+The dashboard supports password sign-in, TOTP and separate mailbox passwords. Hardware-key-only challenges, human verification and recovery of locked accounts are current UI limitations.
 
 ## Status
 
@@ -26,7 +49,9 @@ When `[index].enabled` is true, the dashboard reads sanitized status from its re
 
 ## Interface
 
-The dashboard follows the visual tokens and component conventions of [Proton's web design system](https://design-system.protontech.ch/): purple primary actions, neutral settings panels, 8 px control radii and compact typography. Local HTML and CSS implement these styles with a system-font fallback; no external stylesheets, fonts or scripts are loaded. The layout adapts to narrow screens and the browser's light/dark preference, with visible keyboard focus and status text alongside color indicators.
+The dashboard follows the visual tokens and component conventions of [Proton's web design system](https://design-system.protontech.ch/): purple primary actions, neutral settings panels, 8 px control radii and compact typography.
+
+Local HTML and CSS use a system-font fallback; no external stylesheets, fonts or scripts are loaded. The layout adapts to narrow screens and the browser's light/dark preference, with visible keyboard focus and status text alongside color indicators.
 
 Page navigation links to service status, account management and MCP clients. **Connect an MCP client** starts expanded; the Docker-host command is under **Codex CLI setup** in direct static-token mode. Closing the connection panel still clears a revealed token.
 
@@ -34,14 +59,35 @@ The masked token field contains only a bullet placeholder until Reveal is reques
 
 ## Runtime behavior
 
-- **Access** comes from the private admin route. Exact Host/Origin checks and JSON-only state changes protect browser requests. The browser receives status and fixed action results.
-- **MCP token** appears masked under **Connect an MCP client** in static-token mode. **Reveal** fetches and displays it; **Hide** clears it. **Copy** fetches it directly into the clipboard without revealing it. Closing the panel, changing route or leaving the tab clears the displayed value. Clipboard failures offer manual copying through Reveal. OAuth and no-auth modes have no token controls.
-- **Token access** uses a same-origin JSON `POST /api/token` only after a button click, never status polling or the initial HTML. Responses use `Cache-Control: no-store`; the UI does not store the token in browser storage. The endpoint only reads the `dashboard.token_file` path configured in TOML and returns 404 outside static-token mode or 503 while the token is unavailable. The dashboard trusts the private operator route, so everyone admitted to that route can retrieve the MCP token.
-- **Bridge login** is owned by the helper in the Bridge container. It holds the single desktop gRPC event stream independently of browser tabs. Passwords and codes pass through memory and stay out of logs.
-- **Mailbox publication** writes an immutable snapshot of the shared IMAP/SMTP credential, both STARTTLS ports, sending address and public certificate, then atomically selects it. Both the helper and MCP enforce `mail.credential_field_bytes` on credential fields. MCP reads through a read-only mount. The helper rejects implicit-TLS mode for either protocol. A credential, sending-address or port change triggers an MCP restart under Compose.
-- **Persistence** keeps the session, keychain, private key and pinned account in the Bridge volume. Unexpected account or certificate changes require recovery from matching state.
+### Operator access and login
 
-Compose gives the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot. The existing persistent token remains in `guided-keys` and is preserved across upgrades. Outside Compose, publication is opt-in with root `dashboard_token_file` in TOML; it must point to a separate file from the persistent keys.
+Access comes from the private admin route. Exact Host/Origin checks and JSON-only state changes protect browser requests. The browser receives status and fixed action results.
+
+The helper owns Bridge login and holds the single desktop gRPC event stream independently of browser tabs. Passwords and codes pass through memory and stay out of logs.
+
+### MCP token
+
+The token appears masked under **Connect an MCP client** in static-token mode. **Reveal** fetches and displays it; **Hide** clears it. **Copy** fetches it directly into the clipboard without revealing it. Clipboard failures offer manual copying through Reveal.
+
+Closing the panel, changing route or leaving the tab clears the displayed value. OAuth and no-auth modes have no token controls.
+
+Token access uses a same-origin JSON `POST /api/token` after a button click, never status polling or the initial HTML. Responses use `Cache-Control: no-store`; the UI does not store the token in browser storage.
+
+The endpoint only reads the configured `dashboard.token_file`. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
+
+Compose gives the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
+
+MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot.
+
+Outside Compose, publication is opt-in with root `dashboard_token_file` in TOML; it must point to a separate file from the persistent keys.
+
+### Mailbox publication and persistence
+
+The helper writes an immutable snapshot of the shared IMAP/SMTP credential, both STARTTLS ports, sending address and public certificate, then atomically selects it. MCP reads through a read-only mount.
+
+Both the helper and MCP enforce `mail.credential_field_bytes` on credential fields. The helper rejects implicit-TLS mode for either protocol. A credential, sending-address or port change triggers an MCP restart under Compose.
+
+The Bridge volume keeps the session, keychain, private key and pinned account. Unexpected account or certificate changes require recovery from matching state.
 
 Container boundaries and image mapping are defined in [Architecture](architecture.md#runtime-architecture). Operations and backups are covered in [Deployment](deployment.md#recovery-and-backups).
 

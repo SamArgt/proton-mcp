@@ -2,9 +2,35 @@
 
 The optional background indexer runs inside `proton-mcp`. Bridge remains the source of mailbox data. The index is an encrypted, rebuildable cache for `mail_search` requests containing `query`.
 
+## Component flow
+
+The worker builds the cache in the background. Each indexed search queries that cache, then checks candidates against live Bridge state before returning results.
+
+```mermaid
+flowchart LR
+    Bridge["Proton Mail Bridge"]
+    subgraph MCP["MCP server"]
+        Worker["Index worker"]
+        Search["Indexed mail_search"]
+    end
+    DB[("Encrypted database / mail-index")]
+    Status[("Sanitized progress / index-status")]
+    UI["Account dashboard"]
+    Worker -->|Read-only IMAP| Bridge
+    Worker -->|Text and checkpoints| DB
+    Search -->|Query and snapshots| DB
+    Search -->|Live candidate validation| Bridge
+    Worker -->|Publish counts and timestamps| Status
+    Status -->|Read-only mount| UI
+```
+
 ## Storage and access
 
-Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires `guided_mailbox`: the dashboard-managed Bridge helper publishes the authoritative Proton account identity. Enabled standalone indexing without that binding is rejected; standalone mail access without indexing remains supported. SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randomly generated 32-byte key lives at `index.key_file`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity. Startup verifies the key and account, then upgrades a supported older schema. Unknown or newer schemas are rejected. Error messages omit database content and search terms.
+Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires `guided_mailbox`: the dashboard-managed Bridge helper publishes the authoritative Proton account identity. Enabled standalone indexing without that binding is rejected; standalone mail access without indexing remains supported.
+
+SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randomly generated 32-byte key lives at `index.key_file`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
+
+Startup verifies the key and account, then upgrades a supported older schema. Unknown or newer schemas are rejected. Error messages omit database content and search terms.
 
 Compose gives only MCP access to `mail-index` and the key volume. The dashboard reads a separate sanitized `index-status` snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, migrations and rebuilding.
 
@@ -47,11 +73,17 @@ This is a derived search cache of mail exposed by Bridge. It is not a mailbox ar
 
 ## Synchronization and coverage
 
-The worker lists selectable folders, verifies their generations and scans descending UID ranges in bounded batches per folder per cycle. A separate arrival boundary prioritizes newly arrived mail while older history is still being indexed. It reads through the existing verified STARTTLS connection and uses `EXAMINE`, UID operations and `BODY.PEEK`, preserving unread status. Successfully processed content and scan checkpoints survive normal restarts. New messages and deletions are reconciled on later passes. Folder-generation changes invalidate the old records. Failed enumeration never authorizes deleting a whole folder's content. Read/unread flags are checked live during search rather than cached.
+The worker lists selectable folders, verifies their generations and scans descending UID ranges in bounded batches per folder per cycle. A separate arrival boundary prioritizes newly arrived mail while older history is still being indexed. It reads through the existing verified STARTTLS connection and uses `EXAMINE`, UID operations and `BODY.PEEK`, preserving unread status.
 
-Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decodes MIME transfer encodings and character sets, selects a representation from multipart alternatives and extracts readable HTML without fetching remote resources. Oversized messages are marked truncated; failures are counted and retried. Repeated failures stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing uses bounded background work and yields between batches so interactive calls can proceed.
+Successfully processed content and scan checkpoints survive normal restarts. New messages and deletions are reconciled on later passes. Folder-generation changes invalidate the old records. Failed enumeration never authorizes deleting a whole folder's content. Read/unread flags are checked live during search rather than cached.
 
-Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed` and `last_synced_at`. Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization. Successful writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
+Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decodes MIME transfer encodings and character sets, selects a representation from multipart alternatives and extracts readable HTML without fetching remote resources. Oversized messages are marked truncated; failures are counted and retried.
+
+Repeated failures stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing uses bounded background work and yields between batches so interactive calls can proceed.
+
+Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed` and `last_synced_at`. Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
+
+Successful writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
 
 A successful empty search or absent `next_cursor` describes the indexed search snapshot only. Pending, failed or truncated mail may still contain matching text. A stale dashboard status is displayed as unknown rather than healthy.
 
@@ -61,7 +93,11 @@ Without `query`, `mail_search` retains the existing live IMAP path. With `query`
 
 Search remains scoped to one folder, defaults to Inbox and orders results by descending UID. Existing sender/recipient/subject/date/unread filters are validated against Bridge, as are message existence and the folder generation. Results carry the same authenticated `message_ref`, with an optional bounded plain-text body prefix in `snippet`; the preview is not positioned around the matching term.
 
-The first indexed page creates an encrypted, short-lived snapshot of matching UIDs. The cursor authenticates the account, folder generation, filters, snapshot, offset and running index instance. Background indexing does not reorder that snapshot. Deleted messages can disappear from subsequent pages; newly indexed matches require a fresh search. Sessions expire after `session_ttl_seconds` and are cleared on restart. A fresh random instance binding prevents old cursors from matching reused snapshot IDs after a rebuild or database restore; cursors without the current binding return `cursor_expired`. The result/session budgets prevent unbounded snapshots. `max_results` applies to text candidates before live structured filters, so narrow the text query itself when it is too broad. Restart an expired search.
+The first indexed page creates an encrypted, short-lived snapshot of matching UIDs. The cursor authenticates the account, folder generation, filters, snapshot, offset and running index instance. Background indexing does not reorder that snapshot.
+
+Deleted messages can disappear from subsequent pages; newly indexed matches require a fresh search. Sessions expire after `session_ttl_seconds` and are cleared on restart. A fresh random instance binding prevents old cursors from matching reused snapshot IDs after a rebuild or database restore; cursors without the current binding return `cursor_expired`.
+
+The result/session budgets prevent unbounded snapshots. `max_results` applies to text candidates before live structured filters, so narrow the text query itself when it is too broad. Restart an expired search.
 
 Bridge must be reachable for every indexed search page. There is no automatic fallback to Bridge's raw-byte text search and no offline cached-mail mode.
 
@@ -73,9 +109,13 @@ All index paths, polling/batch sizes, extraction limits, database size, query bo
 
 Schema migrations are embedded in the binary and run automatically through `rusqlite_migration` when MCP opens the index. SQLite's `PRAGMA user_version` is the schema version; the separate `account_binding` table stores the mailbox identity. The current schema version is **2**. Versions are an application compatibility contract, not an operator setting.
 
-Existing v1 indexes used `metadata.version = 1` and left `user_version` unset. Startup validates their application schema and single matching owner before adopting them. It then applies the initial baseline and account-binding migration in one transaction. This preserves indexed messages, FTS entries and synchronization checkpoints. Fresh databases receive their schema and account binding in the same migration transaction. An empty version-zero file left by a failed first migration can retry initialization. Normal restarts reuse the migrated database and expire indexed search cursors; live IMAP cursors retain their account, filter and generation checks.
+Existing v1 indexes used `metadata.version = 1` and left `user_version` unset. Startup validates their application schema and single matching owner before adopting them. It then applies the initial baseline and account-binding migration in one transaction. This preserves indexed messages, FTS entries and synchronization checkpoints.
 
-All pending migrations run atomically while the existing exclusive writer lock is held, using the unlocked SQLCipher connection. They share the configured operation deadline and database page budget. If a migration fails, its transaction rolls back; MCP does not silently delete or rebuild the index. Unknown, malformed or newer schemas, a wrong account/key, and migration failures stop MCP startup before its HTTP listener opens. Bridge and the dashboard remain separate services. Restore a compatible database/image, adjust resource limits if an upgrade exceeds them, or follow the explicit rebuild procedure below.
+Fresh databases receive their schema and account binding in the same migration transaction. An empty version-zero file left by a failed first migration can retry initialization. Normal restarts reuse the migrated database and expire indexed search cursors; live IMAP cursors retain their account, filter and generation checks.
+
+All pending migrations run atomically while the existing exclusive writer lock is held, using the unlocked SQLCipher connection. They share the configured operation deadline and database page budget. If a migration fails, its transaction rolls back; MCP does not silently delete or rebuild the index.
+
+Unknown, malformed or newer schemas, a wrong account/key, and migration failures stop MCP startup before its HTTP listener opens. Bridge and the dashboard remain separate services. Restore a compatible database/image, adjust resource limits if an upgrade exceeds them, or follow the explicit rebuild procedure below.
 
 Automatic downgrades are not supported. An older image must not be expected to understand a database upgraded by a newer image. Retain the matching database and key if rollback requires restoring a backup. [Migration development](development.md#index-schema-migrations)
 
@@ -126,7 +166,9 @@ The rebuild command acquires the exclusive index lock and refuses to run while a
 
 The next MCP start creates the current schema and begins indexing from Bridge. The service can answer ordinary mail calls while history is being indexed; text searches initially return incomplete coverage or `index_unavailable` until their folder is prepared. Check progress in the dashboard and start fresh searches as coverage grows. Rebuild invalidates all indexed search cursors; message references remain governed by their account, folder generation and UID.
 
-Corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status. To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
+Corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status.
+
+To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
 
 The index is optional to back up because Bridge can rebuild it. If retaining a backup, stop writes and preserve the matching database and key together. Deleting the database is not a promise of forensic erasure from filesystem snapshots or backups.
 
