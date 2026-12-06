@@ -1,8 +1,8 @@
 # Development tools
 
-## PDF extraction runtime
+## Local prerequisites
 
-PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. Linux PDF workers enforce an address-space limit; macOS workers enforce CPU, wall-time and output limits. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads)
+PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads) · [Extraction resource limits](mail-adapter.md#resource-limits)
 
 ## Install MCP Inspector
 
