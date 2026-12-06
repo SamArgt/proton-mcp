@@ -1,6 +1,6 @@
 # Index database schema
 
-This page describes the encrypted search cache at schema version **2**. The authoritative definitions are the embedded [initial baseline](../src/index/migrations/001_initial.sql) and [account-binding migration](../src/index/migrations/002_account_binding.sql), registered by the [migration module](../src/index/migrations.rs). See [Full-text search index](search-index.md) for database locations, access, synchronization, upgrades and rebuild commands.
+This page describes the encrypted search cache at schema version **2**. The authoritative definition is the embedded [schema.sql](../src/index/schema.sql), initialized and validated by the [schema module](../src/index/schema.rs). See [Full-text search index](search-index.md) for database locations, access, synchronization, upgrades and rebuild commands.
 
 ## Conventions and relationships
 
@@ -19,7 +19,7 @@ Types and constraints below are the declared SQL definitions. These are ordinary
 | `singleton` | `INTEGER PRIMARY KEY CHECK(singleton = 1)` | The only permitted binding key. The constraint allows at most one row; startup additionally requires a row to exist. |
 | `owner` | `TEXT NOT NULL` | Internal binding derived from the configured mailbox owner and the authoritative Proton account identity published by the helper. |
 
-This binding is separate from authentication credentials and contains neither the SQLCipher key nor an MCP token. It is checked before adopting or migrating existing indexed content.
+This binding is separate from authentication credentials and contains neither the SQLCipher key nor an MCP token. It is checked before reusing indexed content.
 
 ## Folder checkpoints
 
@@ -76,7 +76,7 @@ It uses `documents` as external content, with the same row ID. FTS5 maintains to
 | `documents_ad` | After delete | Removes the old row's tokens with FTS5's special `delete` command. |
 | `documents_au` | After update | Removes the old tokens, then adds the new fields. |
 
-The baseline enables FTS5 `secure-delete`. Connection initialization also enables SQLite `secure_delete`; this does not promise erasure from filesystem snapshots or backups. The search joins FTS matches to `documents`, restricting folder, generation and `failed = 0`, and orders by descending UID.
+The schema enables FTS5 `secure-delete`. Connection initialization also enables SQLite `secure_delete`; this does not promise erasure from filesystem snapshots or backups. The search joins FTS matches to `documents`, restricting folder, generation and `failed = 0`, and orders by descending UID.
 
 FTS5 owns its shadow tables (`documents_fts_data`, `documents_fts_idx`, `documents_fts_docsize` and `documents_fts_config`). They hold engine-managed index blocks, segment lookup data, token counts and settings. Application code must update `documents` and let the triggers maintain FTS rather than editing shadow tables. SQLite also creates internal indexes for primary/unique constraints; there are no separately declared application indexes beyond those constraints and FTS5.
 
@@ -97,18 +97,12 @@ FTS5 owns its shadow tables (`documents_fts_data`, `documents_fts_idx`, `documen
 
 The signed client cursor contains the snapshot ID, offset, folder, generation and filter digest, plus a random identifier for the running index instance. That instance identifier exists only in memory and is renewed on each open. An old cursor therefore expires after restart, rebuild or backup restore, even when the new database reuses a snapshot ID. It is not a schema column or a persistent secret.
 
-## Version history and migration metadata
+## Schema version
 
-`PRAGMA user_version` is SQLite database-header metadata, not an application table. `rusqlite_migration` updates it in the same transaction as the pending migrations. There is no separate migration-history or checksum table; ordered, immutable SQL files in source control define the versions.
+`PRAGMA user_version` is SQLite database-header metadata, not an application table. Initialization creates the schema, sets version **2** and inserts the account binding in the same transaction. An empty version-zero database can be initialized; every nonempty database must match the current version and schema definitions exactly.
 
-| Stored version | Schema | Upgrade behavior |
-|---|---|---|
-| Legacy `user_version = 0`, `metadata.version = 1` | Original folders, documents, FTS/triggers and sessions, plus `metadata(owner TEXT NOT NULL, version INTEGER NOT NULL)`. | Validate the expected application schema and exactly one matching owner/version row, then atomically apply the idempotent baseline and migration 2. |
-| `user_version = 1` | The same baseline, now explicitly versioned. | Validate the baseline and owner, then apply migration 2. |
-| `user_version = 2` | The tables described above; `metadata` has been removed. | Validate current schema/account, clear sessions and resume indexing. |
+No schema conversion or automatic cache deletion occurs. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
 
-Migration 2 creates `account_binding`, copies the verified owner into its singleton row, then drops `metadata`. It does not alter documents, FTS content or folder checkpoints. A new or verified-empty version-zero database runs both migrations and binds the account inside the same transaction. Unknown nonempty schemas and newer versions are rejected; automatic downgrades and automatic cache deletion are not supported.
-
-For operations, follow [schema upgrades](search-index.md#schema-upgrades) and [recovery/rebuild](search-index.md#recovery). For adding a version, follow [migration development](development.md#index-schema-migrations).
+For operations, follow [schema behavior](search-index.md#schema-and-rebuilds) and [recovery/rebuild](search-index.md#recovery). For schema changes, follow [development guidance](development.md#index-schema).
 
 [Documentation index](README.md) · [Full-text search index](search-index.md)

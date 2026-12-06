@@ -34,10 +34,12 @@ metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/
 [deployment]
 route = "direct"
 project_name = "proton-mcp"
-mcp_image = "proton-mcp:local"
-bridge_image = "proton-bridge:local"
+# Optional overrides; omit to use the installed release's pinned images.
+# A source checkout without an installed release uses local build tags.
+# mcp_image = "proton-mcp:local"
+# bridge_image = "proton-bridge:local"
+# tunnel_image = "registry.example.com/tunnel:custom"
 bridge_platform = "linux/amd64"
-tunnel_image = "ghcr.io/openai/tunnel-client:v0.0.22@sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9"
 dashboard_host = "127.0.0.1"
 dashboard_port = 8766
 mcp_host = "127.0.0.1"

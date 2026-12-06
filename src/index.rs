@@ -1,5 +1,5 @@
 //! Encrypted, account-bound, disposable search cache. Only the mail adapter can feed it.
-mod migrations;
+mod schema;
 use crate::mail::MailError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -774,7 +774,7 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
     db.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(|_| "cannot bound index initialization")?;
     // Reject another account or unsupported schema before persistent PRAGMAs.
-    migrations::validate(&db, owner, existing)?;
+    schema::validate(&db, owner, existing)?;
     let init = || -> rusqlite::Result<()> {
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "secure_delete", true)?;
@@ -796,7 +796,7 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         Ok(())
     };
     init().map_err(|_| "cannot configure encrypted search storage")?;
-    migrations::initialize(&mut db, owner, existing)?;
+    schema::initialize(&mut db, owner, existing)?;
     // Sessions are process-lifetime snapshots; no stale cursors survive restart.
     db.execute("DELETE FROM sessions", [])
         .map_err(|_| "cannot expire index sessions")?;

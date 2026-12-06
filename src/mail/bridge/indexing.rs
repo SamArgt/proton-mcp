@@ -304,7 +304,7 @@ impl MailAdapter {
                 session,
                 offset,
             }) if *f == folder && filter == digest => {
-                if nonce.as_deref() != Some(index.cursor_nonce()) {
+                if nonce != index.cursor_nonce() {
                     return Err(MailError::CursorExpired);
                 }
                 Some((generation, session, offset))
@@ -395,7 +395,7 @@ impl MailAdapter {
                     folder,
                     generation,
                     filter: digest,
-                    nonce: Some(index.cursor_nonce().to_owned()),
+                    nonce: index.cursor_nonce().to_owned(),
                     session: snapshot.id,
                     offset,
                 })

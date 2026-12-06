@@ -14,6 +14,8 @@ try:
 except ImportError:
     os.execvp("uv", ["uv", "--cache-dir", "/tmp/proton-mcp-uv-cache", "run", "--python", "3.13", "python", *sys.argv])
 
+import upgrade
+
 ROOT = Path(__file__).resolve().parent
 DEPLOYMENT_FIELDS = {
     "route", "project_name", "mcp_image", "bridge_image", "bridge_platform", "tunnel_image",
@@ -32,9 +34,10 @@ def address(value):
 
 def render(config, path):
     """Produce a Compose document. Only topology is fixed; operator values are TOML."""
-    d = config["deployment"]
-    if set(d) != DEPLOYMENT_FIELDS:
-        raise ValueError("deployment must contain exactly the fields in config.example.toml")
+    provided = config["deployment"]
+    if set(provided) - DEPLOYMENT_FIELDS or DEPLOYMENT_FIELDS - upgrade.IMAGE_FIELDS - set(provided):
+        raise ValueError("deployment must contain the fields in config.example.toml; image overrides are optional")
+    d = {**upgrade.image_defaults(ROOT), **provided}
     import importlib.util
     spec = importlib.util.spec_from_file_location("bridge_helper_settings", ROOT / "bridge/guided/settings.py")
     settings = importlib.util.module_from_spec(spec)
@@ -136,6 +139,9 @@ def render(config, path):
             "depends_on": ["proton-mcp"], "restart": "unless-stopped", "command": command,
             "volumes": [{"type": "bind", "source": str(secret_path.resolve()), "target": "/run/tunnel-secrets",
                          "read_only": True, "bind": {"create_host_path": False}}]}
+    if (ROOT / "images.json").exists():
+        for service in services.values():
+            service.pop("build", None)
     return {"name": d["project_name"], "services": services, "networks": {"admin": {}},
             "volumes": {name: {} for name in ("bridge-home", "dashboard-control", "guided-mail", "guided-keys",
                                                "dashboard-token", "mail-index", "index-status", "send-receipts")}}
@@ -146,111 +152,42 @@ def compose_json(document):
     return json.dumps(document, indent=2).replace("$", "$$")
 
 
-def toml_dump(document):
-    """Serialize the string/numeric/list/table types used by deployment configuration."""
-    lines = []
-    def scalar(value):
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        if isinstance(value, (str, int, float, list)):
-            return json.dumps(value, ensure_ascii=False)
-        raise ValueError("unsupported configuration value")
-    def table(values, prefix):
-        if prefix:
-            lines.extend(["", "[" + ".".join(json.dumps(key) for key in prefix) + "]"])
-        for key, value in values.items():
-            if not isinstance(value, dict):
-                lines.append(json.dumps(key) + " = " + scalar(value))
-        for key, value in values.items():
-            if isinstance(value, dict):
-                table(value, [*prefix, key])
-    table(document, [])
-    return "\n".join(lines) + "\n"
-
-
-def migrate_env(path, env_path):
-    """Move only known nonsecret settings; retain unknown lines verbatim."""
-    import shlex
-    original = env_path.read_text() if env_path.exists() else ""
-    known = {"COMPOSE_FILE", "MCP_AUTH_MODE", "DASHBOARD_CONFIG", "DASHBOARD_ORIGIN",
-             "MCP_IMAGE", "BRIDGE_IMAGE", "TUNNEL_IMAGE", "TUNNEL_ID", "OAUTH_TRUSTED_ORIGINS"}
-    settings, retained = {}, []
-    for line in original.splitlines(keepends=True):
-        match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", line.rstrip("\r\n"))
-        if not match or match[1] not in known:
-            retained.append(line)
-            continue
-        tokens = shlex.split(match[2], comments=True)
-        if len(tokens) > 1 or (tokens and "$" in tokens[0]):
-            raise ValueError("legacy settings must use literal values")
-        settings[match[1]] = tokens[0] if tokens else ""
-    document = tomllib.loads((ROOT / "config.example.toml").read_text())
-    def merge(target, source):
-        for key, value in source.items():
-            if isinstance(value, dict) and isinstance(target.get(key), dict):
-                merge(target[key], value)
-            else:
-                target[key] = value
-    if path.exists():
-        merge(document, tomllib.loads(path.read_text()))
-    elif settings.get("DASHBOARD_CONFIG"):
-        previous = Path(settings["DASHBOARD_CONFIG"])
-        if not previous.is_absolute():
-            previous = env_path.parent / previous
-        merge(document, tomllib.loads(previous.read_text()))
-    route = document["deployment"]["route"]
-    if "COMPOSE_FILE" in settings:
-        files = settings["COMPOSE_FILE"].split(":")
-        supported = {"compose.yaml", "compose.direct.yaml", "compose.tunnel.yaml", "compose.dashboard.yaml"}
-        if set(files) - supported or "compose.yaml" not in files:
-            raise ValueError("custom Compose overlays require manual migration")
-        direct = any(Path(name).name == "compose.direct.yaml" for name in files)
-        tunnel = any(Path(name).name == "compose.tunnel.yaml" for name in files)
-        if direct == tunnel:
-            raise ValueError("legacy COMPOSE_FILE must select exactly one route")
-        route = "tunnel" if tunnel else "direct"
-        document["deployment"]["route"] = route
-        document["listen_addr"] = "127.0.0.1:8765" if tunnel else "0.0.0.0:8765"
-    if "MCP_AUTH_MODE" in settings:
-        document["auth_mode"] = settings["MCP_AUTH_MODE"]
-    if "DASHBOARD_ORIGIN" in settings:
-        document["dashboard"]["origin"] = settings["DASHBOARD_ORIGIN"]
-    for old, new in (("MCP_IMAGE", "mcp_image"), ("BRIDGE_IMAGE", "bridge_image"),
-                     ("TUNNEL_IMAGE", "tunnel_image"), ("TUNNEL_ID", "tunnel_id"),
-                     ("OAUTH_TRUSTED_ORIGINS", "oauth_trusted_origins")):
-        if old in settings:
-            document["deployment"][new] = settings[old]
-    render(document, path)  # Validate before touching either input.
-    def replace(destination, value, mode):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as file:
-            temporary = Path(file.name)
-            os.chmod(temporary, mode)
-            file.write(value)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, destination)
-    replace(path, toml_dump(document), 0o644)
-    if env_path.exists():
-        replace(env_path, "".join(retained), 0o600)
-    return len(settings)
+def run_compose(document, arguments, directory):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
+    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", prefix="proton-compose-") as file:
+        file.write(compose_json(document))
+        file.flush()
+        return subprocess.run(["docker", "compose", "--project-directory", str(directory), "--env-file", os.devnull,
+                               "-f", file.name, *arguments], env=env, check=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+        epilog="Manual upgrades: upgrade --latest or upgrade --release vMAJOR.MINOR.PATCH")
     parser.add_argument("--config", type=Path, default=ROOT / "config.toml")
-    parser.add_argument("--migrate-env", type=Path, help="move known nonsecret settings from a legacy .env into TOML")
     parser.add_argument("--render", action="store_true", help="print Compose JSON without starting services")
+    parser.add_argument("--local", action="store_true", help="use this checkout/bundle instead of the installed release")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    args.config = args.config.resolve()
     try:
-        if args.migrate_env is not None:
-            count = migrate_env(args.config, args.migrate_env)
-            print(f"Migrated {count} nonsecret settings to TOML; retained other environment lines without displaying values.")
+        active = None if args.local else upgrade.active_root(args.config)
+        if active and active.resolve() != ROOT:
+            forwarded = ["--config", str(args.config)]
+            if args.render:
+                forwarded.append("--render")
+            os.execv(sys.executable, [sys.executable, str(active / "compose.py"), *forwarded, *args.args])
+        if args.args and args.args[0] == "upgrade":
+            upgrade.run(args.args[1:], args.config, ROOT, run_compose)
             return
         config = tomllib.loads(args.config.read_text())
         document = render(config, args.config)
-    except (OSError, ValueError, KeyError, TypeError):
+    except subprocess.CalledProcessError as error:
+        parser.exit(error.returncode, "Deployment command failed; the active release and persistent volumes are retained.\n")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        if args.args and args.args[0] == "upgrade":
+            parser.exit(1, f"Upgrade failed: {error}\n")
         parser.error("invalid deployment configuration; compare with deploy/config.example.toml")
     serialized = compose_json(document)
     if args.render:
@@ -258,15 +195,10 @@ def main():
         return
     if not args.args:
         parser.error("provide a Compose command, for example: up -d")
-    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
-    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
-    # A temporary config file leaves stdin available for interactive `exec` and `run`.
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", prefix="proton-compose-") as file:
-        file.write(serialized)
-        file.flush()
-        result = subprocess.run(["docker", "compose", "--project-directory", str(ROOT), "--env-file", os.devnull,
-                                 "-f", file.name, *args.args], env=env)
-    sys.exit(result.returncode)
+    try:
+        run_compose(document, args.args, args.config.parent)
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
 
 
 if __name__ == "__main__":

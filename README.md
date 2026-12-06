@@ -10,4 +10,6 @@ Configure `deploy/config.toml`, start the stack with the TOML-driven Compose lau
 
 ## Deployment
 
+Upgrade manually with `python3 deploy/compose.py upgrade --latest`, or select `--release vMAJOR.MINOR.PATCH`. Each release supplies the matching MCP, Bridge and tunnel images. [Upgrade guide](docs/deployment.md#manual-upgrades)
+
 Choose direct HTTPS or an outbound tunnel, with OAuth, a static token or explicit no-auth mode. No-auth grants mailbox access to everyone who can reach the endpoint. [Deployment guide](docs/deployment.md) · [Technical docs](docs/README.md) · [Agent instructions](AGENTS.md)

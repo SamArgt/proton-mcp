@@ -2,6 +2,12 @@
 
 Start with the [documentation index](docs/README.md), [architecture](docs/architecture.md) and [glossary](docs/glossary.md). Read the component page before changing it. The root README is deliberately short and written for people deploying the project; keep implementation detail in `docs/`.
 
+## Temporary policy until publication readiness
+
+- Until this repository is ready for publication, do not consider backward compatibility when changing code, configuration, formats, schemas or documentation. Breaking changes are acceptable; do not add compatibility shims, migration paths or legacy support for earlier development versions.
+- Schema changes may update the development definition directly, with an explicit rebuild of the disposable search cache. Never reset Bridge state, persistent keys or send receipts.
+- Remove this entire temporary section when preparing the repository for publication, before pushing it to any remote Git server, including GitHub.
+
 ## Build and run
 
 - One Cargo package, Rust 1.97.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.
@@ -16,7 +22,7 @@ Start with the [documentation index](docs/README.md), [architecture](docs/archit
 - `src/auth.rs` owns HTTP authentication, owner binding and OAuth discovery. Authorize every MCP request before accessing Bridge. Never fall back to another auth mode. No-auth uses the configured mailbox owner without asserting a caller identity.
 - `src/mcp.rs` owns tool registration, schemas and result/error mapping. Keep public names, fields and stable error codes aligned with the [mail tool contract](docs/mail-tools.md).
 - `src/mail/` owns Proton-specific IMAP behavior, UID/UIDVALIDITY, references, cursors and MIME handling. Keep search, MIME transfer and output sizes bounded; include semaphore waits in request deadlines.
-- `src/index.rs`, `src/index/` and `src/mail/bridge/indexing.rs` own the encrypted search index, versioned migrations and read-only synchronization. During current development, no new migration or legacy compatibility work is required: schema changes may update the development schema directly with an explicit disposable-cache rebuild. Preserve existing behavior unless changing it intentionally; never reset Bridge, keys or send receipts. See [index storage and migrations](docs/search-index.md).
+- `src/index.rs`, `src/index/` and `src/mail/bridge/indexing.rs` own the encrypted search index, current schema and read-only synchronization. Preserve existing behavior unless changing it intentionally; never reset Bridge, keys or send receipts. See [index storage and schema](docs/search-index.md).
 - `deploy/` owns Compose variants and example configuration. `plugins/proton/` packages the remote connection and optional client workflow; authorization and limits remain in the server.
 - Use glossary terms. Update the owning page and examples when a contract changes. Document implemented behavior and remaining deployment acceptance steps accurately.
 

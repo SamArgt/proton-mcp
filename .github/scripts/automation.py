@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select PR checks and plan independent image releases using only the stdlib."""
+"""Select PR checks and plan one stack release using only the stdlib."""
 
 import argparse
 import json
@@ -16,7 +16,12 @@ IMAGE_PATHS = {
     "proton-bridge": ("deploy/bridge/Dockerfile", "deploy/bridge/.dockerignore",
                       "deploy/bridge/entrypoint.sh", "deploy/bridge/guided/", ".github/actions/build-image/"),
 }
-VERSION_FILE = "deploy/image-versions.json"
+VERSION_FILE = "deploy/release.json"
+# Keep these aligned with release.yml push.paths, including the shipped launcher.
+STACK_PATHS = tuple(dict.fromkeys(p for paths in IMAGE_PATHS.values() for p in paths)) + (
+    VERSION_FILE, "deploy/compose.py", "deploy/upgrade.py", "deploy/config.example.toml",
+    ".github/workflows/release.yml", ".github/scripts/automation.py", ".github/scripts/package_release.py",
+)
 PLUGIN_MANIFEST = "plugins/proton/plugin.json"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
@@ -60,17 +65,18 @@ def version(value):
     return tuple(map(int, value.split(".")))
 
 
-def image_floor(commit, component):
-    return version(json.loads(git("show", f"{commit}:{VERSION_FILE}"))[component])
+def release_floor(commit):
+    return version(json.loads(git("show", f"{commit}:{VERSION_FILE}"))["version"])
 
 
-def check_version_floors():
-    floors = json.loads(Path(VERSION_FILE).read_text())
-    if set(floors) != set(IMAGE_PATHS):
-        raise ValueError(f"{VERSION_FILE} must define exactly the two image components")
-    for value in floors.values():
-        version(value)
-    print("Image version floors are valid.")
+def check_release_config():
+    config = json.loads(Path(VERSION_FILE).read_text())
+    if set(config) != {"version", "tunnel_image"}:
+        raise ValueError(f"{VERSION_FILE} must define version and tunnel_image")
+    version(config["version"])
+    if not re.fullmatch(r"ghcr\.io/openai/tunnel-client:v[0-9.]+@sha256:[a-f0-9]{64}", config["tunnel_image"]):
+        raise ValueError("Tunnel image must have an upstream version and SHA-256 digest")
+    print("Stack version floor and tunnel pin are valid.")
 
 
 def ancestor(base, head):
@@ -80,10 +86,10 @@ def ancestor(base, head):
     return result.returncode == 0
 
 
-def release_plan(component, head, repository, releases):
+def release_plan(head, repository, releases):
     head = git("rev-parse", f"{head}^{{commit}}")
-    floor = image_floor(head, component)
-    prefix = f"{component}-v"
+    floor = release_floor(head)
+    prefix = "v"
     history = []
     for release in releases:
         tag = release["tag_name"]
@@ -103,7 +109,7 @@ def release_plan(component, head, repository, releases):
         if not ancestor(published_head, head):
             raise ValueError("Published release is not an ancestor; inspect main's history")
         paths = changed_paths(published_head, head)
-        if not any(matches(p, IMAGE_PATHS[component]) for p in paths) and floor == image_floor(published_head, component):
+        if not any(matches(p, STACK_PATHS) for p in paths):
             return {"changed": False}
 
     # A draft reserves a version before the build. Reruns of that commit reuse it.
@@ -118,8 +124,8 @@ def release_plan(component, head, repository, releases):
         chosen = floor if highest is None or floor > highest else (*highest[:2], highest[2] + 1)
         value = ".".join(map(str, chosen))
         tag = prefix + value
-    return {"changed": True, "component": component, "version": value, "tag": tag,
-            "sha": head, "image": f"ghcr.io/{repository.lower()}/{component}",
+    return {"changed": True, "version": value, "tag": tag,
+            "sha": head, "registry": f"ghcr.io/{repository.lower()}",
             "previous": previous, "draft_exists": draft is not None}
 
 
@@ -167,13 +173,12 @@ def main():
     plugin.add_argument("--base", required=True)
     plugin.add_argument("--head", required=True)
     plan = commands.add_parser("plan")
-    plan.add_argument("--component", choices=IMAGE_PATHS, required=True)
     plan.add_argument("--head", required=True)
     plan.add_argument("--repository", required=True)
     plan.add_argument("--releases", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "validate":
-        check_version_floors()
+        check_release_config()
     elif args.command == "changes":
         emit(classify(changed_paths(args.base, args.head, pull_request=True)))
     elif args.command == "plugin":
@@ -181,7 +186,7 @@ def main():
     else:
         # gh api --paginate --slurp produces one array per page.
         releases = [release for page in json.loads(args.releases.read_text()) for release in page]
-        emit(release_plan(args.component, args.head, args.repository, releases))
+        emit(release_plan(args.head, args.repository, releases))
 
 
 if __name__ == "__main__":

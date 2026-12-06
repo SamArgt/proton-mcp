@@ -1,6 +1,7 @@
-name: Release images
+name: Release stack
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -13,28 +14,28 @@ on:
       - deploy/bridge/.dockerignore
       - deploy/bridge/entrypoint.sh
       - deploy/bridge/guided/**
-      - deploy/image-versions.json
+      - deploy/release.json
+      - deploy/compose.py
+      - deploy/upgrade.py
+      - deploy/config.example.toml
       - .github/workflows/release.yml
       - .github/actions/build-image/**
       - .github/scripts/automation.py
+      - .github/scripts/package_release.py
 
 permissions:
   contents: read
 
+# One version reservation and publication sequence for the complete stack.
+concurrency:
+  group: release-stack
+  cancel-in-progress: false
+
 jobs:
   release:
-    name: Release ${{ matrix.component }}
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [proton-mcp, proton-bridge]
-    # Serialize each version stream without replacing pending merges.
-    concurrency:
-      group: release-${{ matrix.component }}
-      cancel-in-progress: false
-      queue: max
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 70
     permissions:
       contents: write
       packages: write
@@ -47,13 +48,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-      - name: Plan this image release
+      - name: Plan the stack release
         id: plan
-        env:
-          COMPONENT: ${{ matrix.component }}
         run: |
-          python3 .github/scripts/automation.py plan --component "$COMPONENT" \
-            --head "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --releases "$RUNNER_TEMP/releases.json"
+          python3 .github/scripts/automation.py plan --head "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY" --releases "$RUNNER_TEMP/releases.json"
       - name: Reserve the version with a draft release
         if: steps.plan.outputs.changed == 'true' && steps.plan.outputs.draft_exists != 'true'
         env:
@@ -61,13 +60,26 @@ jobs:
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
         run: |
           gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft \
-            --title "$RELEASE_TAG" --notes 'Image build and verification are pending.'
-      - name: Build and verify the release image
-        id: build
+            --title "Proton MCP $RELEASE_TAG" --notes 'Stack build and verification are pending.'
+      - name: Check deployment and release automation
+        if: steps.plan.outputs.changed == 'true'
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+          python3 .github/scripts/automation.py validate
+          python3 deploy/check.py
+      - name: Build and verify MCP
+        id: mcp
         if: steps.plan.outputs.changed == 'true'
         uses: ./.github/actions/build-image
         with:
-          component: ${{ matrix.component }}
+          component: proton-mcp
+          version: ${{ steps.plan.outputs.version }}
+      - name: Build and verify Bridge
+        id: bridge
+        if: steps.plan.outputs.changed == 'true'
+        uses: ./.github/actions/build-image
+        with:
+          component: proton-bridge
           version: ${{ steps.plan.outputs.version }}
       - name: Log in to GHCR
         if: steps.plan.outputs.changed == 'true'
@@ -76,40 +88,33 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push the tested image and record its digest
+      - name: Push both tested images and package the deployment
         if: steps.plan.outputs.changed == 'true'
         env:
-          IMAGE: ${{ steps.plan.outputs.image }}
+          REGISTRY: ${{ steps.plan.outputs.registry }}
           VERSION: ${{ steps.plan.outputs.version }}
-          IMAGE_ID: ${{ steps.build.outputs.image-id }}
+          MCP_IMAGE_ID: ${{ steps.mcp.outputs.image-id }}
+          BRIDGE_IMAGE_ID: ${{ steps.bridge.outputs.image-id }}
         run: |
-          docker tag "$IMAGE_ID" "$IMAGE:$VERSION"
-          docker push "$IMAGE:$VERSION"
-          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' > "$RUNNER_TEMP/manifest.json"
-          python3 - <<'PY'
-          import json, os, pathlib, re
-          digest = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'manifest.json').read_text())['digest']
-          assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest), digest
-          image = os.environ['IMAGE']
-          version = os.environ['VERSION']
-          sha = os.environ['GITHUB_SHA']
-          repo = os.environ['GITHUB_REPOSITORY']
-          notes = f'''Image: `{image}:{version}`
-
-          Pinned image: `{image}:{version}@{digest}`
-
-          Platform: `linux/amd64`. Built and verified from [{sha}](https://github.com/{repo}/commit/{sha}).
-
-          Image release versions are independent of the bundled application version.
-          '''
-          pathlib.Path(os.environ['RUNNER_TEMP'], 'release-notes.md').write_text(notes)
-          PY
-      - name: Publish the release and source tag
+          docker tag "$MCP_IMAGE_ID" "$REGISTRY/proton-mcp:$VERSION"
+          docker tag "$BRIDGE_IMAGE_ID" "$REGISTRY/proton-bridge:$VERSION"
+          docker push "$REGISTRY/proton-mcp:$VERSION"
+          docker push "$REGISTRY/proton-bridge:$VERSION"
+          MCP_DIGEST=$(docker buildx imagetools inspect "$REGISTRY/proton-mcp:$VERSION" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          BRIDGE_DIGEST=$(docker buildx imagetools inspect "$REGISTRY/proton-bridge:$VERSION" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          python3 .github/scripts/package_release.py --version "$VERSION" --repository "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" --mcp-digest "$MCP_DIGEST" --bridge-digest "$BRIDGE_DIGEST" \
+            --output "$RUNNER_TEMP/stack-release"
+      - name: Publish the complete release
         if: steps.plan.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          gh release edit "$RELEASE_TAG" --draft=false --latest=false \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
-          cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+          gh release upload "$RELEASE_TAG" --clobber \
+            "$RUNNER_TEMP/stack-release/proton-mcp-deploy.tar.gz" \
+            "$RUNNER_TEMP/stack-release/proton-mcp-deploy.tar.gz.sha256" \
+            "$RUNNER_TEMP/stack-release/images.json"
+          gh release edit "$RELEASE_TAG" --draft=false --latest \
+            --notes-file "$RUNNER_TEMP/stack-release/release-notes.md"
+          cat "$RUNNER_TEMP/stack-release/release-notes.md" >> "$GITHUB_STEP_SUMMARY"

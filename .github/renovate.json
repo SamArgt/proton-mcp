@@ -48,8 +48,8 @@
     },
     {
       "customType": "regex",
-      "description": "Track the tunnel image configured in deployment TOML",
-      "managerFilePatterns": ["/^deploy/config\\.example\\.toml$/"],
+      "description": "Track the tunnel image shipped with every stack release",
+      "managerFilePatterns": ["/^deploy/release\\.json$/"],
       "matchStrings": [
         "(?<depName>ghcr\\.io/openai/tunnel-client):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],

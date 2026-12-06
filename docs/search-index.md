@@ -30,9 +30,9 @@ Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires `g
 
 SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randomly generated 32-byte key lives at `index.key_file`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
 
-Startup verifies the key and account, then upgrades a supported older schema. Unknown or newer schemas are rejected. Error messages omit database content and search terms.
+Startup verifies the key, account and current schema. Any nonempty database with a different schema is rejected. Error messages omit database content and search terms.
 
-Compose gives only MCP access to `mail-index` and the key volume. The dashboard reads a separate sanitized `index-status` snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, migrations and rebuilding.
+Compose gives only MCP access to `mail-index` and the key volume. The dashboard reads a separate sanitized `index-status` snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, initialization and rebuilding.
 
 Each indexed record belongs to a folder, UIDVALIDITY and UID. Folder occurrences are kept independently, so Proton labels may duplicate indexed content. The Message-ID header is not used as a unique identity. Stored text consists of decoded subject, sender, recipients and bounded body text. Attachment payloads are not indexed.
 
@@ -65,9 +65,9 @@ The database contains these application objects:
 | `documents` | Decoded searchable fields and truncated/failed extraction state, keyed by folder, generation and UID. |
 | `documents_fts` | FTS5 search structures maintained by insert/update/delete triggers. |
 | `sessions` | Bounded, expiring search snapshots; cleared on MCP restart. |
-| `PRAGMA user_version` | The last completed schema migration. |
+| `PRAGMA user_version` | The current schema identifier, set atomically during initialization. |
 
-See [Index database schema](index-schema.md) for every application column, key and constraint, the logical relationships, FTS5 structures/triggers and version history.
+See [Index database schema](index-schema.md) for every application column, key and constraint, the logical relationships, FTS5 structures/triggers and current schema version.
 
 This is a derived search cache of mail exposed by Bridge. It is not a mailbox archive: deleted messages are eventually removed during reconciliation. Bridge's session, keychain and encrypted mail cache remain separately owned by `bridge-home`.
 
@@ -105,42 +105,27 @@ Bridge must be reachable for every indexed search page. There is no automatic fa
 
 All index paths, polling/batch sizes, extraction limits, database size, query bounds, preview size, snapshot limits and operation/queue bounds are exposed under `[index]` in [config.example.toml](../deploy/config.example.toml). The separate `[mail]` table controls interactive IMAP, MIME and wire limits. Configuration validation rejects zero, inconsistent or excessive resource settings.
 
-## Schema upgrades
+## Schema and rebuilds
 
-Schema migrations are embedded in the binary and run automatically through `rusqlite_migration` when MCP opens the index. SQLite's `PRAGMA user_version` is the schema version; the separate `account_binding` table stores the mailbox identity. The current schema version is **2**. Versions are an application compatibility contract, not an operator setting.
+The binary embeds one [current schema](../src/index/schema.sql), initialized and validated by [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **2**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
-Existing v1 indexes used `metadata.version = 1` and left `user_version` unset. Startup validates their application schema and single matching owner before adopting them. It then applies the initial baseline and account-binding migration in one transaction. This preserves indexed messages, FTS entries and synchronization checkpoints.
+Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the configured operation deadline and database page budget. Failure rolls back the transaction and stops startup.
 
-Fresh databases receive their schema and account binding in the same migration transaction. An empty version-zero file left by a failed first migration can retry initialization. Normal restarts reuse the migrated database and expire indexed search cursors; live IMAP cursors retain their account, filter and generation checks.
+Existing databases must match the current version, table/trigger definitions and account binding before any persistent settings or search sessions change. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. A wrong key/account, unsupported schema or malformed database fails closed; the server never deletes or converts the cache automatically.
 
-All pending migrations run atomically while the existing exclusive writer lock is held, using the unlocked SQLCipher connection. They share the configured operation deadline and database page budget. If a migration fails, its transaction rolls back; MCP does not silently delete or rebuild the index.
-
-Unknown, malformed or newer schemas, a wrong account/key, and migration failures stop MCP startup before its HTTP listener opens. Bridge and the dashboard remain separate services. Restore a compatible database/image, adjust resource limits if an upgrade exceeds them, or follow the explicit rebuild procedure below.
-
-Automatic downgrades are not supported. An older image must not be expected to understand a database upgraded by a newer image. Retain the matching database and key if rollback requires restoring a backup. [Migration development](development.md#index-schema-migrations)
+During development, schema changes update the current definition directly. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 
 ```mermaid
-flowchart TD
-    Start["MCP startup with indexing enabled"] --> Open["Acquire lock and open SQLCipher"]
-    Open --> Validate["Validate key, account and application schema"]
-    Validate -->|Current schema| Ready["Expire indexed cursors; start MCP and index worker"]
-    Validate -->|New or empty database| Create["Create schema and bind account in one transaction"]
-    Validate -->|Supported older schema| Migrate["Apply pending migrations in one transaction"]
-    Validate -->|Invalid or newer schema, wrong key or account| Stop["Stop MCP startup; retain stored data"]
+flowchart LR
+    Open["Unlock encrypted database"] --> Validate["Validate schema and account"]
+    Validate -->|Current schema and account| Ready["Expire snapshots and serve"]
+    Validate -->|Empty database| Create["Create schema, binding and version atomically"]
+    Validate -->|Unsupported schema, wrong account or corruption| Stop["Stop MCP startup; retain state"]
     Create -->|Commit| Ready
-    Migrate -->|Commit| Ready
     Create -->|Failure: roll back| Stop
-    Migrate -->|Failure: roll back| Stop
 ```
 
-For an ordinary image upgrade:
-
-1. Retain the deployment's volumes and project name. If rollback must preserve the cache, take a stopped-write backup of the database and matching key first.
-2. Build the new MCP image or select a published image using the [release guide](ci-releases.md#use-a-published-image).
-3. From `deploy/`, run `python3 compose.py up -d --force-recreate proton-mcp dashboard`. If Bridge or network topology also changes, follow the [full-stack upgrade procedure](deployment.md#recovery-and-backups).
-4. MCP completes any supported schema migration before listening for requests. Check the dashboard and, if startup fails, `python3 compose.py logs --tail 100 proton-mcp`. Repeat searches to obtain fresh cursors.
-
-Schema migration preserves cached content. It does not re-extract successfully indexed messages after changes to body-extraction limits or decoding behavior; use a rebuild when those messages need to be processed again.
+A release upgrade reuses a matching cache. If its schema differs, rebuild explicitly before starting MCP with the selected release. Check startup failures with `python3 compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
 
 ## Recovery
 
@@ -148,9 +133,9 @@ A normal restart resumes indexed content and folder scan checkpoints. Indexed se
 
 | Situation | Flow |
 |---|---|
-| Supported schema upgrade | Automatic migration retains cached content and scan checkpoints. No rebuild is needed. |
-| Migration exceeds the time or storage budget | Pending schema changes roll back. Correct the resource limit or available disk space and restart MCP. |
-| Database from a newer release | Use a compatible image or restore a matching older database backup. No automatic downgrade occurs. |
+| Current schema | Normal restarts retain cached content and scan checkpoints. |
+| Initialization exceeds the time or storage budget | Schema creation rolls back. Correct the resource limit or available disk space and restart MCP. |
+| Different schema | Explicitly rebuild the disposable cache or restore a database matching the selected release. |
 | Key/account mismatch or malformed schema | Restore matching state or explicitly discard the derived cache with a rebuild. A rebuild preserves the existing key, so an invalid key file must be repaired separately. |
 | Re-extract existing mail or discard a damaged cache | Stop MCP, rebuild, then restart it and allow coverage to refill. |
 
@@ -174,7 +159,7 @@ The index is optional to back up because Bridge can rebuild it. If retaining a b
 
 ## Verification
 
-Synthetic database and IMAP tests cover encryption/account binding, encrypted schema upgrades, migration rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment.md#cold-restart-test).
+Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment.md#cold-restart-test).
 
 [Documentation index](README.md) · [Mail tools](mail-tools.md) · [Mail adapter](mail-adapter.md)
 
@@ -187,12 +172,8 @@ Read-state changes preserve the cache because Seen is checked live; star changes
 invalidate only the Starred view. Background results and checkpoints cannot be
 stored for a folder invalidated since they were fetched. The existing worker
 refreshes affected folders; coverage can be incomplete until it catches up.
-Indexed search includes lock waits in its mail deadline. No schema change or new
-migration is needed for these write tools. Durable send receipts are separate and
+Indexed search includes lock waits in its mail deadline. These write tools use the current schema. Durable send receipts are separate and
 must survive an index rebuild.
 
-During current development, future disposable-index schema edits may update the
-development schema directly with an explicitly requested cache rebuild. New
-migration or legacy-compatibility work is not required yet. Existing implemented
-migration behavior above remains accurate and unchanged. Never reset Bridge,
-keys or send receipts as part of an index rebuild.
+Schema edits may update the development schema directly with an explicit cache
+rebuild. Never reset Bridge, keys or send receipts as part of an index rebuild.

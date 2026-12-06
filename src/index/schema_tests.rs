@@ -1,0 +1,200 @@
+use crate::index::{Index, IndexConfig, MailError, now, unavailable};
+use rusqlite::{Connection, limits::Limit};
+
+const OWNER: &str = "synthetic-schema-owner";
+const KEY: [u8; 32] = [41; 32];
+
+fn configuration(root: &std::path::Path) -> IndexConfig {
+    IndexConfig {
+        enabled: true,
+        database_file: root.join("encrypted.db"),
+        key_file: root.join("key"),
+        status_file: root.join("status.json"),
+        ..IndexConfig::default()
+    }
+}
+
+fn connection(config: &IndexConfig) -> Connection {
+    let db = Connection::open(&config.database_file).unwrap();
+    let key_hex = KEY.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    db.pragma_update(None, "key", format!("x'{key_hex}'"))
+        .unwrap();
+    db
+}
+
+async fn populated_database(config: &IndexConfig) {
+    std::fs::write(&config.key_file, KEY).unwrap();
+    drop(Index::open(config.clone(), OWNER.into()).await.unwrap());
+    let db = connection(config);
+    db.execute("INSERT INTO folders VALUES('INBOX',7,300,5,1234,900)", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO documents(folder,generation,uid,subject,sender,recipients,body,truncated,failed)
+         VALUES('INBOX',7,900,'Synthetic','sender@example.invalid','reader@example.invalid',
+                'EncryptedSchemaMarker café insurance',0,0),
+               ('INBOX',7,800,'Other synthetic','','','Partial message',1,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO documents(folder,generation,uid,subject,sender,recipients,body,truncated,failed,failed_at)
+         VALUES('INBOX',7,700,'','','','',0,1,?)",
+        [now()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions(id,folder,generation,filter,expires,uids)
+         VALUES(77,'INBOX',7,'prior-search',?,'[900]')",
+        [now() + 3600],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn encrypted_reopens_preserve_content_checkpoints_and_search() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    populated_database(&config).await;
+    for _ in 0..2 {
+        let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
+        let id = index
+            .snapshot("INBOX".into(), 7, "query".into(), "CAFE insurance".into())
+            .await
+            .unwrap();
+        let page = index
+            .page(id, "INBOX".into(), 7, "query".into(), 0, 20)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].uid, 900);
+        assert!(page.items[0].snippet.contains("EncryptedSchemaMarker"));
+        assert_eq!(
+            (
+                page.coverage.indexed,
+                page.coverage.pending,
+                page.coverage.truncated,
+                page.coverage.failed
+            ),
+            (2, 2, 1, 1)
+        );
+        assert_eq!(page.coverage.last_synced_at, Some(1234));
+        assert_eq!(index.fresh_boundary("INBOX".into(), 7).await.unwrap(), 900);
+        let next: u32 = index
+            .run(|db, _| {
+                db.query_row(
+                    "SELECT next_uid FROM folders WHERE name='INBOX'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(unavailable)
+            })
+            .await
+            .unwrap();
+        assert_eq!(next, 300);
+        assert!(matches!(
+            index
+                .page(77, "INBOX".into(), 7, "prior-search".into(), 0, 20)
+                .await,
+            Err(MailError::CursorExpired)
+        ));
+        drop(index);
+        let bytes = std::fs::read(&config.database_file).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(
+            !bytes
+                .windows(b"EncryptedSchemaMarker".len())
+                .any(|part| part == b"EncryptedSchemaMarker")
+        );
+        assert_eq!(std::fs::read(&config.key_file).unwrap(), KEY);
+    }
+}
+
+#[tokio::test]
+async fn altered_schema_or_account_is_rejected_without_writing() {
+    for modification in [
+        "DROP TRIGGER documents_au",
+        "DROP TRIGGER documents_au;
+         CREATE TRIGGER documents_au AFTER UPDATE ON documents BEGIN SELECT 1; END;",
+        "ALTER TABLE documents DROP COLUMN failed_at",
+        "DELETE FROM account_binding",
+        "UPDATE account_binding SET owner='different-owner'",
+        "CREATE TABLE sqliteExtra(value)",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let config = configuration(root.path());
+        populated_database(&config).await;
+        connection(&config).execute_batch(modification).unwrap();
+        let before = std::fs::read(&config.database_file).unwrap();
+        assert!(
+            Index::open(config.clone(), OWNER.into()).await.is_err(),
+            "accepted mutation: {modification}"
+        );
+        assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn unsupported_versions_are_rejected_without_changing_content_or_sessions() {
+    for version in [0, 1, 3, i32::MAX] {
+        let root = tempfile::tempdir().unwrap();
+        let config = configuration(root.path());
+        populated_database(&config).await;
+        connection(&config)
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        let before = std::fs::read(&config.database_file).unwrap();
+        assert!(Index::open(config.clone(), OWNER.into()).await.is_err());
+        assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn schema_validation_preserves_token_boundaries_in_constraints() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    std::fs::write(&config.key_file, KEY).unwrap();
+    let db = connection(&config);
+    // TEXTNOTNULL is a type name, not a NOT NULL constraint.
+    db.execute_batch(&super::SQL.replace("owner TEXT NOT NULL", "owner TEXTNOTNULL"))
+        .unwrap();
+    db.execute("INSERT INTO account_binding VALUES(1,?)", [OWNER])
+        .unwrap();
+    db.pragma_update(None, "user_version", super::VERSION)
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&config.database_file).unwrap();
+    assert!(Index::open(config.clone(), OWNER.into()).await.is_err());
+    assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    std::fs::write(&config.key_file, KEY).unwrap();
+    let mut db = connection(&config);
+    let limit = db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1024).unwrap();
+    assert!(super::initialize(&mut db, &"x".repeat(2048), false).is_err());
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(super::schema_objects(&db).unwrap().is_empty());
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, limit).unwrap();
+    drop(db);
+    let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
+    drop(index);
+    let db = connection(&config);
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        super::VERSION
+    );
+    assert_eq!(
+        db.query_row("SELECT owner FROM account_binding", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        OWNER
+    );
+}

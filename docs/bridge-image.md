@@ -21,11 +21,11 @@ The supported target is x86-64 Linux. Compose uses `linux/amd64`, so ARM hosts r
 
 Back up the complete deployment while stopped, retaining volume ownership and permissions. Restore `bridge-home` for UID/GID `10002:10002` together with its matching published settings and MCP keys. [Volume inventory](deployment.md#recovery-and-backups)
 
-Renovate proposes Bridge version and package checksum updates. Review the matching schema checksum and any signing-key or policy changes, rebuild, and run the offline checks below. Image publication follows the [release workflow](ci-releases.md#independent-image-releases).
+Renovate proposes Bridge version and package checksum updates. Review the matching schema checksum and any signing-key or policy changes, rebuild, and run the offline checks below. Image publication follows the [release workflow](ci-releases.md#stack-releases).
 
-Recreate the stack after an upgrade because Bridge, MCP and the tunnel share a network namespace. Retain the volumes. A rollback may require a compatible backup if Bridge migrated its stored data.
+Use the [manual upgrade command](deployment.md#manual-upgrades) to install a stack release. It recreates Bridge, MCP and the tunnel together because they share a network namespace, retaining the volumes. A rollback may require a compatible backup if Bridge migrated its stored data.
 
-When upgrading MCP alongside Bridge, also follow the [index schema upgrade and rebuild procedures](search-index.md#schema-upgrades). The MCP search database and its encryption key are separate from Bridge's cache and keychain; restoring one does not restore the other.
+When upgrading MCP alongside Bridge, also follow the [index schema validation and rebuild procedures](search-index.md#schema-and-rebuilds). The MCP search database and its encryption key are separate from Bridge's cache and keychain; restoring one does not restore the other.
 
 ## Verification
 
@@ -41,8 +41,8 @@ The Bridge check uses a disposable, offline volume. It covers non-root startup, 
 
 [Documentation index](README.md) · [Account dashboard](guided-setup.md)
 
-When adding write support, rebuild/recreate the helper and MCP together: MCP
-requires the published SMTP port and sender in the immutable mailbox snapshot.
+MCP requires the published SMTP port and sender in the immutable mailbox
+snapshot for mail writes. The stack release supplies the matching helper and MCP.
 The offline helper tests validate SMTP/sender changes and reject implicit TLS.
 Live SMTP submission and unread-state preservation still require a provisioned
 test account. [Write acceptance](mail-writes.md#configuration-and-acceptance)

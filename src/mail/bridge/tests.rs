@@ -699,7 +699,7 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         fixture.adapter = base_adapter.clone().with_index(index.clone());
         let first = fixture.adapter.search(input.clone()).await.unwrap();
         let old_cursor = first.next_cursor.unwrap();
-        let mut old_reference = fixture.adapter.references.verify(&old_cursor).unwrap();
+        let old_reference = fixture.adapter.references.verify(&old_cursor).unwrap();
         let Reference::IndexCursor {
             session: old_session,
             nonce: old_nonce,
@@ -708,11 +708,6 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         else {
             panic!("expected indexed cursor");
         };
-        // Recreate the signed payload emitted before instance nonces were added.
-        if let Reference::IndexCursor { nonce, .. } = &mut old_reference {
-            *nonce = None;
-        }
-        let legacy_cursor = fixture.adapter.references.sign(old_reference);
         fixture.adapter = base_adapter.clone();
         drop(index);
         match recovery {
@@ -751,13 +746,6 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
             (
                 SearchInput {
                     cursor: Some(old_cursor.clone()),
-                    ..input.clone()
-                },
-                MailError::CursorExpired,
-            ),
-            (
-                SearchInput {
-                    cursor: Some(legacy_cursor),
                     ..input.clone()
                 },
                 MailError::CursorExpired,

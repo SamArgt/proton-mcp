@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import copy
-import tempfile
+import unittest
 try:
     import tomllib
 except ImportError:
@@ -157,45 +157,20 @@ def check_compose():
     compose.render(modified, example)  # Omitted settings use the server's default receipt path.
 
 
-def check_migration():
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory)
-        env, config = path / ".env", path / "config.toml"
-        secret_line = "CUSTOM_TOKEN=synthetic-secret\n"
-        env.write_text("COMPOSE_FILE=compose.yaml:compose.tunnel.yaml\nMCP_AUTH_MODE=none\nTUNNEL_ID=tunnel_synthetic\n" + secret_line)
-        assert compose.migrate_env(config, env) == 3
-        assert env.read_text() == secret_line
-        parsed = tomllib.loads(config.read_text())
-        assert parsed["deployment"]["route"] == "tunnel" and parsed["auth_mode"] == "none"
-        assert parsed["listen_addr"] == "127.0.0.1:8765"
-        assert "synthetic-secret" not in config.read_text()
-        assert compose.migrate_env(config, env) == 0
-        assert env.read_text() == secret_line
-        before = config.read_bytes()
-        env.write_text('MCP_IMAGE="$(unsafe)"\n' + secret_line)
-        try:
-            compose.migrate_env(config, env)
-            raise AssertionError("shell expansion accepted")
-        except ValueError:
-            pass
-        assert config.read_bytes() == before and "$(unsafe)" in env.read_text()
-        env.write_text("COMPOSE_FILE=compose.yaml:compose.direct.yaml:custom.yaml\n" + secret_line)
-        try:
-            compose.migrate_env(config, env)
-            raise AssertionError("custom overlay silently dropped")
-        except ValueError:
-            pass
-        assert config.read_bytes() == before and "custom.yaml" in env.read_text()
+def check_environment_templates():
     tracked_env = subprocess.check_output(["git", "ls-files", "deploy"], cwd=ROOT, text=True).splitlines()
     for name in tracked_env:
         path = ROOT / name
         if path.exists() and (path.suffix == ".env" or path.name == ".env.example"):
             assert not re.search(r"^\s*[A-Za-z_][A-Za-z0-9_]*=", path.read_text(), re.M), f"nonsecret env configuration: {name}"
-    print("Checked safe legacy migration, idempotency, invalid input rejection and secrets-only env templates.")
+    print("Checked secrets-only environment templates.")
 
 
 if __name__ == "__main__":
     check_documents()
     check_development_tools()
     check_compose()
-    check_migration()
+    check_environment_templates()
+    suite = unittest.defaultTestLoader.discover(str(ROOT / "deploy"), pattern="test_*.py")
+    if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+        sys.exit(1)

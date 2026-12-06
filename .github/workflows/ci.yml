@@ -111,8 +111,7 @@ jobs:
           echo "$ACTIONLINT_SHA256  actionlint.tar.gz" | sha256sum -c -
           tar -xzf actionlint.tar.gz actionlint
       - name: Lint workflows
-        # Retain this compatibility exception until actionlint supports queue: max.
-        run: '"$RUNNER_TEMP/actionlint" -ignore ''unexpected key "queue" for "concurrency" section'''
+        run: '"$RUNNER_TEMP/actionlint"'
 
   images:
     needs: changes

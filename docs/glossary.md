@@ -10,13 +10,14 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
 | Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
 | MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
+| Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching deployment launcher. Installed manually as a unit. |
 | Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
 | Search index | Optional encrypted SQLite FTS5 cache of decoded headers and message body text, owned by MCP and rebuilt from Bridge. |
 | Index coverage | Counts of indexed, pending, truncated and failed messages, together with synchronization timestamps. |
-| Index schema migration | An embedded, versioned SQL change applied atomically to the encrypted index during MCP startup. SQLite's `user_version` tracks completed migrations. |
+| Index schema | The current embedded SQL definition of the encrypted cache. SQLite's `user_version` identifies the schema; incompatible disposable caches require an explicit rebuild. |
 | Index rebuild | An explicit operator action that removes derived search data and lets MCP recreate it from Bridge, retaining the encryption key. |
 | Mail adapter | The MCP server's Rust module that implements mail operations through IMAP and decodes MIME data. |
 | Proton Mail Bridge (Bridge) | Proton's process that authenticates to Proton Mail, decrypts mail on the deployment host and exposes local IMAP. The Compose service is `bridge`. |

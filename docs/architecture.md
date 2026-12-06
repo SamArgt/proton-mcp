@@ -33,7 +33,7 @@ Detailed views: [connection routes](#connection-routes), [dashboard and mailbox 
 | `bridge` | `proton-bridge` | Proton Mail Bridge and the Python login helper communicate over authenticated gRPC. |
 | `tunnel-client` | `ghcr.io/openai/tunnel-client` | Forwards hosted requests to MCP when the tunnel route is selected. |
 
-The [Compose renderer](../deploy/compose.py) reads `config.toml` and defines the services for the selected route and auth mode. Nonsecret settings and limits live in TOML; Compose does not load `.env`.
+The [Compose renderer](../deploy/compose.py) reads `config.toml` and defines the services for the selected route and auth mode. Nonsecret settings and limits live in TOML; Compose does not load `.env`. A [stack release](ci-releases.md#stack-releases) supplies pinned images and its matching launcher. TOML image fields are optional operator overrides. [Manual upgrades](deployment.md#manual-upgrades) select a complete release and recreate the enabled services while retaining persistent state.
 
 ## Connection routes
 
@@ -92,7 +92,7 @@ Indexed search snapshots expire on restart, so clients must repeat those searche
 
 The optional index worker runs inside MCP and reads Bridge through verified, read-only IMAP. It maintains an encrypted, rebuildable search cache. `mail_search` requests with `query` use the index and validate candidates against Bridge; other mail operations retain their live IMAP paths.
 
-The dashboard receives sanitized progress only; neither it nor the tunnel mounts the database or key. See the [index component flow](search-index.md#component-flow), [schema upgrades and rebuilds](search-index.md#schema-upgrades) and [database schema](index-schema.md).
+The dashboard receives sanitized progress only; neither it nor the tunnel mounts the database or key. See the [index component flow](search-index.md#component-flow), [schema validation and rebuilds](search-index.md#schema-and-rebuilds) and [database schema](index-schema.md).
 
 ## Verification
 

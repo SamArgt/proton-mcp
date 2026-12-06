@@ -20,3 +20,7 @@ __pycache__/
 
 # Operator TOML configuration.
 /deploy/config.toml
+
+# Downloaded deployment releases and generated release manifest.
+.*.releases/
+/deploy/images.json

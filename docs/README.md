@@ -11,13 +11,13 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Authentication](authentication.md) | Bridge login, no-auth, static-token and OAuth modes, owner binding and discovery. |
 | [Mail tool contract](mail-tools.md) | Public tool names, inputs, outputs, pagination and tool errors. |
 | [Mail writes](mail-writes.md) | Opt-in drafts, sending and organization; independent read-state policy, receipts and acceptance. |
-| [Full-text search index](search-index.md) | Database paths and volumes, stored data, synchronization, coverage, schema upgrades and rebuild flows. |
-| [Index database schema](index-schema.md) | Tables, columns, constraints, logical relationships, FTS triggers, search snapshots and schema version history. |
+| [Full-text search index](search-index.md) | Database paths and volumes, stored data, synchronization, coverage, schema validation and rebuild flows. |
+| [Index database schema](index-schema.md) | Tables, columns, constraints, logical relationships, FTS triggers, search snapshots and current schema version. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
 | [Deployment and recovery](deployment.md) | Dashboard quickstart, route/auth settings, recovery and acceptance checks. |
 | [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
 | [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |
-| [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, independent image versions and GHCR publishing. |
+| [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, one stack version, manual upgrades and GHCR publishing. |
 
 [Repository instructions](../AGENTS.md) define build commands, ownership and required checks.

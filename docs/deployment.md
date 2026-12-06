@@ -15,13 +15,46 @@ python3 compose.py up -d
 
 [config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. Copy it to ignored `deploy/config.toml` and edit that file for all nonsecret deployment settings, runtime parameters and limits. [compose.py](../deploy/compose.py) validates TOML, renders Compose and forwards the remaining command arguments to Docker. `python3 compose.py --render` prints the topology without starting anything. An alternate configuration uses `python3 compose.py --config /absolute/path/config.toml up -d`.
 
-The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Images, ports, auth mode, route, tunnel ID, paths and limits belong in TOML. Released image digests can replace local image tags. [Image releases](ci-releases.md#use-a-published-image)
+The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Ports, auth mode, route, tunnel ID, paths and limits belong in TOML. Image overrides are optional: source checkouts use local build tags and the repository tunnel pin; installed releases use their image manifest. [Stack releases](ci-releases.md#install-or-upgrade-a-release)
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
 3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
 
 The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and limitations are described in [Account dashboard](guided-setup.md).
+
+## Manual upgrades
+
+Run one command from the repository or extracted release bundle root:
+
+```sh
+python3 deploy/compose.py upgrade --latest
+```
+
+To choose an exact published version, use `upgrade --release v0.2.0`. For another operator configuration, put `--config /absolute/path/config.toml` before `upgrade`. The updater infers the public GitHub repository from the installed bundle or checkout's `origin`; add `--repository OWNER/REPO` when bootstrapping without either. It does not run on a timer or automatically after a release.
+
+Before upgrading, follow the [backup guidance](bridge-image.md#backup-restore-and-upgrades). The updater downloads the completed release's deployment files, verifies their SHA-256 checksum, validates deployment configuration and pulls images before stopping anything. It then stops and recreates the whole enabled stack without deleting volumes. The command displays selected images and explicit overrides, waits up to 120 seconds for container startup and prints status. This reports running/healthy containers according to Compose, not Proton login or hosted-client acceptance; check the dashboard afterward.
+
+### Defaults and overrides
+
+Omit `deployment.mcp_image`, `deployment.bridge_image` and `deployment.tunnel_image` to use the release defaults. Set a field only when intentionally overriding that image. The updater reports overrides and leaves them unchanged. An explicit `:local` override must already exist locally; it is inspected instead of pulled. Other overrides are pulled. Configuration and tunnel-secret paths continue to refer to the original operator directory.
+
+Downloaded releases and an active-release pointer are stored in `.<config filename>.releases/` beside the configuration, for example `deploy/.config.toml.releases/`. Keep this directory along with the configuration. The original `compose.py` forwards subsequent `up`, `down`, `logs`, `ps` and `--render` calls to the selected release's matching launcher. Upgrading does not overwrite your source checkout or configuration. Only one upgrade per configuration can run at a time.
+
+For source development, `--local` bypasses the selected release and uses this checkout's launcher and local image defaults:
+
+```sh
+python3 deploy/compose.py --local build bridge proton-mcp
+python3 deploy/compose.py --local up -d --force-recreate
+```
+
+Explicit image overrides still apply. The downloadable deployment bundle has no source build contexts; local builds require a source checkout.
+
+### Upgrade failures
+
+Download, checksum, configuration or pull failures occur before stopping the stack and leave the active release unchanged. After the old stack stops, the new release is selected before startup. If startup fails, its launcher remains available for `ps` and `logs`; fix the reported issue and retry `up -d --no-build` or the upgrade command. Persistent volumes are retained, and the updater does not automatically roll back data.
+
+Selecting an earlier release uses the same explicit upgrade command. A rollback may need a compatible backup if Bridge or the index changed its stored data. [Index upgrade behavior](search-index.md#schema-and-rebuilds) · [Cold-restart acceptance](#cold-restart-test)
 
 ## Enable mail writes
 
@@ -41,19 +74,6 @@ Retain it across restarts and index rebuilds. It stores pending/completed outcom
 without mail content. If full, new sends stop; no receipts are silently evicted.
 An explicit reset loses duplicate protection. Never reset it as part of ordinary
 Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
-
-## Migrate an existing environment file
-
-Before using the new launcher, migrate recognized nonsecret settings without displaying values:
-
-```sh
-cd deploy
-python3 compose.py --migrate-env .env
-```
-
-This creates or updates `config.toml`, imports the previous `DASHBOARD_CONFIG` file when creating the TOML file, and moves recognized route/auth/image/tunnel/origin settings out of `.env`. Unknown lines, including secrets, remain unchanged. Review their names and relocate any remaining nonsecret settings. Shell interpolation in migrated values and unrecognized custom Compose overlays are rejected without changing either file. Migration writes TOML before replacing `.env`, so an interruption can safely be retried. It does not restart containers.
-
-The previous `compose*.yaml` overlays and `tunnel/*.env` files are replaced by the TOML-driven renderer. Use the same `deployment.project_name` to retain existing volumes. Rebuild and recreate the stack when applying the new configuration.
 
 ## Choose a variant
 
@@ -112,7 +132,7 @@ Services load TOML at startup. Editing the bind-mounted file alone does not relo
 
 The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key.
 
-Configure `[index]` separately from `[mail]`: indexed body extraction has a larger bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-upgrades) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
+Configure `[index]` separately from `[mail]`: indexed body extraction has a larger bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
 
 ## Configuration and limits
 
@@ -121,7 +141,7 @@ The complete checked-in parameter inventory is [config.example.toml](../deploy/c
 | Section | Owns |
 |---|---|
 | Root | Auth mode, listener, mailbox owner, origins, keys and guided paths. |
-| `[deployment]` | Route, container images, host ports, project and tunnel settings. |
+| `[deployment]` | Route, optional image overrides, host ports, project and tunnel settings. |
 | `[mail]` | IMAP concurrency/deadline, transfer/parser/MIME limits, search scan/page sizes and reference/input bounds. |
 | `[index]` | Polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
 | `[write]` and `[write.permissions]` | Independent write grants, SMTP/sender settings, content/rate limits and durable send-receipt storage. |
@@ -140,10 +160,11 @@ Compile-time protocol and cryptographic invariants, such as key minimum strength
 | Signed out | Reconnect in the dashboard. Normal container restarts reuse the saved session. |
 | Bridge credential or port changed | MCP restarts automatically. Retry when the endpoint shows **Reachable**. |
 | Account or certificate mismatch | Restore matching volumes. A deliberately new identity uses a separate Compose project and new client registration. |
-| Upgrade or change route/auth mode | Stop with `python3 compose.py down`, edit TOML and run `python3 compose.py up -d`. Retain volumes. Recreate Bridge, MCP and tunnel together because they share a network namespace. |
+| Upgrade images and deployment files | Run `python3 compose.py upgrade --latest` or choose `--release vMAJOR.MINOR.PATCH`. See [manual upgrades](#manual-upgrades). |
+| Change route/auth mode | Stop with `python3 compose.py down`, edit TOML and run `python3 compose.py up -d`. Retain volumes. Recreate Bridge, MCP and tunnel together because they share a network namespace. |
 | Incomplete index or runtime worker failure | Inspect coverage and let synchronization retry. Ordinary mail tools remain available. |
-| Index schema upgrade | Supported older schemas migrate automatically before MCP starts serving. Retain volumes and allow the migration to finish. [Upgrade behavior](search-index.md#schema-upgrades) |
-| Corruption detected during startup, key/account mismatch, unsupported schema or failed migration | Startup fails closed and leaves the index for recovery. Corruption first encountered at runtime can instead cause search or worker failures. Follow the [index recovery procedure](search-index.md#recovery), restore matching state, or disable indexing to use ordinary mail tools. |
+| Index schema change | Only the current schema is supported. Explicitly rebuild an incompatible disposable cache. [Schema behavior](search-index.md#schema-and-rebuilds) |
+| Corruption detected during startup, key/account mismatch, unsupported schema or failed initialization | Startup fails closed and leaves the index for recovery. Corruption first encountered at runtime can instead cause search or worker failures. Follow the [index recovery procedure](search-index.md#recovery), restore matching state, or disable indexing to use ordinary mail tools. |
 
 Stop the stack before backing up these volumes, preserving ownership and permissions.
 

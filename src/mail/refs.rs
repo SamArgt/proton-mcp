@@ -26,8 +26,7 @@ pub(super) enum Reference {
         folder: String,
         generation: u32,
         filter: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        nonce: Option<String>,
+        nonce: String,
         session: i64,
         offset: usize,
     },
@@ -156,6 +155,38 @@ impl References {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_cursors_require_the_instance_nonce() {
+        let refs = References::new("owner".into(), vec![7; 32]).unwrap();
+        let token = refs.sign(Reference::IndexCursor {
+            folder: "INBOX".into(),
+            generation: 1,
+            filter: "query".into(),
+            nonce: "instance".into(),
+            session: 1,
+            offset: 0,
+        });
+        let (body, _) = token.split_once('.').unwrap();
+        let mut payload: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
+        payload["reference"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nonce");
+        let body = serde_json::to_vec(&payload).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(&[7; 32]).unwrap();
+        mac.update(&body);
+        let malformed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(&body),
+            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        );
+        assert!(matches!(
+            refs.verify(&malformed),
+            Err(MailError::InvalidReference)
+        ));
+    }
     #[test]
     fn references_bind_owner_type_folder_generation_and_uid() {
         let refs = References::new("owner".into(), vec![7; 32]).unwrap();
