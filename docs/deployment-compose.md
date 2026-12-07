@@ -211,6 +211,8 @@ Compile-time protocol and cryptographic invariants, such as key minimum strength
 
 ## Recovery and backups
 
+For shared metrics scraping, JSON log collection and optional OTLP export, follow [Observability](observability.md#standalone-docker-compose). It supports a trusted external monitoring network or loopback metrics mappings with the same standalone launcher. No monitoring services are added to the application stack.
+
 | Situation | Action |
 |---|---|
 | Signed out | Reconnect in the dashboard. Normal container restarts reuse the saved session. |

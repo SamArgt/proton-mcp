@@ -94,6 +94,10 @@ The optional index worker runs inside MCP and reads Bridge through verified, rea
 
 The dashboard receives sanitized progress and storage usage only; neither it nor the tunnel can read the database or key. See the [index component flow](search-index.md#component-flow), [schema validation and rebuilds](search-index.md#schema-and-rebuilds) and [database schema](index-schema.md).
 
+## Observability
+
+MCP and the dashboard expose optional private metrics and export traces to an existing shared collector. Their JSON stdout and the helper's sanitized lifecycle/state events feed the deployment's host/node log collector. No monitoring backend is bundled. Metrics read cached operational state; telemetry failures do not gate mail access or readiness. See [signal flow, configuration and access](observability.md).
+
 ## Verification
 
 Synthetic tests cover local contracts for the dashboard, mail tools, authentication, both deployment platforms and the Codex plugin template.

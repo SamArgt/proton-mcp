@@ -5,18 +5,38 @@ use tokio_util::sync::CancellationToken;
 
 impl MailAdapter {
     pub async fn run_indexer(self, shutdown: CancellationToken) {
+        obs::BACKGROUND
+            .scope(true, self.run_indexer_inner(shutdown))
+            .await;
+    }
+    async fn run_indexer_inner(self, shutdown: CancellationToken) {
         let Some(index) = self.index.clone() else {
             return;
         };
         loop {
+            let mut operation = obs::Operation::new("index_cycle");
             let cycle = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                result = self.index_cycle(&index) => result,
+                result = self.index_cycle(&index).instrument(operation.span.clone()) => result,
             };
             tokio::select! {
                 _ = shutdown.cancelled() => return,
                 _ = index.publish_status(cycle.is_err()) => (),
             }
+            operation.finish(
+                cycle
+                    .as_ref()
+                    .map(|_| "ok")
+                    .unwrap_or_else(|e| obs::outcome(e.code())),
+            );
+            if cycle.is_ok() {
+                obs::metrics().value(
+                    "index",
+                    "last_cycle_success_timestamp_seconds",
+                    chrono::Utc::now().timestamp(),
+                );
+            }
+            drop(operation);
             if cycle.is_err() && cycle != Err(MailError::IndexStorageFull) {
                 tracing::warn!("Search index synchronization incomplete; retrying");
             }
@@ -34,7 +54,7 @@ impl MailAdapter {
         future: impl Future<Output = Result<T, MailError>>,
     ) -> Result<T, MailError> {
         tokio::time::timeout(self.limits.deadline, async {
-            let _guard = self.write_gate.read().await;
+            let _guard = obs::wait("index_read_lock", self.write_gate.read()).await;
             future.await
         })
         .await

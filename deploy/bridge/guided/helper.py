@@ -27,6 +27,14 @@ CONFIG = HOME_DIR / ".config/protonmail/bridge-v3/grpcServerConfig.json"
 BINARY = "/usr/lib/protonmail/bridge/bridge"
 
 
+def telemetry(event, **fields):
+    """Only fixed lifecycle/state fields; no exceptions, paths or account identifiers."""
+    allowed = {"account", "phase", "sync", "provision"}
+    print(json.dumps({"timestamp": time.time(), "severity": "INFO",
+                      "component": "proton-bridge-helper", "event": event,
+                      **{k: v for k, v in fields.items() if k in allowed}}), flush=True)
+
+
 class Controller:
     def __init__(self, stub, metadata, handoff, settings=None):
         self.settings = settings or Settings()
@@ -46,6 +54,7 @@ class Controller:
         self.mcp = False
         self.cert = None
         self.last_export = None
+        self.last_observed_state = None
         self.pending_reset = asyncio.Event()
 
     def rpc(self, method, request):
@@ -222,6 +231,11 @@ class Controller:
                     await self.refresh()
                 except RecoveryRequired as error:
                     self.notice, self.provision = str(error), "error"
+            observed = (self.account, self.phase, self.sync, self.provision)
+            if observed != self.last_observed_state:
+                telemetry("state_changed", account=self.account, phase=self.phase,
+                          sync=self.sync, provision=self.provision)
+                self.last_observed_state = observed
             await asyncio.sleep(self.settings.monitor_interval_seconds)
 
 
@@ -328,6 +342,7 @@ async def run():
 
 
 async def main():
+    telemetry("service_starting")
     task = asyncio.create_task(run())
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
@@ -335,6 +350,8 @@ async def main():
         await task
     except asyncio.CancelledError:
         pass
+    finally:
+        telemetry("service_stopped")
 
 
 if __name__ == "__main__":
@@ -342,4 +359,5 @@ if __name__ == "__main__":
         asyncio.run(main())
     except Exception:
         # gRPC / filesystem exceptions may contain credentials, paths or account metadata.
-        raise SystemExit("Bridge dashboard helper stopped; check its volumes and pinned image") from None
+        telemetry("service_failed")
+        raise SystemExit(1) from None

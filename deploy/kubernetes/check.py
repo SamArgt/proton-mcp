@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Render all six Kubernetes variants locally; never contact a cluster or mailbox."""
 import copy
+import itertools
 import json
 import os
 from pathlib import Path
@@ -23,18 +24,22 @@ def build(directory):
     return list(yaml.safe_load_all(rendered))
 
 
-def verify(objects, route, mode):
+def verify(objects, route, mode, monitored=False):
     assert all(o["metadata"].get("namespace") == "proton-mcp" for o in objects)
     assert {o["kind"] for o in objects} == {"ConfigMap", "Service", "StatefulSet"}
     services = {o["metadata"]["name"]: o["spec"] for o in objects if o["kind"] == "Service"}
-    assert set(services) == {"proton-mcp-dashboard", "proton-mcp-headless"} | ({"proton-mcp"} if route == "direct" else set())
+    assert set(services) == {"proton-mcp-dashboard", "proton-mcp-headless"} | ({"proton-mcp"} if route == "direct" else set()) | ({"proton-mcp-metrics"} if monitored else set())
     assert all(s["type"] == "ClusterIP" for s in services.values())
     assert services["proton-mcp-dashboard"]["publishNotReadyAddresses"] is True
-    assert all(not s.get("publishNotReadyAddresses", False) for name, s in services.items() if name != "proton-mcp-dashboard")
+    assert all(not s.get("publishNotReadyAddresses", False) for name, s in services.items() if name not in ("proton-mcp-dashboard", "proton-mcp-metrics"))
+    if monitored:
+        assert services["proton-mcp-metrics"]["publishNotReadyAddresses"]
+        assert {p["port"] for p in services["proton-mcp-metrics"]["ports"]} == {9464, 9465}
     configmap, = [o for o in objects if o["kind"] == "ConfigMap"]
     assert configmap["metadata"]["name"].startswith("proton-mcp-config-")
     config = tomllib.loads(configmap["data"]["config.toml"])
     assert config["auth_mode"] == mode and config["deployment"]["route"] == route
+    assert config["observability"]["metrics"]["enabled"] is monitored
     assert config["listen_addr"] == ("0.0.0.0:8765" if route == "direct" else "127.0.0.1:8765")
     assert config["dashboard"]["listen_addr"] == "0.0.0.0:8766"
     assert config["dashboard"]["origin"] == "http://127.0.0.1:8766"
@@ -66,13 +71,19 @@ def verify(objects, route, mode):
         "tunnel-client": {"tunnel-generated", "tunnel-secrets", "tunnel-tmp"},
     }
     for name, c in containers.items():
-        assert {m["name"] for m in c["volumeMounts"]} == expected_mounts[name]
+        expected = expected_mounts[name] | ({"telemetry-secrets"} if monitored and name in ("proton-mcp", "dashboard") else set())
+        assert {m["name"] for m in c["volumeMounts"]} == expected
         security = c["securityContext"]
         assert security["runAsUser"] == (10002 if name == "bridge" else 10001)
         assert security["readOnlyRootFilesystem"] and not security["allowPrivilegeEscalation"]
         assert security["capabilities"]["drop"] == ["ALL"]
         assert not any("hostPort" in p for p in c.get("ports", []))
     assert all(m.get("readOnly") for m in containers["dashboard"]["volumeMounts"])
+    if monitored:
+        assert volumes["telemetry-secrets"]["secret"]["secretName"] == "proton-mcp-telemetry"
+        for name in ("proton-mcp", "dashboard"):
+            assert next(m for m in containers[name]["volumeMounts"] if m["name"] == "telemetry-secrets")["readOnly"]
+        assert not any(m["name"] == "telemetry-secrets" for c in pod["initContainers"] for m in c["volumeMounts"])
     assert next(m for m in containers["proton-mcp"]["volumeMounts"] if m["name"] == "guided-mail")["readOnly"]
     assert [c["name"] for c in pod["initContainers"]] == ["prepare-bridge-volumes", "prepare-mcp-volumes"] + (["prepare-tunnel"] if route == "tunnel" else []), [c["name"] for c in pod["initContainers"]]
     if route == "tunnel":
@@ -97,17 +108,22 @@ def check():
         original = (root / "example/config.toml").read_text()
         original_kustomization = yaml.safe_load((root / "example/kustomization.yaml").read_text())
         for route in ("direct", "tunnel"):
-            for mode in ("oauth", "static-token", "none"):
+            for mode, monitored in itertools.product(("oauth", "static-token", "none"), (False, True)):
                 config = original.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
                 kustomization = copy.deepcopy(original_kustomization)
                 if route == "tunnel":
                     config = config.replace('route = "direct"', 'route = "tunnel"').replace('listen_addr = "0.0.0.0:8765"', 'listen_addr = "127.0.0.1:8765"')
                     kustomization["components"] = ["../components/tunnel"]
+                if monitored:
+                    config = config.replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')
+                    config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true')
+                    kustomization.setdefault("components", []).append("../components/monitoring")
+                    kustomization["patches"] = [{"path": "telemetry-secrets.example.yaml"}]
                 (root / "example/config.toml").write_text(config)
                 (root / "example/kustomization.yaml").write_text(yaml.safe_dump(kustomization))
                 objects = build(root / "example")
-                verify(objects, route, mode)
-                print(f"Checked Kubernetes {route} + {mode}: Services, configuration, probes, state and credential boundaries.")
+                verify(objects, route, mode, monitored)
+                print(f"Checked Kubernetes {route} + {mode}, telemetry={monitored}: Services, configuration, probes, state and credential boundaries.")
         before = next(o["metadata"]["name"] for o in objects if o["kind"] == "ConfigMap")
         (root / "example/config.toml").write_text(config + '\n# configuration revision\n')
         after_objects = build(root / "example")

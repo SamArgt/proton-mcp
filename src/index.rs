@@ -2,6 +2,7 @@
 mod rebuild;
 mod schema;
 use crate::mail::MailError;
+use crate::observability as obs;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -215,11 +216,10 @@ impl Index {
         &self,
         f: impl FnOnce(&mut Connection, &IndexConfig) -> Result<T, MailError> + Send + 'static,
     ) -> Result<T, MailError> {
-        let permit = self
-            .queue
-            .clone()
-            .try_acquire_owned()
-            .map_err(unavailable)?;
+        let permit = self.queue.clone().try_acquire_owned().map_err(|_| {
+            obs::metrics().event("index_queue", "full");
+            MailError::IndexUnavailable
+        })?;
         let db = self.db.clone();
         let lock = self._lock.clone();
         let config = self.config.clone();
@@ -228,14 +228,23 @@ impl Index {
         let deadline = Instant::now() + timeout;
         let cancelled = CancellationToken::new();
         let _cancel_on_drop = cancelled.clone().drop_guard();
-        tokio::time::timeout(
+        let background = obs::workload() == "index";
+        let mut operation = obs::Operation::stage("index_database");
+        let span = if background {
+            tracing::Span::current()
+        } else {
+            operation.span.clone()
+        };
+        let result = tokio::time::timeout(
             timeout,
-            tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || span.in_scope(|| obs::BACKGROUND.sync_scope(background, || {
                 let _permit = permit;
                 // A cancelled async caller can leave this blocking operation running.
                 // Retain the writer lock until it finishes, even if Index is dropped.
                 let _lock = lock;
+                let mut wait = obs::Operation::stage("index_database_lock");
                 let mut connection = db.lock().map_err(unavailable)?;
+                wait.finish("ok"); drop(wait);
                 if cancelled.is_cancelled() || Instant::now() >= deadline {
                     return Err(MailError::IndexUnavailable);
                 }
@@ -261,11 +270,18 @@ impl Index {
                     .progress_handler(0, None::<fn() -> bool>)
                     .map_err(unavailable)?;
                 result
-            }),
+            }))),
         )
         .await
-        .map_err(unavailable)?
-        .map_err(unavailable)?
+        .map_err(unavailable)
+        .and_then(|r| r.map_err(unavailable)).and_then(|r| r);
+        operation.finish(
+            result
+                .as_ref()
+                .map(|_| "ok")
+                .unwrap_or_else(|e| obs::outcome(e.code())),
+        );
+        result
     }
     /// A generation change removes every old document/session in one transaction.
     pub(crate) async fn prepare_folder(
@@ -712,6 +728,7 @@ fn require_folder(db: &Connection, folder: &str, generation: u32) -> Result<(), 
 }
 
 fn write_status(c: &IndexConfig, status: &IndexStatus) -> Result<(), MailError> {
+    obs::metrics().index(status);
     let parent = c.status_file.parent().ok_or(MailError::IndexUnavailable)?;
     std::fs::create_dir_all(parent).map_err(unavailable)?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(unavailable)?;

@@ -509,17 +509,17 @@ impl MailAdapter {
     ) -> Result<T, MailError> {
         // Cancellation after a command leaves its outcome unknown, never retryable by default.
         tokio::time::timeout(self.limits.deadline, async {
-            let _guard = self.write_gate.write().await;
-            let _permit = self
-                .limits
-                .semaphore
-                .acquire()
+            let _guard = obs::wait("write_lock", self.write_gate.write()).await;
+            let _permit = obs::stage("mail_permit", self.limits.semaphore.acquire())
                 .await
                 .map_err(|_| MailError::Unavailable)?;
-            future.await
+            obs::stage("imap_write", future).await
         })
         .await
-        .map_err(|_| MailError::OutcomeUnknown)?
+        .map_err(|_| {
+            obs::metrics().event("write_deadline", "expired");
+            MailError::OutcomeUnknown
+        })?
     }
 }
 fn random_id() -> Result<String, MailError> {

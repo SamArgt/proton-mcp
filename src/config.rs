@@ -15,6 +15,8 @@ use crate::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
     #[serde(default = "default_listen_addr")]
     pub listen_addr: std::net::SocketAddr,
@@ -135,6 +137,21 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.observability.validate()?;
+        if self.observability.metrics.enabled {
+            for metrics in [
+                self.observability.metrics.mcp_listen_addr,
+                self.observability.metrics.dashboard_listen_addr,
+            ] {
+                if [self.listen_addr.port(), self.dashboard.listen_addr.port()]
+                    .contains(&metrics.port())
+                {
+                    return Err(
+                        "observability metrics ports must differ from application ports".into(),
+                    );
+                }
+            }
+        }
         self.auth_limits.validate().map_err(|e| e.to_string())?;
         self.mail.validate()?;
         self.write.validate()?;

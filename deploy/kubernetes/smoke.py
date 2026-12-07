@@ -104,11 +104,25 @@ def main():
             k = yaml.safe_load(kp.read_text())
             k["images"] = [{"name": name, "newName": image.rsplit(":", 1)[0], "newTag": image.rsplit(":", 1)[1]}
                            for name, image in (("proton-mcp", args.mcp_image), ("proton-bridge", args.bridge_image))]
+            k["components"] = ["../components/monitoring"]
+            config = (local / "config.toml").read_text().replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')
+            config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true')
+            config = config.replace("collector.example.internal", "synthetic-collector").replace("export_timeout_ms = 3000", "export_timeout_ms = 200")
+            (local / "config.toml").write_text(config)
             if arch != "amd64":
                 k["patches"] = [{"target": {"kind": "StatefulSet", "name": "proton-mcp"},
                                   "patch": json.dumps([{"op": "replace", "path": "/spec/template/spec/nodeSelector/kubernetes.io~1arch", "value": arch}])}]
             kp.write_text(yaml.safe_dump(k))
             run(*kubectl, "create", "namespace", "proton-mcp")
+            run(*kube, "create", "configmap", "synthetic-collector", "--from-file=collector.py=" + str(ROOT / "tests/collector.py"))
+            collector = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "synthetic-collector", "labels": {"app": "synthetic-collector"}},
+                "spec": {"automountServiceAccountToken": False, "containers": [{"name": "collector", "image": args.bridge_image,
+                "imagePullPolicy": "Never", "command": ["python3", "-u", "/run/synthetic/collector.py"],
+                "volumeMounts": [{"name": "script", "mountPath": "/run/synthetic", "readOnly": True}]}],
+                "volumes": [{"name": "script", "configMap": {"name": "synthetic-collector"}}]}}
+            run(*kube, "apply", "-f", "-", input=json.dumps(collector))
+            run(*kube, "expose", "pod", "synthetic-collector", "--port=4318")
+            run(*kube, "wait", "--for=condition=Ready", "pod/synthetic-collector", "--timeout=120s")
             run(*kube, "apply", "-k", str(local))
             run(*kube, "wait", "--for=jsonpath={.status.phase}=Running", "pod/proton-mcp-0", "--timeout=240s")
             # Dashboard via Service must work before guided setup, regardless of MCP readiness.
@@ -133,6 +147,15 @@ def main():
             probe = 'import urllib.request; r=urllib.request.Request("http://proton-mcp-dashboard:8766/", headers={"Host":"127.0.0.1:8766"}); assert urllib.request.urlopen(r).status == 200'
             run(*kube, "exec", "proton-mcp-0", "-c", "bridge", "--", "python3", "-c", probe)
             print("Checked first boot: dashboard Service and port-forward work; MCP waits without restarting.", flush=True)
+            for remote in (9464, 9465):
+                with forward(kube, "service/proton-mcp-metrics", remote) as address:
+                    status, data = http(address, "/metrics")
+                    assert status == 200 and b"proton_mcp_status" in data
+                    if remote == 9464:
+                        assert b'state="waiting_for_mailbox"} 1' in data
+            probe = 'import urllib.request; assert b"proton_mcp_status" in urllib.request.urlopen("http://proton-mcp-metrics:9464/metrics").read()'
+            run(*kube, "exec", "proton-mcp-0", "-c", "bridge", "--", "python3", "-c", probe)
+            print("Checked metrics Service routing before MCP readiness.", flush=True)
             token = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/etc/proton-mcp/mcp-token")
             keys = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/reference-key", "/etc/proton-mcp/mcp-token")
             receipts = 'umask 077; test "$(stat -c %u:%a /var/lib/proton-mcp/sends)" = 10001:700; printf synthetic > /var/lib/proton-mcp/sends/smoke-marker; printf synthetic > /var/lib/proton-mcp/index/smoke-marker'
@@ -157,6 +180,25 @@ def main():
                 result = json.loads(data)
                 assert status == 200 and not result["result"].get("isError", False), result
                 assert b"INBOX" in data
+            for _ in range(40):
+                if "trace_received" in run(*kube, "logs", "synthetic-collector"):
+                    break
+                time.sleep(.25)
+            else:
+                raise AssertionError("no OTLP export received")
+            run(*kube, "delete", "pod", "synthetic-collector", "--wait=true")
+            with forward(kube, "service/proton-mcp", 8765) as address:
+                assert http(address, "/mcp", request, token)[0] == 200
+            with forward(kube, "service/proton-mcp-metrics", 9464) as address:
+                for _ in range(40):
+                    data = http(address, "/metrics")[1]
+                    if b'operation="trace_export",workload="foreground",outcome="error"' in data:
+                        break
+                    time.sleep(.25)
+                else:
+                    raise AssertionError("collector outage was not reported")
+                assert b'operation="mail_list_folders"' in data
+            print("Checked OTLP export and mail availability during collector outage.", flush=True)
             # PVC identity and contents must survive Pod recreation and configuration rollout.
             pvcs = json.loads(run(*kube, "get", "pvc", "-o", "json"))
             ids = {p["metadata"]["name"]: p["metadata"]["uid"] for p in pvcs["items"]}

@@ -1,5 +1,7 @@
 # Account dashboard
 
+The dashboard has its own optional private metrics listener and OTLP exporter. With metrics enabled, it caches sanitized helper state on its normal polling interval; no scrape invokes the helper. [Observability configuration and state freshness](observability.md)
+
 A private UI manages Proton sign-in and shows account, sync and MCP status. Any browser on the operator’s route can open it, including during a Bridge or MCP outage. Start with the [deployment guides](deployment.md).
 
 ## Component flow

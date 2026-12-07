@@ -11,4 +11,10 @@ configMapGenerator:
 # Enable with matching deployment.route and listen_addr in config.toml:
 # components:
 #   - ../components/tunnel
+#   - ../components/monitoring # also enable observability.metrics in TOML
 # Customize images, storage and resources here; keep base/ unchanged.
+
+# Optional trace authentication: create telemetry-secrets.yaml locally from the
+# documented example; never commit credential values. Mount only into exporters.
+# patches:
+# - path: telemetry-secrets.yaml

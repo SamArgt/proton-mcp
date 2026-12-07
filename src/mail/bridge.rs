@@ -1,3 +1,5 @@
+use crate::observability as obs;
+use tracing::Instrument;
 mod smtp;
 mod writing;
 use std::{
@@ -132,28 +134,27 @@ impl MailAdapter {
         future: impl Future<Output = Result<T, MailError>>,
     ) -> Result<T, MailError> {
         tokio::time::timeout(self.limits.deadline, async {
-            let _permit = self
-                .limits
-                .semaphore
-                .acquire()
+            let _permit = obs::stage("mail_permit", self.limits.semaphore.acquire())
                 .await
                 .map_err(|_| MailError::Unavailable)?;
-            future.await
+            obs::stage("imap_operation", future).await
         })
         .await
-        .map_err(|_| MailError::Unavailable)?
+        .map_err(|_| {
+            obs::metrics().event("mail_deadline", "expired");
+            MailError::Unavailable
+        })?
     }
 
     async fn connect(&self) -> Result<Connection, MailError> {
-        let stream = TcpStream::connect(&self.config.address)
+        let stream = obs::stage("imap_connect", TcpStream::connect(&self.config.address))
             .await
             .map_err(unavailable)?;
         let mut client = Client::new(super::wire::GuardStream::configured(
             BudgetStream::new(stream, self.limits.settings.wire_bytes),
             &self.limits.settings,
         ));
-        let greeting = client
-            .read_response()
+        let greeting = obs::stage("imap_greeting", client.read_response())
             .await
             .map_err(unavailable)?
             .ok_or(MailError::Unavailable)?;
@@ -166,22 +167,29 @@ impl MailAdapter {
         ) {
             return Err(MailError::Unavailable);
         }
-        client
-            .run_command_and_check_ok("STARTTLS", None)
-            .await
-            .map_err(unavailable)?;
+        obs::stage(
+            "imap_starttls",
+            client.run_command_and_check_ok("STARTTLS", None),
+        )
+        .await
+        .map_err(unavailable)?;
         let name =
             ServerName::try_from(self.config.tls_server_name.clone()).map_err(unavailable)?;
-        let tls = self
-            .tls
-            .connect(name, client.into_inner().into_inner().map_err(unavailable)?)
-            .await
-            .map_err(unavailable)?;
-        Client::new(super::wire::GuardStream::configured(
-            BudgetStream::new(tls, self.limits.settings.wire_bytes),
-            &self.limits.settings,
-        ))
-        .login(&self.credential.username, &self.credential.password)
+        let tls = obs::stage(
+            "imap_tls",
+            self.tls
+                .connect(name, client.into_inner().into_inner().map_err(unavailable)?),
+        )
+        .await
+        .map_err(unavailable)?;
+        obs::stage(
+            "imap_login",
+            Client::new(super::wire::GuardStream::configured(
+                BudgetStream::new(tls, self.limits.settings.wire_bytes),
+                &self.limits.settings,
+            ))
+            .login(&self.credential.username, &self.credential.password),
+        )
         .await
         .map_err(|_| MailError::Unavailable)
     }
@@ -386,6 +394,8 @@ impl MailAdapter {
                 text = decoded;
                 truncated |= partial || part.size as usize > body.len() || headers.len() == header_bytes;
             }
+            obs::metrics().bytes("mail_text_decoded", text.len());
+            if truncated { obs::metrics().event("mail_text", "truncated"); }
             Ok(ReadResult { message_ref: input.message_ref, envelope, text, truncated })
         }).await
     }
@@ -458,6 +468,7 @@ impl MailAdapter {
             .find(|p| p.attachment && p.path_string() == path)
             .ok_or(MailError::InvalidReference)?;
         if part.size as usize > limits.attachment_fetch_bytes {
+            obs::metrics().event("attachment_limit", "transfer");
             return Err(MailError::AttachmentTooLarge);
         }
         let header_bytes = limits.header_bytes;
@@ -483,7 +494,12 @@ impl MailAdapter {
         if headers.len() >= header_bytes || body.len() != part.size as usize {
             return Err(MailError::InvalidAttachment);
         }
-        let (bytes, charset) = attachment::decode(headers, body, limits.attachment_decoded_bytes)?;
+        obs::metrics().bytes("attachment_transfer", body.len());
+        let (bytes, charset) = attachment::decode(headers, body, limits.attachment_decoded_bytes)
+            .inspect_err(|error| {
+            obs::metrics().event("attachment_decode", obs::outcome(error.code()));
+        })?;
+        obs::metrics().bytes("attachment_decoded", bytes.len());
         Ok(AttachmentFile {
             uri: attachment_uri(&input.part_ref),
             part_ref: input.part_ref,

@@ -69,6 +69,8 @@ The optional index worker reuses the same TLS, read-only IMAP and reference boun
 
 ## Adapter checks
 
+[Observability](observability.md#signal-catalog) measures permit/lock waits, connection, STARTTLS, certificate verification and login separately. Read deadlines and attachment transfer/decoding/preview limits produce bounded counters; telemetry never includes protocol lines, folder names or message/attachment identifiers.
+
 Use a synthetic IMAP fixture with two folders that reuse a UID, an unread multipart message, and a large attachment. Check stale references after a UIDVALIDITY change, continuation after an empty bounded scan, cancellation during a fetch, and certificate mismatch before login. Verify that a metadata-only lookup transfers no attachment payload and leaves the message unread.
 
 [Documentation index](README.md) · [Shared glossary](glossary.md) · [Mail tool contract](mail-tools.md)

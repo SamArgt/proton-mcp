@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use crate::observability::{self as obs, Operation};
+use std::sync::Arc;
+use tracing::Instrument;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -159,6 +162,18 @@ impl ProtonMcp {
             ))
         }
     }
+}
+
+fn operation(name: &'static str, context: &RequestContext<RoleServer>) -> Operation {
+    let op = Operation::new(name);
+    if let Some(parent) = context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<obs::RequestTrace>())
+    {
+        let _ = op.span.set_parent(parent.0.clone());
+    }
+    op
 }
 
 fn binary_resource(file: &AttachmentFile) -> ResourceContents {
@@ -454,20 +469,21 @@ impl ServerHandler for ProtonMcp {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.authorize(&context)?;
-        let part_ref = request
-            .uri
-            .strip_prefix(ATTACHMENT_URI_PREFIX)
-            .ok_or_else(|| resource_error(MailError::InvalidReference))?;
-        let file = tokio::select! {
-            biased;
-            _ = context.ct.cancelled() => Err(MailError::Unavailable),
-            result = self.mail.get_attachment(PartInput { part_ref: part_ref.to_owned() }) => result,
-        }.map_err(resource_error)?;
-        Ok(ReadResourceResult::new(vec![binary_resource(&file)])
-            .with_ttl_ms(0)
-            .with_cache_scope(CacheScope::Private)
-            .into())
+        let mut operation = operation("resource_read", &context);
+        let span = operation.span.clone();
+        async {
+            self.authorize(&context).inspect_err(|_| operation.finish("permission_denied"))?;
+            let part_ref = request.uri.strip_prefix(ATTACHMENT_URI_PREFIX).ok_or_else(|| {
+                operation.finish("invalid_reference"); resource_error(MailError::InvalidReference)
+            })?;
+            let file = tokio::select! {
+                biased;
+                _ = context.ct.cancelled() => { operation.finish("cancelled"); return Err(resource_error(MailError::Unavailable)); },
+                result = self.mail.get_attachment(PartInput { part_ref: part_ref.to_owned() }) => result,
+            }.map_err(|error| { operation.finish(obs::outcome(error.code())); resource_error(error) })?;
+            operation.finish("ok");
+            Ok(ReadResourceResult::new(vec![binary_resource(&file)]).with_ttl_ms(0).with_cache_scope(CacheScope::Private).into())
+        }.instrument(span).await
     }
 
     async fn list_tools(
@@ -496,43 +512,44 @@ impl ServerHandler for ProtonMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let access = self.authorize(&context)?;
-        let spec = tool_spec(&request.name)
-            .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
-        if !access.permissions.permits(spec.capability) {
-            return Ok(result::<()>(Err(MailError::PermissionDenied)).into());
-        }
-        // Log only a registered name, never arbitrary caller-supplied values.
-        let name = spec.name;
-        let write = spec.capability != Capability::Read;
-        let start = Instant::now();
-        let result = tokio::select! {
-            biased;
-            _ = context.ct.cancelled() => result::<()>(Err(if write { MailError::OutcomeUnknown } else { MailError::Unavailable })),
-            result = self.dispatch(spec.tool, Value::Object(request.arguments.unwrap_or_default())) => result,
-        };
-        let content = result.structured_content.as_ref();
-        let error_class = content
-            .and_then(|v| v.get("code"))
-            .and_then(Value::as_str)
-            .unwrap_or("none");
-        let result_count = content
-            .and_then(|v| {
-                v.get("messages")
-                    .or_else(|| v.get("folders"))
-                    .or_else(|| v.get("attachments"))
-            })
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        tracing::info!(
-            tool = name,
-            duration_ms = start.elapsed().as_millis() as u64,
-            result_count,
-            error_class,
-            "mail operation completed"
-        );
-        Ok(result.into())
+        let spec = tool_spec(&request.name);
+        let mut operation = operation(spec.map_or("unknown_tool", |s| s.name), &context);
+        let span = operation.span.clone();
+        async {
+            let access = self.authorize(&context).inspect_err(|_| operation.finish("permission_denied"))?;
+            let spec = spec.ok_or_else(|| {
+                operation.finish("invalid_arguments");
+                ErrorData::invalid_params("Unknown tool", None)
+            })?;
+            if !access.permissions.permits(spec.capability) {
+                operation.finish("permission_denied");
+                return Ok(result::<()>(Err(MailError::PermissionDenied)).into());
+            }
+            let write = spec.capability != Capability::Read;
+            // A dropped write future must never imply a safe retry.
+            if write { operation.finish("outcome_unknown"); }
+            let mut cancelled = false;
+            let result = tokio::select! {
+                biased;
+                _ = context.ct.cancelled() => {
+                    cancelled = true;
+                    result::<()>(Err(if write { MailError::OutcomeUnknown } else { MailError::Unavailable }))
+                },
+                result = self.dispatch(spec.tool, Value::Object(request.arguments.unwrap_or_default())) => result,
+            };
+            let content = result.structured_content.as_ref();
+            if let Some(items) = content.and_then(|v| v.get("messages").or_else(|| v.get("folders")).or_else(|| v.get("attachments"))).and_then(Value::as_array) {
+                operation.results(items.len());
+            }
+            let outcome = content.and_then(|v| v.get("code").or_else(|| v.get("outcome")))
+                .and_then(Value::as_str).map(obs::outcome).unwrap_or("ok");
+            operation.finish(if cancelled && !write { "cancelled" } else { outcome });
+            if spec.name == "mail_send" {
+                let replayed = content.and_then(|v| v.get("replayed")).and_then(Value::as_bool).unwrap_or(false);
+                obs::metrics().event(if replayed { "send_replay" } else { "send_result" }, outcome);
+            }
+            Ok(result.into())
+        }.instrument(span).await
     }
 }
 

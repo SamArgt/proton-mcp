@@ -133,6 +133,28 @@ def check_compose():
                 assert any(v.startswith("--mcp.extra-headers=") for v in command) == (mode == "static-token")
                 assert any(v.startswith("--mcp.oauth-trusted-origin=") for v in command) == (mode == "oauth")
             print(f"Checked {route} + {mode}: TOML settings, dashboard, listener, networks, ports and credential mounts.")
+            monitored = copy.deepcopy(config)
+            monitored["deployment"].update(monitoring_network="synthetic-monitoring", mcp_metrics_port=9464, dashboard_metrics_port=9465)
+            monitored["observability"]["metrics"]["enabled"] = True
+            monitored["observability"]["traces"].update(enabled=True, endpoint="https://collector.example.invalid/v1/traces",
+                bearer_token_file="/run/telemetry-secrets/bearer-token", ca_certificate_file="/run/telemetry-secrets/ca.pem")
+            document = compose.render(monitored, example)
+            rendered = json.loads(subprocess.check_output(["docker", "compose", "--env-file", os.devnull, "-f", "-", "config", "--format", "json"],
+                input=compose.compose_json(document), cwd=ROOT / "deploy", env=env, text=True))
+            monitored_services = rendered["services"]
+            assert set(monitored_services) == set(services), "monitoring must not add collectors/backends"
+            assert rendered["networks"]["monitoring"]["external"]
+            for name in ("bridge", "dashboard"):
+                assert "monitoring" in monitored_services[name]["networks"]
+                assert all(p["host_ip"] == "127.0.0.1" for p in monitored_services[name]["ports"])
+            assert monitored_services["proton-mcp"]["network_mode"] == "service:bridge"
+            assert any(p["target"] == 9464 for p in monitored_services["bridge"]["ports"])
+            assert any(p["target"] == 9465 for p in monitored_services["dashboard"]["ports"])
+            for name, service in monitored_services.items():
+                mounts = [v for v in service["volumes"] if v["target"].startswith("/run/telemetry-secrets/")]
+                assert len(mounts) == (2 if name in ("proton-mcp", "dashboard") else 0)
+                assert all(v.get("read_only") for v in mounts)
+            print(f"Checked monitored {route} + {mode}: private scrapes, shared network and exporter-only secrets.")
     # Configured ports and IPv6 must propagate together, and keys cannot alias.
     modified = copy.deepcopy(original)
     modified["deployment"]["route"] = "tunnel"
@@ -157,6 +179,14 @@ def check_compose():
     modified = copy.deepcopy(original)
     del modified["write"]
     compose.render(modified, example)  # Omitted settings use the server's default receipt path.
+    for settings in ({"metrics_host": "0.0.0.0"}, {"mcp_metrics_port": 9464}, {"monitoring_network": "invalid network"}):
+        invalid = copy.deepcopy(original)
+        invalid["deployment"].update(settings)
+        try:
+            compose.render(invalid, example)
+            raise AssertionError("unsafe/disabled metrics configuration accepted")
+        except ValueError:
+            pass
 
 
 def check_environment_templates():

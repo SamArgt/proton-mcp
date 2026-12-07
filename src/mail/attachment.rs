@@ -87,12 +87,18 @@ pub(super) async fn preview(
     let (text, truncated, needs_ocr) = match file.mime_type.as_str() {
         "image/png" | "image/jpeg" | "image/gif" | "image/webp" => (None, false, false),
         "application/pdf" => {
-            let (text, truncated) = tokio::time::timeout(
-                std::time::Duration::from_secs(limits.attachment_extract_seconds),
-                pdf_text(&file.bytes, limits),
-            )
-            .await
-            .map_err(|_| MailError::ExtractionUnavailable)??;
+            let (text, truncated) = crate::observability::stage("pdf_extraction", async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(limits.attachment_extract_seconds),
+                    pdf_text(&file.bytes, limits),
+                )
+                .await
+                .map_err(|_| {
+                    crate::observability::metrics().event("pdf_extraction", "timeout");
+                    MailError::ExtractionUnavailable
+                })?
+            })
+            .await?;
             let needs_ocr = text.trim().is_empty();
             (Some(text), truncated, needs_ocr)
         }
@@ -120,6 +126,12 @@ pub(super) async fn preview(
         }
         _ => return Err(MailError::UnsupportedAttachment),
     };
+    if truncated {
+        crate::observability::metrics().event("attachment_preview", "truncated");
+    }
+    if let Some(text) = &text {
+        crate::observability::metrics().bytes("attachment_preview", text.len());
+    }
     Ok(AttachmentPreview {
         file,
         text,

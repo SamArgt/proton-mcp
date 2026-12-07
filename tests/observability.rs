@@ -1,0 +1,581 @@
+//! Runs the real binary against synthetic STARTTLS mail and an OTLP receiver.
+use axum::{
+    Router,
+    body::{Bytes, to_bytes},
+    routing::post,
+};
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use prost::Message;
+use serde_json::{Value, json};
+use std::{
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+use tokio_rustls::TlsAcceptor;
+
+const SECRET: &str = "synthetic-private-marker-do-not-export";
+const TRACE_ID: &str = "0102030405060708090a0b0c0d0e0f10";
+
+struct Process {
+    child: Child,
+    dir: tempfile::TempDir,
+    port: u16,
+    metrics: u16,
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+impl Process {
+    fn start(
+        certificate: &str,
+        bridge: u16,
+        collector: u16,
+        waiting: bool,
+        capacity: usize,
+    ) -> Self {
+        Self::configured(certificate, bridge, collector, waiting, capacity, |_, _| {})
+    }
+    fn configured(
+        certificate: &str,
+        bridge: u16,
+        collector: u16,
+        waiting: bool,
+        capacity: usize,
+        configure: impl FnOnce(&mut toml::Value, &std::path::Path),
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let port = port();
+        let metrics = crate::port();
+        let mut config: toml::Value =
+            toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+        config["listen_addr"] = format!("127.0.0.1:{port}").into();
+        config["allowed_hosts"] = toml::Value::Array(vec!["localhost".into(), "127.0.0.1".into()]);
+        config
+            .as_table_mut()
+            .unwrap()
+            .remove("dashboard_token_file");
+        if waiting {
+            config["guided_mailbox"] = dir.path().join("mailbox").to_str().unwrap().into();
+        } else {
+            config.as_table_mut().unwrap().remove("guided_mailbox");
+        }
+        config["index"]["enabled"] = false.into();
+        for (field, filename, data) in [
+            ("reference_key_file", "key", vec![7; 32]),
+            ("unused", "token", SECRET.as_bytes().to_vec()),
+        ] {
+            let path = dir.path().join(filename);
+            std::fs::write(&path, data).unwrap();
+            if field != "unused" {
+                config[field] = path.to_str().unwrap().into();
+            } else {
+                config["static_token"]["token_file"] = path.to_str().unwrap().into();
+            }
+        }
+        std::fs::write(dir.path().join("cert.pem"), certificate).unwrap();
+        std::fs::write(
+            dir.path().join("credential.toml"),
+            format!("username = '{SECRET}'\npassword = '{SECRET}'\n"),
+        )
+        .unwrap();
+        config["bridge"]["address"] = format!("127.0.0.1:{bridge}").into();
+        config["bridge"]["certificate_file"] = dir.path().join("cert.pem").to_str().unwrap().into();
+        config["bridge"]["credential_file"] =
+            dir.path().join("credential.toml").to_str().unwrap().into();
+        config["observability"]["metrics"]["enabled"] = true.into();
+        config["observability"]["metrics"]["mcp_listen_addr"] =
+            format!("127.0.0.1:{metrics}").into();
+        config["observability"]["traces"]["enabled"] = true.into();
+        config["observability"]["traces"]["endpoint"] =
+            format!("http://127.0.0.1:{collector}/v1/traces").into();
+        config["observability"]["traces"]["batch_interval_ms"] = 20.into();
+        config["observability"]["traces"]["export_timeout_ms"] = 100.into();
+        config["observability"]["traces"]["shutdown_timeout_ms"] = 500.into();
+        config["observability"]["traces"]["queue_capacity"] = (capacity as i64).into();
+        config["observability"]["traces"]["batch_size"] = 1.into();
+        configure(&mut config, dir.path());
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_proton-mcp"))
+            .args(["serve", "--config"])
+            .arg(path)
+            .env("RUST_LOG", "trace")
+            .env("OTEL_RESOURCE_ATTRIBUTES", format!("secret={SECRET}"))
+            .env(
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                format!("x-private={SECRET}"),
+            )
+            .stdout(Stdio::from(
+                std::fs::File::create(dir.path().join("stdout")).unwrap(),
+            ))
+            .stderr(Stdio::from(
+                std::fs::File::create(dir.path().join("stderr")).unwrap(),
+            ))
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            dir,
+            port,
+            metrics,
+        }
+    }
+    async fn metrics(&self) -> String {
+        reqwest::get(format!("http://127.0.0.1:{}/metrics", self.metrics))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    }
+    async fn ready(&mut self) {
+        for _ in 0..100 {
+            if let Ok(response) =
+                reqwest::get(format!("http://127.0.0.1:{}/metrics", self.metrics)).await
+            {
+                let body = response.text().await.unwrap();
+                if body.contains("state=\"serving\"} 1")
+                    || body.contains("state=\"waiting_for_mailbox\"} 1")
+                {
+                    return;
+                }
+            }
+            assert!(
+                self.child.try_wait().unwrap().is_none(),
+                "{}",
+                std::fs::read_to_string(self.dir.path().join("stderr")).unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("metrics did not start");
+    }
+    async fn call(&self, method: &str, params: Value, authorized: bool) -> (u16, Value) {
+        let mut request = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/mcp", self.port))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-03-26")
+            .header("traceparent", format!("00-{TRACE_ID}-1112131415161718-01"))
+            .header("baggage", format!("secret={SECRET}"))
+            .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string());
+        if authorized {
+            request = request.bearer_auth(SECRET);
+        }
+        let response = request.send().await.unwrap_or_else(|e| {
+            panic!(
+                "{method}, authorized={authorized}: {e}; stderr={}\nstdout={}",
+                std::fs::read_to_string(self.dir.path().join("stderr")).unwrap(),
+                std::fs::read_to_string(self.dir.path().join("stdout")).unwrap()
+            )
+        });
+        let status = response.status().as_u16();
+        let body = response.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+    async fn stop(&mut self) {
+        // The child is an isolated binary created above; no operator process is signalled.
+        unsafe {
+            libc::kill(self.child.id() as i32, libc::SIGTERM);
+        }
+        for _ in 0..200 {
+            if self.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("service did not stop within bounded shutdown");
+    }
+}
+
+async fn bridge() -> (
+    String,
+    u16,
+    tokio::task::JoinHandle<()>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = cert.cert.pem();
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = connections.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = socket.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                stream
+                    .get_mut()
+                    .write_all(b"* OK synthetic\r\n")
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let tag = line.split_whitespace().next().unwrap();
+                stream
+                    .get_mut()
+                    .write_all(format!("{tag} OK STARTTLS\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let Ok(tls) = acceptor.accept(stream.into_inner()).await else {
+                    return;
+                };
+                let mut stream = BufReader::new(tls);
+                loop {
+                    line.clear();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let tag = line.split_whitespace().next().unwrap();
+                    let response = if line.contains(" LIST ") {
+                        format!("* LIST () \"/\" \"{SECRET}\"\r\n{tag} OK LIST\r\n")
+                    } else {
+                        format!("{tag} OK done\r\n")
+                    };
+                    if stream
+                        .get_mut()
+                        .write_all(response.as_bytes())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (pem, port, task, connections)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
+    let batches = Arc::new(Mutex::new(Vec::new()));
+    let captured = batches.clone();
+    let collector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let collector_port = collector.local_addr().unwrap().port();
+    let receiver = tokio::spawn(async move {
+        axum::serve(
+            collector,
+            Router::new().route(
+                "/v1/traces",
+                post(move |request: axum::extract::Request| {
+                    let captured = captured.clone();
+                    async move {
+                        assert!(request.headers().get("x-private").is_none());
+                        let body = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
+                        assert!(!body.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+                        captured
+                            .lock()
+                            .unwrap()
+                            .push(ExportTraceServiceRequest::decode(body).unwrap());
+                        ([("content-type", "application/x-protobuf")], Bytes::new())
+                    }
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let (pem, bridge_port, peer, connections) = bridge().await;
+    let mut process = Process::start(&pem, bridge_port, collector_port, false, 2048);
+    process.ready().await;
+    for _ in 0..100 {
+        if process.metrics().await.contains("state=\"serving\"} 1") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        process
+            .call(
+                "tools/call",
+                json!({"name":"mail_list_folders","arguments":{}}),
+                false
+            )
+            .await
+            .0,
+        401
+    );
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let (_, folders) = process
+        .call(
+            "tools/call",
+            json!({"name":"mail_list_folders","arguments":{}}),
+            true,
+        )
+        .await;
+    assert_eq!(
+        folders["result"]["structuredContent"]["folders"][0]["name"],
+        SECRET
+    );
+    process
+        .call(
+            "tools/call",
+            json!({"name":SECRET,"arguments":{"query":SECRET}}),
+            true,
+        )
+        .await;
+    process
+        .call(
+            "tools/call",
+            json!({"name":"mail_send","arguments":{"subject":SECRET}}),
+            true,
+        )
+        .await;
+    process
+        .call(
+            "resources/read",
+            json!({"uri":format!("proton-mail://attachment/{SECRET}")}),
+            true,
+        )
+        .await;
+    let before = connections.load(std::sync::atomic::Ordering::Relaxed);
+    let response = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}/{SECRET}?q={SECRET}",
+            process.port
+        ))
+        .header("traceparent", SECRET)
+        .header("tracestate", SECRET)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let metrics = process.metrics().await;
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::Relaxed),
+        before
+    );
+    assert!(!metrics.contains(SECRET));
+    for expected in [
+        "operation=\"unknown_tool\"",
+        "operation=\"resource_read\"",
+        "outcome=\"permission_denied\"",
+        "operation=\"imap_tls\"",
+    ] {
+        assert!(metrics.contains(expected), "{expected}");
+    }
+    process.stop().await;
+    let stdout = std::fs::read_to_string(process.dir.path().join("stdout")).unwrap();
+    let stderr = std::fs::read_to_string(process.dir.path().join("stderr")).unwrap();
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+    for line in stdout.lines() {
+        assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+    }
+    assert!(stdout.contains(TRACE_ID));
+    let batches = batches.lock().unwrap();
+    let spans: Vec<_> = batches
+        .iter()
+        .flat_map(|b| &b.resource_spans)
+        .flat_map(|r| &r.scope_spans)
+        .flat_map(|s| &s.spans)
+        .collect();
+    let tool = spans
+        .iter()
+        .find(|s| s.name == "mail_list_folders")
+        .expect("tool span exported");
+    assert_eq!(tool.trace_id, (1..=16).collect::<Vec<u8>>());
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.name == "http_mcp" && s.span_id == tool.parent_span_id)
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.name == "imap_tls" && s.trace_id == tool.trace_id)
+    );
+    peer.abort();
+    receiver.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_before_activation_and_collector_outage_are_bounded() {
+    let (pem, bridge_port, peer, _) = bridge().await;
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let collector_port = socket.local_addr().unwrap().port();
+    let receiver = tokio::spawn(async move {
+        axum::serve(
+            socket,
+            Router::new().route(
+                "/v1/traces",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    ""
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let mut waiting = Process::start(&pem, bridge_port, collector_port, true, 1);
+    waiting.ready().await;
+    assert!(
+        waiting
+            .metrics()
+            .await
+            .contains("state=\"waiting_for_mailbox\"} 1")
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{}/healthz", waiting.port))
+            .await
+            .is_err()
+    );
+    waiting.stop().await;
+    let mut running = Process::start(&pem, bridge_port, collector_port, false, 1);
+    running.ready().await;
+    let start = Instant::now();
+    for _ in 0..50 {
+        running
+            .call(
+                "tools/call",
+                json!({"name":"mail_send","arguments":{}}),
+                true,
+            )
+            .await;
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let metrics = running.metrics().await;
+    assert!(metrics.contains("operation=\"trace_dropped\""));
+    running.stop().await;
+    peer.abort();
+    receiver.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authenticated_export_requires_trusted_tls_and_uses_only_configured_credentials() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt;
+    const TOKEN: &str = "synthetic-collector-token";
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = cert.cert.pem();
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = received.clone();
+    let receiver = tokio::spawn(async move {
+        while let Ok((stream, _)) = socket.accept().await {
+            let acceptor = acceptor.clone();
+            let count = count.clone();
+            tokio::spawn(async move {
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    headers.push_str(&line);
+                    assert!(headers.len() < 8192);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.starts_with("post /v1/traces http/1.1\r\n"));
+                assert!(headers.contains(&format!("authorization: bearer {TOKEN}\r\n")));
+                assert!(!headers.contains("x-private") && !headers.contains(SECRET));
+                let size: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!(size <= 1024 * 1024);
+                let mut body = vec![0; size];
+                stream.read_exact(&mut body).await.unwrap();
+                assert!(!body.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()));
+                ExportTraceServiceRequest::decode(body.as_slice()).unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            });
+        }
+    });
+    for trusted in [false, true] {
+        let before = received.load(Ordering::SeqCst);
+        let mut process = Process::configured(&pem, 1143, port, false, 2048, |config, dir| {
+            let t = &mut config["observability"]["traces"];
+            t["endpoint"] = format!("https://127.0.0.1:{port}/v1/traces").into();
+            std::fs::write(dir.join("collector-token"), TOKEN).unwrap();
+            t.as_table_mut().unwrap().insert(
+                "bearer_token_file".into(),
+                dir.join("collector-token").to_str().unwrap().into(),
+            );
+            if trusted {
+                t.as_table_mut().unwrap().insert(
+                    "ca_certificate_file".into(),
+                    dir.join("cert.pem").to_str().unwrap().into(),
+                );
+            }
+        });
+        process.ready().await;
+        process
+            .call(
+                "tools/call",
+                json!({"name":"mail_send","arguments":{}}),
+                true,
+            )
+            .await;
+        let outcome = if trusted { "ok" } else { "error" };
+        let expected =
+            format!("operation=\"trace_export\",workload=\"foreground\",outcome=\"{outcome}\"");
+        for _ in 0..100 {
+            if process.metrics().await.contains(&expected) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(process.metrics().await.contains(&expected));
+        process.stop().await;
+        assert_eq!(received.load(Ordering::SeqCst) > before, trusted);
+        assert!(
+            !std::fs::read_to_string(process.dir.path().join("stdout"))
+                .unwrap()
+                .contains(TOKEN)
+        );
+    }
+    receiver.abort();
+}

@@ -11,6 +11,7 @@
 | `src/dashboard/` | Separate Axum command serving the private UI, constrained Bridge operations over a Unix socket and on-demand access to the static MCP token copy. |
 | `src/guided.rs` | Generate persistent MCP keys, publish the dashboard token copy, load the published Bridge snapshot and detect replacement snapshots. |
 | `src/config.rs` | Load configuration and secret files and validate startup settings. |
+| `src/observability/` | Bounded metrics, sanitized JSON events, operation guards, trace context and optional batched OTLP export. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the configured mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
 | `src/mcp.rs` | Own the shared tool registry of names, capabilities, schemas, annotations and typed dispatch for six read and seven write tools; expose attachment resources and map results/errors. |
@@ -53,6 +54,8 @@ retryable read error. The receipt store retains pending sends after cancellation
 [Write contracts](mail-writes.md) · [Client policy](codex-plugin.md#independent-write-approvals)
 
 ## Deployment commands
+
+Optional [observability](observability.md) starts before guided mailbox activation: private metrics remain available while `/healthz` is absent. Operation guards record semantic outcomes even when futures are dropped. Trace context crosses the HTTP/MCP task boundary explicitly; backend stage spans retain bounded names and exclude arguments. Shutdown attempts a bounded export flush.
 
 `healthcheck --config PATH --target mcp|dashboard` probes only loopback, without proxy environment variables, redirects, credentials or mailbox access, with a two-second timeout. The dashboard probe sends its configured origin authority as Host and checks the page independently of Bridge. MCP readiness checks `/healthz`; before guided activation there is no listener.
 

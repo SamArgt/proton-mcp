@@ -49,6 +49,14 @@ tunnel_secrets_directory = "private/tunnel"
 tunnel_health_listen_addr = "127.0.0.1:8080"
 oauth_trusted_origins = "https://auth.example.com"
 
+# Optional external network shared with a trusted monitoring Compose project.
+# monitoring_network = "monitoring"
+# Optional host-agent access; these publish only on host loopback.
+# metrics_host = "127.0.0.1"
+# mcp_metrics_port = 9464
+# dashboard_metrics_port = 9465
+# telemetry_secrets_directory = "private/telemetry"
+
 [http]
 max_request_body_bytes = 65536
 
@@ -176,3 +184,24 @@ control_request_max_bytes = 16384
 startup_timeout_seconds = 90
 startup_poll_seconds = 0.2
 shutdown_timeout_seconds = 8
+
+
+# Shared monitoring: metrics are scraped; logs are collected from stdout.
+[observability.metrics]
+enabled = false
+mcp_listen_addr = "0.0.0.0:9464"
+dashboard_listen_addr = "0.0.0.0:9465"
+
+# Full OTLP HTTP/protobuf signal URL. Export remains optional.
+[observability.traces]
+enabled = false
+endpoint = "http://collector.example.internal:4318/v1/traces"
+sample_ratio = 1.0
+queue_capacity = 2048
+batch_size = 256
+batch_interval_ms = 1000
+export_timeout_ms = 3000
+shutdown_timeout_ms = 5000
+# Authentication requires HTTPS; mount these files only into MCP/dashboard.
+# bearer_token_file = "/run/telemetry-secrets/bearer-token"
+# ca_certificate_file = "/run/telemetry-secrets/ca.pem"

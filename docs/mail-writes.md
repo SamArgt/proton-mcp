@@ -1,5 +1,7 @@
 # Mail writes
 
+[Observability](observability.md#signal-catalog) distinguishes rejected, applied, unchanged, partial and unknown write outcomes, SMTP acceptance and receipt replays. It measures write/receipt waits and persistence failures without exporting idempotency keys or mail fields. Telemetry loss never changes receipt persistence or authorizes a retry.
+
 Seven opt-in tools extend the six existing read tools. Each affects one message;
 there is no permanent deletion, empty-Trash operation, batch API, attachment
 upload, rich-text composition, scheduling or folder/label administration.

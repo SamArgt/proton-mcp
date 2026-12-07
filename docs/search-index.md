@@ -1,5 +1,7 @@
 # Full-text search index
 
+[Observability](observability.md#signal-catalog) exports cached coverage, database capacity and synchronization timestamps. Scrapes never query SQLite or Bridge. Background metrics use `workload="index"`; traces summarize cycles without per-message spans or query/SQL text.
+
 The optional background indexer runs inside `proton-mcp`. Bridge remains the source of mailbox data. The index is an encrypted, rebuildable cache for `mail_search` requests containing `query`.
 
 ## Component flow

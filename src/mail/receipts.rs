@@ -107,6 +107,9 @@ impl Receipts {
         Ok(result)
     }
     fn persist(&mut self) -> Result<(), MailError> {
+        crate::observability::metrics().event("receipt_persist", "attempt");
+        crate::observability::metrics().value("receipts", "count", self.state.entries.len() as i64);
+        crate::observability::metrics().value("receipts", "limit", self.cap as i64);
         let save = || -> Result<(), ()> {
             let mut file = tempfile::NamedTempFile::new_in(&self.directory).map_err(|_| ())?;
             serde_json::to_writer(&mut file, &self.state).map_err(|_| ())?;
@@ -121,6 +124,7 @@ impl Receipts {
             Ok(())
         };
         if save().is_err() {
+            crate::observability::metrics().event("receipt_persist", "error");
             self.healthy = false;
             return Err(MailError::ReceiptUnavailable);
         }
@@ -143,10 +147,12 @@ impl Receipts {
         Ok(None)
     }
     pub fn begin(&mut self, key: &str, digest: &str) -> Result<Option<SendOutcome>, MailError> {
+        crate::observability::metrics().value("receipts", "limit", self.cap as i64);
         if let Some(outcome) = self.lookup(key, digest)? {
             return Ok(Some(outcome));
         }
         if self.state.entries.len() >= self.cap {
+            crate::observability::metrics().event("receipts", "full");
             return Err(MailError::ReceiptUnavailable);
         }
         self.state.entries.insert(

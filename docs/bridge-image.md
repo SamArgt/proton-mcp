@@ -1,5 +1,7 @@
 # Bridge image
 
+The login helper emits sanitized JSON lifecycle and state-change events to stdout for the shared host/node log collector. Upstream Bridge output remains suppressed. The helper does not receive OTLP credentials or export traces. [Observability](observability.md)
+
 The Bridge container runs Proton Mail Bridge and the login helper. The dashboard manages account sign-in. Choose the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deployment-kubernetes.md#quickstart) quickstart.
 
 ## Package and protocol

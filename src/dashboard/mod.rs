@@ -8,6 +8,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use proton_mcp::observability as obs;
 use proton_mcp::{
     auth::{AuthMode, StaticTokenConfig},
     config::{Config, DashboardConfig},
@@ -52,6 +53,14 @@ enum Action {
 
 pub async fn serve(options: Options) -> Result<(), String> {
     let config = Config::load(&options.config)?;
+    let telemetry = obs::Runtime::start(&config.observability, true).await?;
+    let result = serve_config(config).await;
+    telemetry.shutdown().await;
+    result
+}
+
+async fn serve_config(config: Config) -> Result<(), String> {
+    let monitor_enabled = config.observability.metrics.enabled;
     let options = config.dashboard;
     let origin = url::Url::parse(&options.origin).map_err(|_| "invalid dashboard origin")?;
     if !matches!(origin.scheme(), "http" | "https")
@@ -88,10 +97,25 @@ pub async fn serve(options: Options) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(options.listen_addr)
         .await
         .map_err(|_| "cannot bind dashboard listener")?;
-    axum::serve(listener, router(dashboard))
+    let monitor = monitor_enabled.then(|| {
+        let state = dashboard.clone();
+        tokio::spawn(async move {
+            loop {
+                refresh_helper_metrics(&state).await;
+                tokio::time::sleep(Duration::from_millis(state.settings.poll_interval_ms)).await;
+            }
+        })
+    });
+    obs::metrics().value("service", "serving", 1);
+    let result = axum::serve(listener, router(dashboard))
         .with_graceful_shutdown(super::shutdown_signal())
         .await
-        .map_err(|_| "dashboard listener failed".into())
+        .map_err(|_| "dashboard listener failed".into());
+    if let Some(monitor) = monitor {
+        monitor.abort();
+        let _ = monitor.await;
+    }
+    result
 }
 
 fn router(state: Arc<Dashboard>) -> Router {
@@ -160,6 +184,7 @@ fn router(state: Arc<Dashboard>) -> Router {
         .layer(DefaultBodyLimit::max(state.settings.max_request_body_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .with_state(state)
+        .layer(middleware::from_fn(obs::http))
 }
 
 async fn boundary(State(state): State<Arc<Dashboard>>, req: Request, next: Next) -> Response {
@@ -208,6 +233,48 @@ struct Reply {
 }
 
 async fn call(state: &Dashboard, action: Action) -> Result<Reply, StatusCode> {
+    obs::stage("helper_request", call_inner(state, action)).await
+}
+async fn refresh_helper_metrics(state: &Dashboard) {
+    let reply = call(state, Action::Status).await;
+    obs::metrics().value("helper", "reachable", reply.is_ok() as i64);
+    if let Ok(reply) = reply {
+        obs::metrics().value(
+            "helper",
+            "observed_timestamp_seconds",
+            chrono::Utc::now().timestamp(),
+        );
+        let snapshot = reply.status;
+        for (component, value, states) in [
+            (
+                "bridge_account",
+                snapshot.account.as_str(),
+                &["signed_out", "connected", "conflict", "existing"][..],
+            ),
+            (
+                "bridge_sync",
+                snapshot.sync.as_str(),
+                &["unknown", "active", "ended"][..],
+            ),
+            (
+                "bridge_provision",
+                snapshot.provision.as_str(),
+                &["waiting", "ready", "error"][..],
+            ),
+        ] {
+            for &state in states {
+                obs::metrics().value(component, state, (value == state) as i64);
+            }
+            obs::metrics().value(component, "other", (!states.contains(&value)) as i64);
+        }
+        obs::metrics().value(
+            "bridge_sync",
+            "updated_timestamp_seconds",
+            snapshot.updated.unwrap_or(0).min(i64::MAX as u64) as i64,
+        );
+    }
+}
+async fn call_inner(state: &Dashboard, action: Action) -> Result<Reply, StatusCode> {
     use std::io::{Error, ErrorKind};
     let _slot = state
         .slots

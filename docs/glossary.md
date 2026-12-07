@@ -28,6 +28,8 @@ Use these terms in the design, source code and operational documentation. Backti
 | Direct route | The MCP client connects to the MCP server through a local port-forward, a cluster Service, a host mapping or a reachable HTTPS reverse proxy. |
 | Tunnel route | The deployment uses OpenAI Secure MCP Tunnel. Its `tunnel-client` service polls OpenAI outbound and forwards requests to the private MCP endpoint. |
 | Reverse proxy | Optional component on the direct route that terminates HTTPS and forwards MCP and, in OAuth mode, discovery requests. |
+| Telemetry collector | Operator-managed service that receives and forwards telemetry to storage. A shared OTLP endpoint accepts traces; a host/node collector reads container stdout. |
+| OTLP | OpenTelemetry Protocol. This project exports traces using HTTP/protobuf to a full `/v1/traces` URL. |
 
 ## Credentials and state
 

@@ -66,4 +66,5 @@ pub fn router_with_limits(
         );
     }
     app.route("/healthz", get(|| async { "ok\n" }))
+        .layer(middleware::from_fn(crate::observability::http))
 }

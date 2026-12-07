@@ -418,7 +418,7 @@ impl Auth {
 }
 
 pub async fn authorize(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
-    match auth.check(request.headers()).await {
+    match crate::observability::stage("authorization", auth.check(request.headers())).await {
         Ok(access) => {
             request.extensions_mut().insert(access);
             next.run(request).await
@@ -716,7 +716,12 @@ impl OAuth {
                 >= Duration::from_secs(self.limits.refresh_interval_secs)
         {
             cache.attempted_at = Instant::now();
-            match fetch_keys(&self.client, &self.jwks_url, &self.limits).await {
+            match crate::observability::stage(
+                "oauth_key_refresh",
+                fetch_keys(&self.client, &self.jwks_url, &self.limits),
+            )
+            .await
+            {
                 Ok(keys) => {
                     cache.keys = keys;
                     cache.loaded_at = Instant::now();

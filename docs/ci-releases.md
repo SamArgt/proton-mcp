@@ -39,7 +39,7 @@ Publication runs as one serialized job:
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
 4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish the release and mark it latest only after every artifact is available.
 
-The bundle contains an explicit allowlist of Compose launcher/support files, the Kustomize base/component/example/checker, example configuration, release metadata and the image manifest. Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secrets, volumes and mailbox data are never packaged. It contains no local build contexts.
+The bundle contains an explicit allowlist of Compose launcher/support files, the Kustomize base, optional tunnel/monitoring components, example/checker, telemetry Secret mount template, example configuration, release metadata and the image manifest. Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secret values, volumes and mailbox data are never packaged. It contains no local build contexts.
 
 Retries reuse the same commit's draft version. Completed releases and older queued commits are no-ops. Unpublished image tags/assets may be replaced while retrying a draft; published releases must remain unchanged. Failed changes remain included in the next release. Retain release history and tags; a force-push across published history requires investigation.
 

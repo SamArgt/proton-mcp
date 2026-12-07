@@ -83,12 +83,14 @@ impl MailAdapter {
             &serde_json::to_vec(&input.content).map_err(|_| MailError::InvalidArguments)?,
         );
         let transaction = async {
-            let mut store = w
-                .receipts
-                .as_ref()
-                .ok_or(MailError::ReceiptUnavailable)?
-                .lock()
-                .await;
+            let mut store = obs::wait(
+                "receipt_lock",
+                w.receipts
+                    .as_ref()
+                    .ok_or(MailError::ReceiptUnavailable)?
+                    .lock(),
+            )
+            .await;
             // Replays bypass rate limits, but never perform network work.
             if let Some(outcome) = store.lookup(&input.idempotency_key, &digest)? {
                 return Ok(SendResult {
@@ -97,10 +99,7 @@ impl MailAdapter {
                 });
             }
             w.rate(true)?;
-            let _permit = self
-                .limits
-                .semaphore
-                .acquire()
+            let _permit = obs::stage("mail_permit", self.limits.semaphore.acquire())
                 .await
                 .map_err(|_| MailError::Unavailable)?;
             store.begin(&input.idempotency_key, &digest)?;
@@ -128,109 +127,132 @@ impl MailAdapter {
         };
         tokio::time::timeout(self.limits.deadline, transaction)
             .await
-            .map_err(|_| MailError::OutcomeUnknown)?
+            .map_err(|_| {
+                obs::metrics().event("send_deadline", "expired");
+                MailError::OutcomeUnknown
+            })?
     }
     async fn smtp_send(&self, input: &SendInput, raw: &[u8]) -> SendOutcome {
-        let w = self.writes.as_ref().unwrap();
-        let prepare = async {
-            let stream = TcpStream::connect(&w.config.smtp_address)
-                .await
-                .map_err(|_| ())?;
-            let mut plain = Smtp {
-                stream,
-                remaining: 65536,
-            };
-            if plain.reply().await?.0 != 220 {
-                return Err(());
-            }
-            let (code, caps) = plain.command("EHLO proton-mcp.invalid").await?;
-            if code != 250 || !caps.iter().any(|c| c.eq_ignore_ascii_case("STARTTLS")) {
-                return Err(());
-            }
-            if plain.command("STARTTLS").await?.0 != 220 {
-                return Err(());
-            }
-            let server_name =
-                ServerName::try_from(self.config.tls_server_name.clone()).map_err(|_| ())?;
-            let stream = self
-                .tls
-                .connect(server_name, plain.stream)
-                .await
-                .map_err(|_| ())?;
-            let mut smtp = Smtp {
-                stream,
-                remaining: 65536,
-            };
-            let (code, caps) = smtp.command("EHLO proton-mcp.invalid").await?;
-            if code != 250
-                || !caps.iter().any(|c| {
-                    c.to_ascii_uppercase()
-                        .strip_prefix("AUTH ")
-                        .is_some_and(|methods| {
-                            methods.split_ascii_whitespace().any(|m| m == "PLAIN")
-                        })
-                })
-            {
-                return Err(());
-            }
-            let auth = STANDARD.encode(format!(
-                "\0{}\0{}",
-                self.credential.username, self.credential.password
-            ));
-            let status = smtp.command(&format!("AUTH PLAIN {auth}")).await?.0;
-            let status = if status == 334 {
-                smtp.command(&auth).await?.0
-            } else {
-                status
-            };
-            if status != 235 {
-                return Err(());
-            }
-            if smtp
-                .command(&format!("MAIL FROM:<{}>", w.config.sender))
-                .await?
-                .0
-                != 250
-            {
-                return Err(());
-            }
-            let mut recipients = std::collections::BTreeSet::new();
-            for recipient in input
-                .content
-                .to
-                .iter()
-                .chain(&input.content.cc)
-                .chain(&input.content.bcc)
-            {
-                if recipients.insert(recipient)
-                    && !matches!(
-                        smtp.command(&format!("RCPT TO:<{recipient}>")).await?.0,
-                        250 | 251
-                    )
+        let mut operation = obs::Operation::stage("smtp_submission");
+        operation.finish("unknown");
+        let span = operation.span.clone();
+        async {
+            let w = self.writes.as_ref().unwrap();
+            let prepare = async {
+                let stream = obs::stage("smtp_connect", TcpStream::connect(&w.config.smtp_address))
+                    .await
+                    .map_err(|_| ())?;
+                let mut plain = Smtp {
+                    stream,
+                    remaining: 65536,
+                };
+                if obs::stage("smtp_greeting", plain.reply()).await?.0 != 220 {
+                    return Err(());
+                }
+                let (code, caps) = plain.command("EHLO proton-mcp.invalid").await?;
+                if code != 250 || !caps.iter().any(|c| c.eq_ignore_ascii_case("STARTTLS")) {
+                    return Err(());
+                }
+                if obs::stage("smtp_starttls", plain.command("STARTTLS"))
+                    .await?
+                    .0
+                    != 220
                 {
                     return Err(());
                 }
+                let server_name =
+                    ServerName::try_from(self.config.tls_server_name.clone()).map_err(|_| ())?;
+                let stream = obs::stage("smtp_tls", self.tls.connect(server_name, plain.stream))
+                    .await
+                    .map_err(|_| ())?;
+                let mut smtp = Smtp {
+                    stream,
+                    remaining: 65536,
+                };
+                let (code, caps) = smtp.command("EHLO proton-mcp.invalid").await?;
+                if code != 250
+                    || !caps.iter().any(|c| {
+                        c.to_ascii_uppercase()
+                            .strip_prefix("AUTH ")
+                            .is_some_and(|methods| {
+                                methods.split_ascii_whitespace().any(|m| m == "PLAIN")
+                            })
+                    })
+                {
+                    return Err(());
+                }
+                let auth = STANDARD.encode(format!(
+                    "\0{}\0{}",
+                    self.credential.username, self.credential.password
+                ));
+                let status = obs::stage("smtp_login", smtp.command(&format!("AUTH PLAIN {auth}")))
+                    .await?
+                    .0;
+                let status = if status == 334 {
+                    obs::stage("smtp_login_challenge", smtp.command(&auth))
+                        .await?
+                        .0
+                } else {
+                    status
+                };
+                if status != 235 {
+                    return Err(());
+                }
+                if smtp
+                    .command(&format!("MAIL FROM:<{}>", w.config.sender))
+                    .await?
+                    .0
+                    != 250
+                {
+                    return Err(());
+                }
+                let mut recipients = std::collections::BTreeSet::new();
+                for recipient in input
+                    .content
+                    .to
+                    .iter()
+                    .chain(&input.content.cc)
+                    .chain(&input.content.bcc)
+                {
+                    if recipients.insert(recipient)
+                        && !matches!(
+                            smtp.command(&format!("RCPT TO:<{recipient}>")).await?.0,
+                            250 | 251
+                        )
+                    {
+                        return Err(());
+                    }
+                }
+                if smtp.command("DATA").await?.0 != 354 {
+                    return Err(());
+                }
+                Ok(smtp)
             }
-            if smtp.command("DATA").await?.0 != 354 {
-                return Err(());
+            .await;
+            let Ok(mut smtp) = prepare else {
+                operation.finish("rejected");
+                return SendOutcome::Rejected;
+            };
+            // MIME headers/body contain no lines beginning '.', so no dot-stuffing is needed.
+            if smtp.stream.write_all(raw).await.is_err()
+                || smtp.stream.write_all(b".\r\n").await.is_err()
+                || smtp.stream.flush().await.is_err()
+            {
+                return SendOutcome::Unknown;
             }
-            Ok(smtp)
+            match obs::stage("smtp_final_reply", smtp.reply()).await {
+                Ok((250, _)) => {
+                    operation.finish("accepted");
+                    SendOutcome::Accepted
+                }
+                Ok((400..=599, _)) => {
+                    operation.finish("rejected");
+                    SendOutcome::Rejected
+                }
+                _ => SendOutcome::Unknown,
+            }
         }
-        .await;
-        let Ok(mut smtp) = prepare else {
-            return SendOutcome::Rejected;
-        };
-        // MIME headers/body contain no lines beginning '.', so no dot-stuffing is needed.
-        if smtp.stream.write_all(raw).await.is_err()
-            || smtp.stream.write_all(b".\r\n").await.is_err()
-            || smtp.stream.flush().await.is_err()
-        {
-            return SendOutcome::Unknown;
-        }
-        match smtp.reply().await {
-            Ok((250, _)) => SendOutcome::Accepted,
-            Ok((400..=599, _)) => SendOutcome::Rejected,
-            _ => SendOutcome::Unknown,
-        }
+        .instrument(span)
+        .await
     }
 }

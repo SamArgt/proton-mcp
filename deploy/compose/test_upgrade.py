@@ -127,11 +127,14 @@ class UpgradeTests(unittest.TestCase):
         root = self.directory / "kubernetes-bundle/deploy/kubernetes"
         images = upgrade.manifest(self.output)["images"]
         example = root / "example"
+        path = example / "kustomization.yaml"
+        original = path.read_text()
         for tunnel in (False, True):
-            if tunnel:
-                path = example / "kustomization.yaml"
-                path.write_text(path.read_text() + "\ncomponents:\n  - ../components/tunnel\n")
+            path.write_text(original + "\ncomponents:\n  - ../components/monitoring\n" + ("  - ../components/tunnel\n" if tunnel else "")
+                + "patches:\n  - path: telemetry-secrets.example.yaml\n")
             rendered = subprocess.check_output(["kubectl", "kustomize", str(example)], text=True)
+            self.assertIn("name: proton-mcp-metrics", rendered)
+            self.assertIn("secretName: proton-mcp-telemetry", rendered)
             actual = Counter(line.strip().split(": ", 1)[1] for line in rendered.splitlines()
                              if line.strip().startswith("image: "))
             expected = Counter({images["mcp_image"]: 4 if tunnel else 3, images["bridge_image"]: 2})

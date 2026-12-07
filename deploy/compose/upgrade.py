@@ -21,7 +21,9 @@ BUNDLE_FILES = (
     "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
     "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
     "kubernetes/components/tunnel/patch.yaml", "kubernetes/components/tunnel/prepare.json",
+    "kubernetes/components/monitoring/kustomization.yaml", "kubernetes/components/monitoring/service.yaml",
     "kubernetes/example/kustomization.yaml",
+    "kubernetes/example/telemetry-secrets.example.yaml",
     "kubernetes/example/config.toml", "kubernetes/check.py",
 )
 IMAGE_FIELDS = {"mcp_image", "bridge_image", "tunnel_image"}

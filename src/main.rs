@@ -56,15 +56,13 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    // Restrict logs to our sanitized events; dependency debug logs can contain mail.
-    tracing_subscriber::fmt()
-        .with_env_filter("off,proton_mcp=info")
-        .with_target(false)
-        .init();
     match run(Cli::parse()).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("proton-mcp: {error}");
+            eprintln!(
+                "{}",
+                serde_json::json!({"severity":"ERROR", "component":"proton-mcp", "event":"command_failed", "message":error})
+            );
             std::process::ExitCode::FAILURE
         }
     }
@@ -73,20 +71,30 @@ async fn main() -> std::process::ExitCode {
 async fn run(cli: Cli) -> Result<(), String> {
     let config_path = match cli.command {
         Command::Healthcheck { config, target } => {
+            let _logs = proton_mcp::observability::install_logs()?;
             return deployment::healthcheck(&Config::load(&config)?, target).await;
         }
         Command::PrepareTunnel { config, output_dir } => {
+            let _logs = proton_mcp::observability::install_logs()?;
             return deployment::prepare_tunnel(&Config::load(&config)?, &output_dir);
         }
         #[cfg(unix)]
         Command::Dashboard(options) => return dashboard::serve(options).await,
         Command::IndexRebuild { config } => {
+            let _logs = proton_mcp::observability::install_logs()?;
             let config = Config::load(&config)?;
             return Index::rebuild(config.index).await;
         }
         Command::Serve { config } => config,
     };
-    let mut config = Config::load(&config_path)?;
+    let config = Config::load(&config_path)?;
+    let telemetry = proton_mcp::observability::Runtime::start(&config.observability, false).await?;
+    let result = serve(config).await;
+    telemetry.shutdown().await;
+    result
+}
+
+async fn serve(mut config: Config) -> Result<(), String> {
     let auth_mode = config.auth_mode;
     let listen_addr = config.listen_addr;
     let guided_mailbox = config.guided_mailbox.clone();
@@ -124,6 +132,11 @@ async fn run(cli: Cli) -> Result<(), String> {
     .map_err(|error| error.to_string())?
     .with_permissions(config.write.permissions)
     .map_err(|error| error.to_string())?;
+    proton_mcp::observability::metrics().value(
+        "service",
+        "waiting_for_mailbox",
+        config.guided_mailbox.is_some() as i64,
+    );
     let (reference_owner, generation) = if let Some(root) = guided_mailbox {
         let (owner, name) = tokio::select! {
             result = guided::activate(&mut config, &root) => result?,
@@ -133,6 +146,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     } else {
         (config.mailbox_owner.clone(), None)
     };
+    proton_mcp::observability::metrics().value("service", "waiting_for_mailbox", 0);
     let mut mail = MailAdapter::new_configured(
         config.bridge,
         reference_owner.clone(),
@@ -161,7 +175,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         let worker_shutdown = shutdown.clone();
         tokio::spawn(async move { worker_mail.run_indexer(worker_shutdown).await })
     });
-    tracing::info!("MCP server listening");
+    proton_mcp::observability::metrics().value("service", "serving", 1);
+    tracing::info!(event = "service_serving", "MCP server listening");
     let shutdown_request = shutdown.clone();
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {

@@ -131,7 +131,7 @@ kubectl -n proton-mcp rollout status statefulset/proton-mcp
 
 The additional `proton-mcp-headless` Service supplies StatefulSet identity. It is not the client access route. Bridge IMAP/SMTP ports are never exposed by Services.
 
-The dashboard Service sets `publishNotReadyAddresses: true` so an unready MCP container does not prevent sign-in. Only that Service bypasses Pod readiness. Dashboard health checks do not depend on Bridge or MCP; MCP has a readiness probe but no login-dependent liveness/startup probe. Port-forwards end when the Pod is replaced; reconnect afterward.
+The dashboard Service sets `publishNotReadyAddresses: true` so an unready MCP container does not prevent sign-in. The optional [monitoring component](observability.md#kubernetes) also bypasses Pod readiness for private metrics. Dashboard health checks do not depend on Bridge or MCP; MCP has a readiness probe but no login-dependent liveness/startup probe. Port-forwards end when the Pod is replaced; reconnect afterward.
 
 No Ingress, NodePort or LoadBalancer is supplied. To expose the dashboard yourself, point a private Ingress at `proton-mcp-dashboard:8766`, configure TLS and access controls, and set `dashboard.origin` to the exact browser origin. The dashboard has no separate login and trusts its operator route: MCP OAuth/static-token settings do not protect it. The ClusterIP is reachable inside the cluster; use your network policies where required.
 

@@ -4,4 +4,5 @@ pub mod config;
 pub mod index;
 pub mod mail;
 pub mod mcp;
+pub mod observability;
 pub mod server;

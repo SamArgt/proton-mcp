@@ -17,6 +17,7 @@ except ImportError:
 import upgrade
 
 ROOT = Path(__file__).resolve().parent.parent
+OPTIONAL_FIELDS = {"monitoring_network", "metrics_host", "mcp_metrics_port", "dashboard_metrics_port", "telemetry_secrets_directory"}
 DEPLOYMENT_FIELDS = {
     "route", "project_name", "mcp_image", "bridge_image", "bridge_platform", "tunnel_image",
     "dashboard_host", "dashboard_port", "mcp_host", "mcp_port", "tunnel_id",
@@ -35,7 +36,7 @@ def address(value):
 def render(config, path):
     """Produce a Compose document. Only topology is fixed; operator values are TOML."""
     provided = config["deployment"]
-    if set(provided) - DEPLOYMENT_FIELDS or DEPLOYMENT_FIELDS - upgrade.IMAGE_FIELDS - set(provided):
+    if set(provided) - DEPLOYMENT_FIELDS - OPTIONAL_FIELDS or DEPLOYMENT_FIELDS - upgrade.IMAGE_FIELDS - set(provided):
         raise ValueError("deployment must contain the fields in config.example.toml; image overrides are optional")
     d = {**upgrade.image_defaults(ROOT), **provided}
     import importlib.util
@@ -139,10 +140,55 @@ def render(config, path):
             "depends_on": ["proton-mcp"], "restart": "unless-stopped", "command": command,
             "volumes": [{"type": "bind", "source": str(secret_path.resolve()), "target": "/run/tunnel-secrets",
                          "read_only": True, "bind": {"create_host_path": False}}]}
+    networks = {"admin": {}}
+    telemetry = config.get("observability", {})
+    metrics = telemetry.get("metrics", {})
+    monitoring_network = d.get("monitoring_network", "")
+    if monitoring_network:
+        if not isinstance(monitoring_network, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", monitoring_network):
+            raise ValueError("invalid deployment.monitoring_network")
+        networks.update({"default": {}, "monitoring": {"external": True, "name": monitoring_network}})
+        services["bridge"]["networks"] = ["default", "monitoring"]
+        services["dashboard"]["networks"].append("monitoring")
+    metrics_host = d.get("metrics_host", "127.0.0.1")
+    if not ipaddress.ip_address(metrics_host).is_loopback:
+        raise ValueError("deployment.metrics_host must remain loopback")
+    published = []
+    for component, owner, default in (("mcp", "bridge", 9464), ("dashboard", "dashboard", 9465)):
+        port = d.get(component + "_metrics_port", 0)
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("invalid metrics host port")
+        if port and not metrics.get("enabled", False):
+            raise ValueError("metrics port publishing requires observability.metrics.enabled")
+        if metrics.get("enabled", False):
+            host, target = address(metrics.get(component + "_listen_addr", f"127.0.0.1:{default}"))
+            if (monitoring_network or port) and host not in ("0.0.0.0", "::"):
+                raise ValueError("network-accessible metrics require wildcard metrics listeners inside containers")
+            if target in (listen_port, dashboard_port) or target in published:
+                raise ValueError("metrics and application listener ports must differ")
+            published.append(target)
+            if port:
+                if port in (d["mcp_port"], d["dashboard_port"]) or port == d.get(("dashboard" if component == "mcp" else "mcp") + "_metrics_port", 0):
+                    raise ValueError("metrics host ports must be distinct")
+                services[owner].setdefault("ports", []).append({"host_ip": metrics_host, "published": str(port), "target": target})
+    traces = telemetry.get("traces", {})
+    if traces.get("enabled", False):
+        directory = Path(d.get("telemetry_secrets_directory", "private/telemetry"))
+        if not directory.is_absolute():
+            directory = path.parent / directory
+        for key, filename in (("bearer_token_file", "bearer-token"), ("ca_certificate_file", "ca.pem")):
+            target = traces.get(key)
+            if target is not None:
+                if target != "/run/telemetry-secrets/" + filename:
+                    raise ValueError("unsupported Compose telemetry secret path")
+                mount = {"type": "bind", "source": str((directory / filename).resolve()), "target": target,
+                         "read_only": True, "bind": {"create_host_path": False}}
+                for name in ("proton-mcp", "dashboard"):
+                    services[name]["volumes"].append(mount.copy())
     if (ROOT / "images.json").exists():
         for service in services.values():
             service.pop("build", None)
-    return {"name": d["project_name"], "services": services, "networks": {"admin": {}},
+    return {"name": d["project_name"], "services": services, "networks": networks,
             "volumes": {name: {} for name in ("bridge-home", "dashboard-control", "guided-mail", "guided-keys",
                                                "dashboard-token", "mail-index", "index-status", "send-receipts")}}
 
