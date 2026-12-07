@@ -1,4 +1,5 @@
 //! Encrypted, account-bound, disposable search cache. Only the mail adapter can feed it.
+mod rebuild;
 mod schema;
 use crate::mail::MailError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -6,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -16,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 #[serde(default, deny_unknown_fields)]
 pub struct IndexConfig {
     pub enabled: bool,
+    pub rebuild_generation: u64,
     pub database_file: PathBuf,
     pub key_file: PathBuf,
     pub status_file: PathBuf,
@@ -41,6 +46,7 @@ impl Default for IndexConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            rebuild_generation: 0,
             database_file: "/var/lib/proton-mcp/index/search.db".into(),
             key_file: "/etc/proton-mcp/index-key".into(),
             status_file: "/run/index-status/status.json".into(),
@@ -111,6 +117,15 @@ pub struct IndexStatus {
     pub truncated: u64,
     pub failed: u64,
     pub last_synced_at: Option<i64>,
+    pub storage: IndexStorage,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexStorage {
+    /// Allocated main-database bytes, including reusable pages; excludes journals.
+    pub database_bytes: u64,
+    pub max_database_bytes: u64,
+    /// SQLite reported SQLITE_FULL (configured page budget or filesystem capacity).
+    pub full: bool,
 }
 pub type Coverage = IndexStatus;
 
@@ -130,6 +145,7 @@ pub struct Index {
     _lock: Arc<IndexLock>,
     queue: Arc<Semaphore>,
     last_status: Mutex<Option<(Instant, bool)>>,
+    storage_full: Arc<AtomicBool>,
 }
 #[derive(Debug)]
 pub(crate) struct Document {
@@ -154,6 +170,13 @@ pub(crate) struct Snapshot {
 }
 fn unavailable<E>(_: E) -> MailError {
     MailError::IndexUnavailable
+}
+fn sql_error(error: rusqlite::Error) -> MailError {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        MailError::IndexStorageFull
+    } else {
+        MailError::IndexUnavailable
+    }
 }
 pub(crate) fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -181,6 +204,7 @@ impl Index {
             db: Arc::new(Mutex::new(db)),
             _lock: Arc::new(lock),
             last_status: Mutex::new(None),
+            storage_full: Arc::new(AtomicBool::new(false)),
         }))
     }
     /// Keep a restored or rebuilt database's reused session IDs from reviving old cursors.
@@ -199,6 +223,7 @@ impl Index {
         let db = self.db.clone();
         let lock = self._lock.clone();
         let config = self.config.clone();
+        let storage_full = self.storage_full.clone();
         let timeout = Duration::from_secs(config.operation_timeout_seconds);
         let deadline = Instant::now() + timeout;
         let cancelled = CancellationToken::new();
@@ -221,6 +246,17 @@ impl Index {
                     )
                     .map_err(unavailable)?;
                 let result = f(&mut connection, &config);
+                if matches!(&result, Err(MailError::IndexStorageFull)) {
+                    if !storage_full.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(max_database_bytes = config.max_database_bytes,
+                            "Search index storage full: increase index.max_database_bytes or free disk space, then restart MCP; no rebuild required");
+                    }
+                    // Report failures from searches as well as the background worker.
+                    // This is best effort when the filesystem itself is full.
+                    if let Ok(status) = coverage(&connection, &config, None, true) {
+                        let _ = write_status(&config, &status);
+                    }
+                }
                 connection
                     .progress_handler(0, None::<fn() -> bool>)
                     .map_err(unavailable)?;
@@ -240,7 +276,7 @@ impl Index {
         exists: u32,
     ) -> Result<u32, MailError> {
         self.run(move |db, _| {
-            let tx = db.transaction().map_err(unavailable)?;
+            let tx = db.transaction().map_err(sql_error)?;
             let previous: Option<(u32, u32)> = tx
                 .query_row(
                     "SELECT generation,next_uid FROM folders WHERE name=?",
@@ -248,7 +284,7 @@ impl Index {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             let next = match previous {
                 Some((g, n)) if g == generation => {
                     if n == 0 {
@@ -259,11 +295,11 @@ impl Index {
                 }
                 _ => {
                     tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                     tx.execute("DELETE FROM sessions WHERE folder=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                     tx.execute("DELETE FROM folders WHERE name=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                     upper
                 }
             };
@@ -273,8 +309,8 @@ impl Index {
                      next_uid=excluded.next_uid,expected=excluded.expected",
                 params![folder, generation, next, exists, upper],
             )
-            .map_err(unavailable)?;
-            tx.commit().map_err(unavailable)?;
+            .map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
             Ok(next)
         })
         .await
@@ -294,7 +330,7 @@ impl Index {
                      WHERE folder=? AND generation=? AND uid BETWEEN ? AND ?
                          AND (failed=0 OR failed_at>?)",
                 )
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             q.query_map(
                 params![
                     folder,
@@ -305,9 +341,9 @@ impl Index {
                 ],
                 |r| r.get(0),
             )
-            .map_err(unavailable)?
+            .map_err(sql_error)?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(unavailable)
+            .map_err(sql_error)
         })
         .await
     }
@@ -338,7 +374,7 @@ impl Index {
                     document.truncated
                 ],
             )
-            .map_err(unavailable)?;
+            .map_err(sql_error)?;
             Ok(())
         })
         .await
@@ -359,7 +395,7 @@ impl Index {
                      failed=1,failed_at=excluded.failed_at",
                 params![folder, generation, uid, now()],
             )
-            .map_err(unavailable)?;
+            .map_err(sql_error)?;
             Ok(())
         })
         .await
@@ -376,7 +412,7 @@ impl Index {
                 params![folder, generation],
                 |r| r.get(0),
             )
-            .map_err(unavailable)
+            .map_err(sql_error)
         })
         .await
     }
@@ -413,18 +449,18 @@ impl Index {
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
             require_folder(db, &folder, generation)?;
-            let tx = db.transaction().map_err(unavailable)?;
+            let tx = db.transaction().map_err(sql_error)?;
             let old: Vec<u32> = {
                 let mut q = tx
                     .prepare(
                         "SELECT uid FROM documents
                          WHERE folder=? AND generation=? AND uid BETWEEN ? AND ?",
                     )
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 q.query_map(params![folder, generation, low, high], |r| r.get(0))
-                    .map_err(unavailable)?
+                    .map_err(sql_error)?
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(unavailable)?
+                    .map_err(sql_error)?
             };
             let present: std::collections::HashSet<_> = present.into_iter().collect();
             for uid in old {
@@ -434,7 +470,7 @@ impl Index {
                          WHERE folder=? AND generation=? AND uid=?",
                         params![folder, generation, uid],
                     )
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 }
             }
             if fresh {
@@ -442,7 +478,7 @@ impl Index {
                     "UPDATE folders SET upper_uid=? WHERE name=? AND generation=?",
                     params![high, folder, generation],
                 )
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             } else {
                 tx.execute(
                     "UPDATE folders SET next_uid=?,
@@ -450,50 +486,48 @@ impl Index {
                      WHERE name=? AND generation=?",
                     params![low.saturating_sub(1), low, now(), folder, generation],
                 )
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             }
-            tx.commit().map_err(unavailable)
+            tx.commit().map_err(sql_error)
         })
         .await
     }
     pub(crate) async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
         self.run(move |db, _| {
-            let tx = db.transaction().map_err(unavailable)?;
+            let tx = db.transaction().map_err(sql_error)?;
             for folder in folders {
                 tx.execute("DELETE FROM sessions WHERE folder=?", [&folder])
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 tx.execute("DELETE FROM folders WHERE name=?", [&folder])
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
             }
-            tx.commit().map_err(unavailable)
+            tx.commit().map_err(sql_error)
         })
         .await
     }
     pub(crate) async fn prune_folders(&self, folders: Vec<String>) -> Result<(), MailError> {
         self.run(move |db, _| {
-            let tx = db.transaction().map_err(unavailable)?;
+            let tx = db.transaction().map_err(sql_error)?;
             let old: Vec<String> = {
-                let mut q = tx
-                    .prepare("SELECT name FROM folders")
-                    .map_err(unavailable)?;
+                let mut q = tx.prepare("SELECT name FROM folders").map_err(sql_error)?;
                 q.query_map([], |r| r.get(0))
-                    .map_err(unavailable)?
+                    .map_err(sql_error)?
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(unavailable)?
+                    .map_err(sql_error)?
             };
             for folder in old {
                 if !folders.contains(&folder) {
                     tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                     tx.execute("DELETE FROM sessions WHERE folder=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                     tx.execute("DELETE FROM folders WHERE name=?", [&folder])
-                        .map_err(unavailable)?;
+                        .map_err(sql_error)?;
                 }
             }
-            tx.commit().map_err(unavailable)
+            tx.commit().map_err(sql_error)
         })
         .await
     }
@@ -513,16 +547,16 @@ impl Index {
                     |r| r.get(0),
                 )
                 .optional()
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             if g != Some(generation) {
                 return Err(MailError::IndexUnavailable);
             }
-            let tx = db.transaction().map_err(unavailable)?;
+            let tx = db.transaction().map_err(sql_error)?;
             tx.execute("DELETE FROM sessions WHERE expires<=?", [now()])
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             let count: i64 = tx
                 .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             if count >= c.max_sessions as i64 {
                 return Err(MailError::IndexUnavailable);
             }
@@ -534,14 +568,14 @@ impl Index {
                          WHERE documents_fts MATCH ? AND d.folder=? AND d.generation=? AND d.failed=0
                          ORDER BY d.uid DESC LIMIT ?",
                     )
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 q.query_map(
                     params![expression, folder, generation, (c.max_results + 1) as i64],
                     |r| r.get(0),
                 )
-                .map_err(unavailable)?
+                .map_err(sql_error)?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(unavailable)?
+                .map_err(sql_error)?
             };
             if ids.len() > c.max_results {
                 return Err(MailError::SearchTooBroad);
@@ -557,9 +591,9 @@ impl Index {
                     serde_json::to_string(&ids).map_err(unavailable)?
                 ],
             )
-            .map_err(unavailable)?;
+            .map_err(sql_error)?;
             let id = tx.last_insert_rowid();
-            tx.commit().map_err(unavailable)?;
+            tx.commit().map_err(sql_error)?;
             Ok(id)
         })
         .await
@@ -574,6 +608,7 @@ impl Index {
         offset: usize,
         count: usize,
     ) -> Result<Snapshot, MailError> {
+        let storage_full = self.storage_full.clone();
         self.run(move |db, c| {
             let session: Option<(String, u32, String, i64, String)> = db
                 .query_row(
@@ -583,7 +618,7 @@ impl Index {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             let Some((f, g, q, expires, raw)) = session else {
                 return Err(MailError::CursorExpired);
             };
@@ -607,7 +642,7 @@ impl Index {
                         |r| r.get(0),
                     )
                     .optional()
-                    .map_err(unavailable)?;
+                    .map_err(sql_error)?;
                 let mut snippet = body.unwrap_or_default();
                 truncate(&mut snippet, c.snippet_bytes);
                 items.push(Candidate { uid: *uid, snippet });
@@ -616,7 +651,7 @@ impl Index {
                 id,
                 items,
                 total: uids.len(),
-                coverage: coverage(db, Some(&folder))?,
+                coverage: coverage(db, c, Some(&folder), storage_full.load(Ordering::Relaxed))?,
             })
         })
         .await
@@ -624,12 +659,14 @@ impl Index {
     pub(crate) async fn close_snapshot(&self, id: i64) -> Result<(), MailError> {
         self.run(move |db, _| {
             db.execute("DELETE FROM sessions WHERE id=?", [id])
-                .map_err(unavailable)?;
+                .map_err(sql_error)?;
             Ok(())
         })
         .await
     }
     pub async fn publish_status(&self, degraded: bool) -> Result<(), MailError> {
+        let storage_full = self.storage_full.clone();
+        let degraded = degraded || storage_full.load(Ordering::Relaxed);
         {
             let mut last = self.last_status.lock().map_err(unavailable)?;
             if !degraded
@@ -644,17 +681,11 @@ impl Index {
         }
         let result = self
             .run(move |db, c| {
-                let mut status = coverage(db, None)?;
-                if degraded {
+                let mut status = coverage(db, c, None, storage_full.load(Ordering::Relaxed))?;
+                if degraded && !status.storage.full {
                     status.state = "degraded".into();
                 }
-                let parent = c.status_file.parent().ok_or(MailError::IndexUnavailable)?;
-                std::fs::create_dir_all(parent).map_err(unavailable)?;
-                let mut file = tempfile::NamedTempFile::new_in(parent).map_err(unavailable)?;
-                serde_json::to_writer(&mut file, &status).map_err(unavailable)?;
-                file.as_file().sync_all().map_err(unavailable)?;
-                file.persist(&c.status_file).map_err(unavailable)?;
-                Ok(())
+                write_status(c, &status)
             })
             .await;
         if result.is_err() {
@@ -672,7 +703,7 @@ fn require_folder(db: &Connection, folder: &str, generation: u32) -> Result<(), 
             params![folder, generation],
             |row| row.get(0),
         )
-        .map_err(unavailable)?;
+        .map_err(sql_error)?;
     if present {
         Ok(())
     } else {
@@ -680,7 +711,29 @@ fn require_folder(db: &Connection, folder: &str, generation: u32) -> Result<(), 
     }
 }
 
-fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError> {
+fn write_status(c: &IndexConfig, status: &IndexStatus) -> Result<(), MailError> {
+    let parent = c.status_file.parent().ok_or(MailError::IndexUnavailable)?;
+    std::fs::create_dir_all(parent).map_err(unavailable)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(unavailable)?;
+    serde_json::to_writer(&mut file, status).map_err(unavailable)?;
+    file.as_file().sync_all().map_err(unavailable)?;
+    file.persist(&c.status_file).map_err(unavailable)?;
+    Ok(())
+}
+
+fn coverage(
+    db: &Connection,
+    c: &IndexConfig,
+    folder: Option<&str>,
+    full: bool,
+) -> Result<Coverage, MailError> {
+    let pages: u32 = db
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .map_err(sql_error)?;
+    let page_size: String = db
+        .pragma_query_value(None, "cipher_page_size", |r| r.get(0))
+        .map_err(sql_error)?;
+    let page_size: u32 = page_size.parse().map_err(unavailable)?;
     let (indexed, truncated, failed): (i64, i64, i64) = db
         .query_row(
             "SELECT coalesce(sum(failed=0),0),coalesce(sum(truncated AND failed=0),0),
@@ -689,7 +742,7 @@ fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError
             params![folder, folder],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(unavailable)?;
+        .map_err(sql_error)?;
     let (expected, unfinished, last): (i64, i64, Option<i64>) = db
         .query_row(
             "SELECT coalesce(sum(expected),0),
@@ -698,9 +751,11 @@ fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError
             params![folder, folder],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(unavailable)?;
+        .map_err(sql_error)?;
     Ok(Coverage {
-        state: if unfinished > 0 || last.is_none() {
+        state: if full {
+            "storage_full"
+        } else if unfinished > 0 || last.is_none() {
             "indexing"
         } else if failed > 0 || truncated > 0 {
             "partial"
@@ -714,6 +769,11 @@ fn coverage(db: &Connection, folder: Option<&str>) -> Result<Coverage, MailError
         truncated: truncated as u64,
         failed: failed as u64,
         last_synced_at: last,
+        storage: IndexStorage {
+            database_bytes: u64::from(pages) * u64::from(page_size),
+            max_database_bytes: c.max_database_bytes,
+            full,
+        },
     })
 }
 fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock), String> {
@@ -727,7 +787,10 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         .ok_or("invalid index database path")?;
     std::fs::create_dir_all(parent).map_err(error)?;
     let lock = acquire_lock(c)?;
-    let existing = c.database_file.try_exists().map_err(error)?;
+    let generation = rebuild::applied_generation(c)?;
+    if c.rebuild_generation < generation {
+        return Err("index.rebuild_generation is lower than the applied generation; restore the configured generation or increment it to request a rebuild".into());
+    }
     let key_parent = c.key_file.parent().ok_or("invalid index key path")?;
     std::fs::create_dir_all(key_parent).map_err(error)?;
     if !c.key_file.try_exists().map_err(error)? {
@@ -752,6 +815,14 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
     if key.len() != 32 {
         return Err("index.key_file must contain 32 random bytes".into());
     }
+    if c.rebuild_generation > generation {
+        rebuild::remove_cache(c)?;
+        tracing::info!(
+            rebuild_generation = c.rebuild_generation,
+            "Rebuilding search index by operator request"
+        );
+    }
+    let existing = c.database_file.try_exists().map_err(error)?;
     let mut db = Connection::open(&c.database_file).map_err(|_| "cannot open search index")?;
     #[cfg(unix)]
     {
@@ -790,18 +861,31 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         let max_pages = c.max_database_bytes as i64 / page_size;
         let current_pages: i64 = db.pragma_query_value(None, "page_count", |r| r.get(0))?;
         if current_pages > max_pages {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            ));
         }
         db.pragma_update(None, "max_page_count", max_pages)?;
         Ok(())
     };
-    init().map_err(|_| "cannot configure encrypted search storage")?;
+    init().map_err(|error| {
+        if sql_error(error) == MailError::IndexStorageFull {
+            if let Ok(status) = coverage(&db, c, None, true) { let _ = write_status(c, &status); }
+            "search index exceeds index.max_database_bytes or storage is full; increase the limit or free disk space and restart MCP; no rebuild required"
+        } else {
+            "cannot configure encrypted search storage"
+        }
+    })?;
     schema::initialize(&mut db, owner, existing)?;
     // Sessions are process-lifetime snapshots; no stale cursors survive restart.
     db.execute("DELETE FROM sessions", [])
         .map_err(|_| "cannot expire index sessions")?;
     db.progress_handler(0, None::<fn() -> bool>)
         .map_err(|_| "cannot reset index initialization deadline")?;
+    if c.rebuild_generation > generation {
+        rebuild::record_generation(c)?;
+    }
     Ok((db, lock))
 }
 pub(crate) fn truncate(s: &mut String, limit: usize) {
@@ -890,20 +974,7 @@ impl Index {
                 .ok_or("invalid index database path")?;
             std::fs::create_dir_all(parent).map_err(|_| "cannot create index directory")?;
             let _lock = acquire_lock(&config)?;
-            for path in [
-                config.database_file.clone(),
-                sidecar(&config, "-journal"),
-                sidecar(&config, "-wal"),
-                sidecar(&config, "-shm"),
-                config.status_file.clone(),
-            ] {
-                match std::fs::remove_file(path) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(_) => return Err("cannot remove derived index file".to_owned()),
-                }
-            }
-            Ok(())
+            rebuild::remove_cache(&config)
         })
         .await
         .map_err(|_| "index rebuild task failed")?

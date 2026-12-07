@@ -19,8 +19,12 @@ pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Re
         transaction.pragma_update(None, "user_version", VERSION)?;
         transaction.commit()
     };
-    create().map_err(|_| {
-        "search index initialization failed; schema and account binding were rolled back".to_owned()
+    create().map_err(|error| {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            "search index storage full during initialization; increase index.max_database_bytes or free disk space and restart MCP; schema and account binding were rolled back".to_owned()
+        } else {
+            "search index initialization failed; schema and account binding were rolled back".to_owned()
+        }
     })
 }
 

@@ -156,6 +156,7 @@ pub enum MailError {
     MessageNotFound,
     Unavailable,
     IndexUnavailable,
+    IndexStorageFull,
     SearchTooBroad,
     CursorExpired,
     AttachmentTooLarge,
@@ -180,6 +181,7 @@ impl MailError {
             Self::MessageNotFound => "message_not_found",
             Self::Unavailable => "mail_unavailable",
             Self::IndexUnavailable => "index_unavailable",
+            Self::IndexStorageFull => "index_storage_full",
             Self::SearchTooBroad => "search_too_broad",
             Self::CursorExpired => "cursor_expired",
             Self::AttachmentTooLarge => "attachment_too_large",
@@ -212,6 +214,7 @@ impl std::fmt::Display for MailError {
             Self::StaleReference => "The folder generation changed; repeat the search.",
             Self::MessageNotFound => "The message is no longer in this folder.",
             Self::IndexUnavailable => "The search index is unavailable or disabled.",
+            Self::IndexStorageFull => "Search index storage is full. Increase index.max_database_bytes or free disk space, then restart MCP. No rebuild is required.",
             Self::SearchTooBroad => {
                 "Narrow the search; the result snapshot exceeds its configured limit."
             }

@@ -80,7 +80,8 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Attachment bytes and previews | Bounded MCP memory and, for PDF text extraction, a short-lived Poppler process. Delivered through authenticated tools/resources; no persistent attachment cache or index content. |
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
 | Send receipts | MCP-only persistent state holds bounded atomic outcomes and keyed digests, independently of the rebuildable index. |
-| Index progress | MCP writes sanitized counts and timestamps to `index-status`; the dashboard has read-only access. |
+| Index progress | MCP writes sanitized counts, timestamps and database capacity status to `index-status`; the dashboard has read-only access. |
+| Applied rebuild generation | MCP stores a nonsecret counter beside the cache in `mail-index`; an explicit higher `index.rebuild_generation` resets only derived search data on startup. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 
 Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged.
@@ -91,7 +92,7 @@ Indexed search snapshots expire on restart, so clients must repeat those searche
 
 The optional index worker runs inside MCP and reads Bridge through verified, read-only IMAP. It maintains an encrypted, rebuildable search cache. `mail_search` requests with `query` use the index and validate candidates against Bridge; other mail operations retain their live IMAP paths.
 
-The dashboard receives sanitized progress only; neither it nor the tunnel can read the database or key. See the [index component flow](search-index.md#component-flow), [schema validation and rebuilds](search-index.md#schema-and-rebuilds) and [database schema](index-schema.md).
+The dashboard receives sanitized progress and storage usage only; neither it nor the tunnel can read the database or key. See the [index component flow](search-index.md#component-flow), [schema validation and rebuilds](search-index.md#schema-and-rebuilds) and [database schema](index-schema.md).
 
 ## Verification
 

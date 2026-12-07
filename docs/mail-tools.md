@@ -30,7 +30,7 @@ When indexing is enabled, supply `query` to search decoded subject, sender, reci
 {"query":"annual insurance", "since":"2026-01-01", "limit":20}
 ```
 
-Indexed responses include coverage counts and synchronization timestamps in `index`. Results may have a bounded body prefix in `snippet`; it is not a match-centered excerpt. Pending, failed or truncated messages can contain matches absent from the index. Indexed cursors refer to bounded snapshots, expire after the configured lifetime and expire on restart. Bridge remains required to validate each page against the current folder generation, message existence and structured filters. Pages can be empty with a continuation when candidates are deleted or filtered out. No continuation means the snapshot is exhausted, which does not establish complete mailbox coverage. The snapshot result cap applies before structured filtering; narrow the text query if it exceeds the budget. [Index behavior and configuration](search-index.md)
+Indexed responses include coverage counts, synchronization timestamps and `storage` in `index`. The storage object has `database_bytes`, `max_database_bytes` and `full`; these describe the whole index, while coverage counts are scoped to the searched folder. A reported storage-full condition uses state `storage_full` until MCP restarts. Results may have a bounded body prefix in `snippet`; it is not a match-centered excerpt. Pending, failed or truncated messages can contain matches absent from the index. Indexed cursors refer to bounded snapshots, expire after the configured lifetime and expire on restart. Bridge remains required to validate each page against the current folder generation, message existence and structured filters. Pages can be empty with a continuation when candidates are deleted or filtered out. No continuation means the snapshot is exhausted, which does not establish complete mailbox coverage. The snapshot result cap applies before structured filtering; narrow the text query if it exceeds the budget. [Index behavior and configuration](search-index.md)
 
 ## Example lookup
 
@@ -106,7 +106,8 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `invalid_reference` | A reference or cursor is malformed, fails authentication, belongs to another mailbox owner, or disagrees with the current search. | Discard it and start again from a folder listing or search. |
 | `stale_reference` | The folder generation changed after a reference or cursor was issued. | Run a new search and use its message reference. |
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
-| `index_unavailable` | Indexing is disabled, not ready, at capacity or unavailable. | Check index status and configuration; retry after recovery. |
+| `index_unavailable` | Indexing is disabled, not ready, at its session capacity or unavailable. | Check index status and configuration; retry after recovery. |
+| `index_storage_full` | A database write exceeded the configured page budget or filesystem capacity. | Increase `index.max_database_bytes` or free disk space and restart MCP; no rebuild is required. |
 | `search_too_broad` | The indexed match snapshot exceeds its configured result budget. | Narrow the text query. |
 | `cursor_expired` | The indexed search session expired, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
 | `attachment_too_large` | Attachment transfer or decoded file size exceeds its configured limit. | Use another mail client or ask the operator to review the limits. |

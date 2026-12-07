@@ -264,8 +264,9 @@ async fn index_status(
         serde_json::from_slice(&bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if !matches!(
         status.state.as_str(),
-        "indexing" | "ready" | "partial" | "degraded"
-    ) {
+        "indexing" | "ready" | "partial" | "degraded" | "storage_full"
+    ) || status.storage.max_database_bytes == 0
+    {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let now = std::time::SystemTime::now()
@@ -527,9 +528,11 @@ mod tests {
         settings.index_status_file = Some(path.clone());
         let app = router(state);
         for (contents, expected, state_name) in [
-            (serde_json::json!({"state":"partial","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1}).to_string(), StatusCode::OK, Some("stale")),
+            (serde_json::json!({"state":"storage_full","updated_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1,"storage":{"database_bytes":1044480,"max_database_bytes":1048576,"full":true}}).to_string(), StatusCode::OK, Some("storage_full")),
+            (serde_json::json!({"state":"storage_full","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1,"storage":{"database_bytes":1044480,"max_database_bytes":1048576,"full":true}}).to_string(), StatusCode::OK, Some("stale")),
+            (serde_json::json!({"state":"partial","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1,"storage":{"database_bytes":4096,"max_database_bytes":1048576,"full":false}}).to_string(), StatusCode::OK, Some("stale")),
             ("x".repeat(DashboardConfig::default().index_status_bytes + 1), StatusCode::SERVICE_UNAVAILABLE, None),
-            (serde_json::json!({"state":"secret-content","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1}).to_string(), StatusCode::SERVICE_UNAVAILABLE, None),
+            (serde_json::json!({"state":"secret-content","updated_at":1,"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1,"storage":{"database_bytes":4096,"max_database_bytes":1048576,"full":false}}).to_string(), StatusCode::SERVICE_UNAVAILABLE, None),
         ] {
             std::fs::write(&path, contents).unwrap();
             let response = app.clone().oneshot(Request::get("/api/index").header(header::HOST,"127.0.0.1:8766").body(Body::empty()).unwrap()).await.unwrap();

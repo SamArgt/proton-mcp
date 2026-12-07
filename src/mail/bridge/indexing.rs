@@ -17,7 +17,7 @@ impl MailAdapter {
                 _ = shutdown.cancelled() => return,
                 _ = index.publish_status(cycle.is_err()) => (),
             }
-            if cycle.is_err() {
+            if cycle.is_err() && cycle != Err(MailError::IndexStorageFull) {
                 tracing::warn!("Search index synchronization incomplete; retrying");
             }
             tokio::select! {
@@ -178,7 +178,11 @@ impl MailAdapter {
                         .await?;
                     true
                 }
-                Err(error @ (MailError::StaleReference | MailError::IndexUnavailable)) => {
+                Err(
+                    error @ (MailError::StaleReference
+                    | MailError::IndexUnavailable
+                    | MailError::IndexStorageFull),
+                ) => {
                     return Err(error);
                 }
                 Err(_) => {

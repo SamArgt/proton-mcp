@@ -149,6 +149,31 @@ async fn unsupported_versions_are_rejected_without_changing_content_or_sessions(
 }
 
 #[tokio::test]
+async fn generation_rebuild_recovers_an_incompatible_schema() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = configuration(root.path());
+    populated_database(&config).await;
+    connection(&config)
+        .pragma_update(None, "user_version", i32::MAX)
+        .unwrap();
+    assert!(Index::open(config.clone(), OWNER.into()).await.is_err());
+    config.rebuild_generation = 1;
+    let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
+    index
+        .prepare_folder("INBOX".into(), 7, 900, 5)
+        .await
+        .unwrap();
+    assert!(
+        index
+            .known("INBOX".into(), 7, 1, 900)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(&config.key_file).unwrap(), KEY);
+}
+
+#[tokio::test]
 async fn schema_validation_preserves_token_boundaries_in_constraints() {
     let root = tempfile::tempdir().unwrap();
     let config = configuration(root.path());

@@ -271,7 +271,7 @@ impl Config {
     }
 
     fn validate_index_paths(&self) -> Result<(), String> {
-        let derived: Vec<PathBuf> = [".lock", "-journal", "-wal", "-shm"]
+        let derived: Vec<PathBuf> = [".lock", ".generation", "-journal", "-wal", "-shm"]
             .iter()
             .map(|suffix| {
                 let mut name = self.index.database_file.as_os_str().to_owned();
@@ -423,6 +423,8 @@ mod tests {
         assert!(config.validate().is_err());
         config.index.database_file = "/var/lib/proton-mcp/index/search.db".into();
         config.reference_key_file = "/var/lib/proton-mcp/index/search.db-journal".into();
+        assert!(config.validate().is_err());
+        config.reference_key_file = "/var/lib/proton-mcp/index/search.db.generation".into();
         assert!(config.validate().is_err());
     }
 

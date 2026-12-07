@@ -184,7 +184,9 @@ python3 compose/compose.py up -d --force-recreate proton-mcp dashboard
 
 Services load TOML at startup. Editing the bind-mounted file alone does not reload running processes, and `up -d` alone may not recreate them. Recreate other affected services when changing their settings; use the full stack for route or shared-network changes.
 
-The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key.
+The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key. The dashboard displays storage usage and capacity errors. Increase `index.max_database_bytes` and recreate MCP to resume after reaching the configured limit; no rebuild is needed.
+
+To rebuild intentionally, increment `[index].rebuild_generation` and run `python3 compose/compose.py up -d --no-deps --force-recreate proton-mcp`. Repeated starts with the same generation retain progress. Never decrease the counter. This preserves Bridge, keys and send receipts.
 
 Configure `[index]` separately from `[mail]`: indexed body extraction has a larger bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
 
@@ -197,7 +199,7 @@ The complete checked-in parameter inventory is [config.example.toml](../deploy/c
 | Root | Auth mode, listener, mailbox owner, origins, keys and guided paths. |
 | `[deployment]` | Route, optional image overrides, host ports, project and tunnel settings. |
 | `[mail]` | IMAP concurrency/deadline, transfer/parser/MIME limits, search scan/page sizes and reference/input bounds. |
-| `[index]` | Polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
+| `[index]` | Rebuild generation, polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
 | `[write]` and `[write.permissions]` | Independent write grants, SMTP/sender settings, content/rate limits and durable send-receipt storage. |
 | `[http]` | MCP request-body limit. |
 | `[auth_limits]` | Token/discovery/key limits, cache lifetime and network/verification timeouts. |

@@ -215,7 +215,19 @@ Restart with `kubectl -n proton-mcp scale statefulset/proton-mcp --replicas=1`. 
 
 ### Rebuild the index
 
-Stop the StatefulSet as above. Create a temporary maintenance Pod using the same MCP image and configuration, mounting only `mail-index-proton-mcp-0` at `/var/lib/proton-mcp/index` with `subPath: data` and the generated ConfigMap at `/run/config`. Run as UID/GID 10001 with command `proton-mcp index-rebuild --config /run/config/config.toml`, `restartPolicy: Never`, and the same amd64 node selector. The command only removes the derived database and its SQLite sidecars; it does not need the key, Bridge or receipt volumes. Wait for successful completion, delete the maintenance Pod, then scale the StatefulSet to one. See [index recovery](search-index.md#recovery).
+Increment `[index].rebuild_generation` in `deploy/kubernetes/local/config.toml`, then apply and observe the rollout:
+
+```sh
+kubectl apply -k deploy/kubernetes/local
+kubectl -n proton-mcp rollout status statefulset/proton-mcp
+kubectl -n proton-mcp logs -f statefulset/proton-mcp -c proton-mcp
+```
+
+Kustomize's changed ConfigMap name updates the Pod template. MCP rebuilds the derived cache once before indexing; later restarts retain progress. Never decrease the generation, including during image rollbacks. This works when an incompatible or damaged cache prevented MCP startup and preserves Bridge state, keys and send receipts.
+
+For a storage-full condition, increase `index.max_database_bytes` and ensure sufficient PVC/filesystem capacity, then apply the configuration. Keep the generation unchanged: no rebuild is needed. The dashboard shows allocated bytes, the configured limit and recovery guidance.
+
+The offline maintenance alternative remains available. Stop the StatefulSet as above. Create a temporary maintenance Pod using the same MCP image and configuration, mounting only `mail-index-proton-mcp-0` at `/var/lib/proton-mcp/index` with `subPath: data` and the generated ConfigMap at `/run/config`. Run as UID/GID 10001 with command `proton-mcp index-rebuild --config /run/config/config.toml`, `restartPolicy: Never`, and the same amd64 node selector. The command only removes the derived database and its SQLite sidecars; it does not need the key, Bridge or receipt volumes. Wait for successful completion, delete the maintenance Pod, then scale the StatefulSet to one. See [index recovery](search-index.md#recovery).
 
 ### Uninstall without deleting state
 

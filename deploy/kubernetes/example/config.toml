@@ -41,9 +41,13 @@ token_file = "/run/dashboard-token/mcp-token"
 
 [index]
 enabled = false
+# Increment to rebuild once on the next MCP start; never decrease.
+rebuild_generation = 0
 database_file = "/var/lib/proton-mcp/index/search.db"
 key_file = "/etc/proton-mcp/index-key"
 status_file = "/run/index-status/status.json"
+# Main database limit, excluding journals. Raise and roll out MCP to resume.
+max_database_bytes = 1073741824
 
 [write]
 receipt_directory = "/var/lib/proton-mcp/sends"

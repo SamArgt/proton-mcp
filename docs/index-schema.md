@@ -101,7 +101,7 @@ The signed client cursor contains the snapshot ID, offset, folder, generation an
 
 `PRAGMA user_version` is SQLite database-header metadata, not an application table. Initialization creates the schema, sets version **2** and inserts the account binding in the same transaction. An empty version-zero database can be initialized; every nonempty database must match the current version and schema definitions exactly.
 
-No schema conversion or automatic cache deletion occurs. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
+No schema conversion or error-triggered cache deletion occurs. An explicit increase of `index.rebuild_generation` requests a reset before schema validation. Its applied value is stored outside SQLite in `search.db.generation`, not in an application table or `user_version`. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
 
 For operations, follow [schema behavior](search-index.md#schema-and-rebuilds) and [recovery/rebuild](search-index.md#recovery). For schema changes, follow [development guidance](development.md#index-schema).
 

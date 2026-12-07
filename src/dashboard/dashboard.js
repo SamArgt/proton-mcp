@@ -301,12 +301,26 @@ function connectionHelp() {
 }
 el("route").onchange = connectionHelp;
 connectionHelp();
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[unit];
+}
 async function refreshIndex() {
   const node = el("index-status");
+  const storage = el("index-storage");
+  const help = el("index-storage-help");
   try {
     const response = await fetch("/api/index", { cache: "no-store" });
     if (response.status === 404) {
       node.textContent = "Disabled";
+      storage.hidden = help.hidden = true;
       return;
     }
     if (!response.ok) throw Error();
@@ -317,10 +331,22 @@ async function refreshIndex() {
       degraded: "Needs attention",
       partial: "Partial coverage",
       stale: "Status outdated",
+      storage_full: "Index storage full",
     };
     node.textContent = (labels[status.state] || "Unknown") + " · " + status.indexed + " indexed · " + status.pending + " pending · " + status.truncated + " truncated · " + status.failed + " failed";
+    const usage = status.storage;
+    const percent = Math.round(100 * usage.database_bytes / usage.max_database_bytes);
+    storage.textContent = (status.state === "stale" ? "Last reported storage: " : "Index storage: ") +
+      formatBytes(usage.database_bytes) + " / " + formatBytes(usage.max_database_bytes) + " limit (" + percent + "%).";
+    storage.hidden = false;
+    help.hidden = !usage.full;
+    help.textContent = usage.full
+      ? (status.state === "stale" ? "Last reported: storage full. " : "") +
+        "The index reached its storage limit or the disk is full. Increase index.max_database_bytes in your configuration or free disk space, then restart MCP. No rebuild is required."
+      : "";
   } catch {
     node.textContent = "Unavailable";
+    storage.hidden = help.hidden = true;
   }
 }
 refreshIndex();

@@ -676,9 +676,9 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         limit: Some(1),
         ..Default::default()
     };
-    for recovery in ["rebuild", "restore", "restart"] {
+    for recovery in ["rebuild", "generation", "restore", "restart"] {
         let directory = fixture._dir.path().join(recovery);
-        let config = crate::index::IndexConfig {
+        let mut config = crate::index::IndexConfig {
             enabled: true,
             database_file: directory.join("index.db"),
             key_file: directory.join("index.key"),
@@ -714,6 +714,7 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
             "rebuild" => crate::index::Index::rebuild(config.clone()).await.unwrap(),
             "restore" => std::fs::write(&config.database_file, &backup).unwrap(),
             "restart" => (),
+            "generation" => config.rebuild_generation += 1,
             _ => unreachable!(),
         }
         assert_eq!(std::fs::read(&config.key_file).unwrap(), key);
@@ -721,7 +722,7 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
             .await
             .unwrap();
         fixture.adapter = base_adapter.clone().with_index(index.clone());
-        if recovery == "rebuild" {
+        if matches!(recovery, "rebuild" | "generation") {
             fixture.adapter.index_cycle(&index).await.unwrap();
         }
         let fresh = fixture.adapter.search(input.clone()).await.unwrap();

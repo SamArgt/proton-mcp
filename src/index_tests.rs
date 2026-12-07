@@ -21,6 +21,141 @@ fn document(uid: u32, body: &str) -> Document {
 }
 
 #[tokio::test]
+async fn generation_rebuild_is_exclusive_applied_once_and_preserves_other_state() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = configuration(root.path());
+    for name in [
+        "bridge-state",
+        "reference-key",
+        "mcp-token",
+        "send-receipts",
+    ] {
+        std::fs::write(root.path().join(name), format!("synthetic-{name}")).unwrap();
+    }
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    let key = std::fs::read(&config.key_file).unwrap();
+    index.prepare_folder("INBOX".into(), 7, 3, 3).await.unwrap();
+    index
+        .put("INBOX".into(), 7, document(3, "old text"))
+        .await
+        .unwrap();
+    let nonce = index.cursor_nonce().to_owned();
+    config.rebuild_generation = 1;
+    assert!(
+        Index::open(config.clone(), "owner".into())
+            .await
+            .err()
+            .unwrap()
+            .contains("in use")
+    );
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 0);
+    assert_eq!(index.known("INBOX".into(), 7, 1, 3).await.unwrap(), vec![3]);
+    drop(index);
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 1);
+    assert_ne!(index.cursor_nonce(), nonce);
+    index.prepare_folder("INBOX".into(), 7, 3, 3).await.unwrap();
+    assert!(
+        index
+            .known("INBOX".into(), 7, 1, 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    index.prepare_folder("INBOX".into(), 7, 3, 3).await.unwrap();
+    index
+        .put("INBOX".into(), 7, document(3, "rebuilt text"))
+        .await
+        .unwrap();
+    index
+        .finish_range("INBOX".into(), 7, 3, 3, vec![3])
+        .await
+        .unwrap();
+    drop(index);
+    // Restart during backfill retains both content and its scan checkpoint.
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    assert_eq!(index.known("INBOX".into(), 7, 1, 3).await.unwrap(), vec![3]);
+    assert_eq!(
+        index.prepare_folder("INBOX".into(), 7, 3, 3).await.unwrap(),
+        2
+    );
+    drop(index);
+    let before = std::fs::read(&config.database_file).unwrap();
+    config.rebuild_generation = 0;
+    assert!(
+        Index::open(config.clone(), "owner".into())
+            .await
+            .err()
+            .unwrap()
+            .contains("lower than")
+    );
+    assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+    config.rebuild_generation = 1;
+    Index::rebuild(config.clone()).await.unwrap();
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 1);
+    drop(Index::open(config.clone(), "owner".into()).await.unwrap());
+    assert_eq!(std::fs::read(&config.key_file).unwrap(), key);
+    for name in [
+        "bridge-state",
+        "reference-key",
+        "mcp-token",
+        "send-receipts",
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(name)).unwrap(),
+            format!("synthetic-{name}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn generation_rebuild_recovers_unreadable_cache_and_retries_failed_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = configuration(root.path());
+    drop(Index::open(config.clone(), "owner".into()).await.unwrap());
+    let key = std::fs::read(&config.key_file).unwrap();
+    std::fs::write(&config.database_file, "synthetic corrupt cache").unwrap();
+    assert!(Index::open(config.clone(), "owner".into()).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(&config.database_file).unwrap(),
+        "synthetic corrupt cache"
+    );
+    config.rebuild_generation = 1;
+    // Simulate interruption/failure after cache deletion, before initialization.
+    std::fs::create_dir(&config.status_file).unwrap();
+    assert!(Index::open(config.clone(), "owner".into()).await.is_err());
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 0);
+    std::fs::remove_dir(&config.status_file).unwrap();
+    drop(Index::open(config.clone(), "owner".into()).await.unwrap());
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 1);
+    assert_eq!(std::fs::read(&config.key_file).unwrap(), key);
+    let before = std::fs::read(&config.database_file).unwrap();
+    std::fs::write(sidecar(&config, ".generation"), "not a generation").unwrap();
+    config.rebuild_generation = 2;
+    assert!(Index::open(config.clone(), "owner".into()).await.is_err());
+    assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn failed_initialization_does_not_consume_generation_request() {
+    let root = tempfile::tempdir().unwrap();
+    let config = IndexConfig {
+        rebuild_generation: 1,
+        max_database_bytes: 1048576,
+        ..configuration(root.path())
+    };
+    // Exceed the page budget while inserting the binding in the schema transaction.
+    let error = Index::open(config.clone(), "x".repeat(2 * 1048576))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("storage full during initialization"));
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 0);
+    drop(Index::open(config.clone(), "owner".into()).await.unwrap());
+    assert_eq!(rebuild::applied_generation(&config).unwrap(), 1);
+}
+
+#[tokio::test]
 async fn encrypted_persistence_unicode_search_and_account_binding() {
     let root = tempfile::tempdir().unwrap();
     let config = configuration(root.path());
@@ -299,7 +434,10 @@ async fn failed_messages_wait_before_retrying_and_recovery_clears_failure() {
         .await
         .unwrap();
     assert_eq!(index.known("INBOX".into(), 1, 1, 3).await.unwrap(), vec![3]);
-    let status = index.run(|db, _| coverage(db, None)).await.unwrap();
+    let status = index
+        .run(|db, c| coverage(db, c, None, false))
+        .await
+        .unwrap();
     assert_eq!((status.indexed, status.failed), (1, 0));
 }
 
@@ -377,7 +515,7 @@ async fn snapshot_capacity_is_released_and_broad_queries_are_rejected() {
 #[tokio::test]
 async fn database_budget_failure_preserves_existing_searchable_content() {
     let root = tempfile::tempdir().unwrap();
-    let config = IndexConfig {
+    let mut config = IndexConfig {
         max_database_bytes: 1048576,
         ..configuration(root.path())
     };
@@ -391,9 +529,9 @@ async fn database_budget_failure_preserves_existing_searchable_content() {
         index
             .put("INBOX".into(), 1, document(2, &"x".repeat(2 * 1048576)))
             .await,
-        Err(MailError::IndexUnavailable)
+        Err(MailError::IndexStorageFull)
     ));
-    assert!(std::fs::metadata(config.database_file).unwrap().len() <= config.max_database_bytes);
+    assert!(std::fs::metadata(&config.database_file).unwrap().len() <= config.max_database_bytes);
     let id = index
         .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
         .await
@@ -407,6 +545,43 @@ async fn database_budget_failure_preserves_existing_searchable_content() {
             .uid,
         1
     );
+    // A successful read or routine status update must not hide the capacity error.
+    index.publish_status(false).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert_eq!(status.state, "storage_full");
+    assert!(status.storage.full);
+    assert_eq!(status.storage.max_database_bytes, 1048576);
+    assert_eq!(
+        status.storage.database_bytes,
+        std::fs::metadata(&config.database_file).unwrap().len()
+    );
+    assert_eq!((status.indexed, status.failed), (1, 0));
+    drop(index);
+    // Raising the budget resumes this cache without a generation change or rebuild.
+    config.max_database_bytes = 8 * 1048576;
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(2, &"x".repeat(2 * 1048576)))
+        .await
+        .unwrap();
+    assert_eq!(index.known("INBOX".into(), 1, 1, 2).await.unwrap().len(), 2);
+    index.publish_status(false).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert!(!status.storage.full);
+    assert_eq!(status.storage.max_database_bytes, config.max_database_bytes);
+    drop(index);
+    config.max_database_bytes = 1048576;
+    let error = Index::open(config.clone(), "owner".into())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("index.max_database_bytes"));
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert!(status.storage.full);
+    assert!(status.storage.database_bytes > status.storage.max_database_bytes);
 }
 
 #[tokio::test]

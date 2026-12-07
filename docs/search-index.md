@@ -30,7 +30,7 @@ Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires `g
 
 SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randomly generated 32-byte key lives at `index.key_file`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
 
-Startup verifies the key, account and current schema. Any nonempty database with a different schema is rejected. Error messages omit database content and search terms.
+Startup verifies the key, account and current schema. Without an explicit rebuild request, a nonempty database with a different schema is rejected. Error messages omit database content and search terms.
 
 Both deployment platforms give only MCP access to the search database and its encryption key. The dashboard has read-only access to a separate sanitized progress snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, initialization and rebuilding.
 
@@ -54,7 +54,7 @@ For the default project name, locate the Docker-managed database directory witho
 docker volume inspect proton-mcp_mail-index --format '{{ .Mountpoint }}'
 ```
 
-The reported path belongs to the Docker daemon's filesystem, which may be inside a VM. Adjacent `search.db.lock` and temporary rollback-journal files coordinate access and transactions. Only MCP mounts the database and key; the dashboard mounts the separate status volume read-only. An ordinary SQLite client cannot read the encrypted database without SQLCipher and the matching key.
+The reported path belongs to the Docker daemon's filesystem, which may be inside a VM. Adjacent `search.db.lock` and temporary rollback-journal files coordinate access and transactions. `search.db.generation` stores the applied rebuild generation as a bounded decimal integer, separately from the encrypted database; keep it with cache backups. Only MCP mounts the database and key; the dashboard mounts the separate status volume read-only. An ordinary SQLite client cannot read the encrypted database without SQLCipher and the matching key.
 
 The database contains these application objects:
 
@@ -81,7 +81,7 @@ Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decode
 
 Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
 
-Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed` and `last_synced_at`. Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
+Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed`, `last_synced_at` and `storage`. The `storage` object contains `database_bytes` (allocated main-database bytes, including reusable pages), `max_database_bytes` (the configured limit) and `full` (a storage-full error has occurred in this process). Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
 
 Successful writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
 
@@ -105,27 +105,53 @@ Bridge must be reachable for every indexed search page. There is no automatic fa
 
 All index paths, polling/batch sizes, extraction limits, database size, query bounds, preview size, snapshot limits and operation/queue bounds are exposed under `[index]` in [config.example.toml](../deploy/config.example.toml). The separate `[mail]` table controls interactive IMAP, MIME and wire limits. Configuration validation rejects zero, inconsistent or excessive resource settings.
 
+## Storage capacity
+
+`index.max_database_bytes` defaults to 1 GiB and bounds the main database in whole SQLCipher pages, rounded down. FTS structures and search snapshots share this budget. Journals and other files need additional filesystem space. The dashboard displays allocated bytes against the configured limit; this is not a measurement of free filesystem space.
+
+A write that cannot grow the database fails with `index_storage_full`. SQLite uses the same full error for the configured page limit and exhausted filesystem capacity, so the message describes both possibilities. MCP logs a sanitized warning with the configured limit and publishes `state = "storage_full"` with `storage.full = true`. Successful search responses also carry the storage information. The condition remains visible until MCP restarts; successful reads or progress updates cannot hide it. If a full filesystem prevents status publication, the dashboard eventually reports stale or unavailable status instead.
+
+Already committed content is retained; no eviction or automatic rebuild occurs. The worker retries on later cycles. Text searches can fail too because their candidate snapshots require database writes. Live read tools continue to use Bridge. The failed-message count describes extraction failures, not capacity failures.
+
+Increase `index.max_database_bytes` and recreate MCP, or free filesystem space and restart it. Indexing resumes existing checkpoints without a rebuild or generation increment. Rebuilding with the same extraction settings and size budget can hit the same limit again. A configured limit smaller than the existing database fails startup with explicit guidance; it never shrinks the cache. Kubernetes PVC capacity must also leave room for the database and journals.
+
 ## Schema and rebuilds
 
 The binary embeds one [current schema](../src/index/schema.sql), initialized and validated by [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **2**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
 Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the configured operation deadline and database page budget. Failure rolls back the transaction and stops startup.
 
-Existing databases must match the current version, table/trigger definitions and account binding before any persistent settings or search sessions change. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. A wrong key/account, unsupported schema or malformed database fails closed; the server never deletes or converts the cache automatically.
+Existing databases must match the current version, table/trigger definitions and account binding before any persistent settings or search sessions change. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
 
 During development, schema changes update the current definition directly. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 
 ```mermaid
 flowchart LR
-    Open["Unlock encrypted database"] --> Validate["Validate schema and account"]
+    Lock["Acquire exclusive index lock"] --> Generation["Compare rebuild generation"]
+    Generation -->|Same generation| Open["Unlock encrypted database"]
+    Generation -->|Higher generation: explicit request| Reset["Remove only derived cache"]
+    Generation -->|Lower generation| Reject["Reject stale configuration"]
+    Reset --> Open
+    Open --> Validate["Validate schema and account"]
     Validate -->|Current schema and account| Ready["Expire snapshots and serve"]
     Validate -->|Empty database| Create["Create schema, binding and version atomically"]
     Validate -->|Unsupported schema, wrong account or corruption| Stop["Stop MCP startup; retain state"]
-    Create -->|Commit| Ready
+    Create -->|Commit| Record["Persist applied generation before indexing"]
+    Record --> Ready
     Create -->|Failure: roll back| Stop
 ```
 
-A release upgrade reuses a matching cache. If its schema differs, rebuild explicitly before starting MCP with the selected release. Check startup failures with `python3 compose/compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
+A release upgrade reuses a matching cache. If its schema differs, increment the rebuild generation before starting MCP with the selected release, or use the offline rebuild command. Check startup failures with `python3 compose/compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
+
+### Rebuild generation
+
+`[index].rebuild_generation` is an operator-controlled unsigned integer, default `0`. Increment it in TOML to request one cache reset on the next start with indexing enabled. It is independent of the schema version, which remains owned by the binary. Other configuration changes never implicitly reset the cache.
+
+MCP compares the requested generation with `search.db.generation` under the exclusive index lock. A missing marker means generation zero. An equal value reuses the cache; a higher value removes the derived database, SQLite sidecars and status, then initializes the current schema. A lower value rejects startup without changing the cache, preventing a configuration rollback from causing an unintended rebuild. Never decrement the value, including during image rollbacks.
+
+The applied generation is atomically persisted and synced after successful database initialization, before background indexing starts. Interrupted initialization leaves the request pending; restarting during backfill retains progress. The marker is separate so an explicit increment works even when the database is corrupt or has an incompatible schema. A malformed/unreadable generation marker fails closed and must be restored separately. The existing encryption key must remain valid; a missing or malformed key is not repaired by incrementing the generation.
+
+The offline `index-rebuild` command remains available and retains the generation marker. Both paths preserve Bridge state, encryption/reference keys, tokens and send receipts. With indexing disabled, the generation request waits until it is enabled again.
 
 ## Recovery
 
@@ -137,11 +163,18 @@ A normal restart resumes indexed content and folder scan checkpoints. Indexed se
 | Initialization exceeds the time or storage budget | Schema creation rolls back. Correct the resource limit or available disk space and restart MCP. |
 | Different schema | Explicitly rebuild the disposable cache or restore a database matching the selected release. |
 | Key/account mismatch or malformed schema | Restore matching state or explicitly discard the derived cache with a rebuild. A rebuild preserves the existing key, so an invalid key file must be repaired separately. |
-| Re-extract existing mail or discard a damaged cache | Stop MCP, rebuild, then restart it and allow coverage to refill. |
+| Re-extract existing mail or discard a damaged cache | Increment the rebuild generation and recreate MCP; allow coverage to refill. |
+| Storage full | Increase the database limit or free disk space, then restart MCP; retain the generation and existing cache. |
 
-For Kubernetes, use the [stopped-workload maintenance procedure](deployment-kubernetes.md#rebuild-the-index).
+For Compose, increment `rebuild_generation` in `[index]` in `deploy/config.toml`, then run from `deploy/`:
 
-For Docker, to rebuild intentionally, leave Bridge available, stop MCP first and run the operator command from `deploy/`:
+```sh
+python3 compose/compose.py up -d --no-deps --force-recreate proton-mcp
+```
+
+This also recovers a cache that prevented MCP startup. Leave Bridge running. For Kubernetes, use the [configuration rollout procedure](deployment-kubernetes.md#rebuild-the-index).
+
+Alternatively, the offline command remains available. For Docker, stop MCP first and run from `deploy/`:
 
 ```sh
 python3 compose/compose.py stop proton-mcp
@@ -149,19 +182,19 @@ python3 compose/compose.py run --rm --no-deps proton-mcp index-rebuild --config 
 python3 compose/compose.py up -d proton-mcp
 ```
 
-The rebuild command acquires the exclusive index lock and refuses to run while another writer holds it. It removes only the database, its `-journal`/`-wal`/`-shm` sidecars and the sanitized status file. It retains the lock file and encryption key, and does not touch Proton mail, Bridge's cache, the MCP token or reference key. Do not remove the whole `guided-keys` volume: it also stores the reference key and any static MCP token.
+The rebuild command acquires the exclusive index lock and refuses to run while another writer holds it. It removes only the database, its `-journal`/`-wal`/`-shm` sidecars and the sanitized status file. It retains the lock file, applied generation and encryption key, and does not touch Proton mail, Bridge's cache, the MCP token or reference key. Do not remove the whole `guided-keys` volume: it also stores the reference key and any static MCP token.
 
 The next MCP start creates the current schema and begins indexing from Bridge. The service can answer ordinary mail calls while history is being indexed; text searches initially return incomplete coverage or `index_unavailable` until their folder is prepared. Check progress in the dashboard and start fresh searches as coverage grows. Rebuild invalidates all indexed search cursors; message references remain governed by their account, folder generation and UID.
 
-Corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status.
+Without an explicit rebuild request, corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status.
 
 To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment-compose.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
 
-The index is optional to back up because Bridge can rebuild it. If retaining a backup, stop writes and preserve the matching database and key together. Deleting the database is not a promise of forensic erasure from filesystem snapshots or backups.
+The index is optional to back up because Bridge can rebuild it. If retaining a backup, stop writes and preserve the matching database, generation marker and key together. Keep the configured generation consistent with the restored marker. Deleting the database is not a promise of forensic erasure from filesystem snapshots or backups.
 
 ## Verification
 
-Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment-compose.md#cold-restart-test).
+Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage, storage-full reporting/recovery, one-time generation resets and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment-compose.md#cold-restart-test).
 
 [Documentation index](README.md) · [Mail tools](mail-tools.md) · [Mail adapter](mail-adapter.md)
 

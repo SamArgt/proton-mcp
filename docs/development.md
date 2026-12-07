@@ -83,7 +83,7 @@ Inspector discovery alone does not establish Bridge readiness, unread preservati
 
 The encrypted search cache uses one embedded [schema definition](../src/index/schema.sql). The [schema module](../src/index/schema.rs) validates the current version, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.
 
-During development, edit the current schema directly and explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. Preserve Bridge state, keys and send receipts.
+During development, edit the current schema directly and explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
 
 Use encrypted synthetic databases to verify initialization and rollback, repeated opens, retained messages/FTS results/checkpoints, and rejection of altered definitions, unsupported versions, wrong accounts and wrong keys. Run the required Rust checks and `python3 deploy/check.py`. [Schema and recovery behavior](search-index.md#schema-and-rebuilds)
 

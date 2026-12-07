@@ -82,6 +82,8 @@ verify_timeout_secs = 12
 
 [index]
 enabled = false
+# Increment to rebuild the search cache once on next MCP start. Never decrease.
+rebuild_generation = 0
 # Enabling indexing persists searchable email content in this encrypted database.
 database_file = "/var/lib/proton-mcp/index/search.db"
 key_file = "/etc/proton-mcp/index-key"
@@ -94,6 +96,8 @@ batches_per_cycle = 8
 max_consecutive_failures = 3
 fetch_bytes = 2097152
 output_bytes = 1048576
+# Main database limit (1 GiB); allow extra disk space for journals.
+# Raise this and recreate MCP after a storage-full error; no rebuild is needed.
 max_database_bytes = 1073741824
 max_results = 10000
 max_sessions = 32
