@@ -1,79 +1,144 @@
-# Application settings only. Images, namespace, storage and resources are Kustomize settings.
-# See deploy/config.example.toml for the full inventory of optional limits.
-auth_mode = "static-token" # static-token, oauth, or none (read-only)
-listen_addr = "0.0.0.0:8765" # Set 127.0.0.1:8765 when enabling the tunnel component.
-mailbox_owner = "personal"
-guided_mailbox = "/run/guided-mail"
-reference_key_file = "/etc/proton-mcp/reference-key"
-dashboard_token_file = "/run/dashboard-token/mcp-token"
+# Kubernetes operator configuration reference; ready for direct + static-token use.
+# Optional settings are commented out. Uncomment their section header AND keys.
+# Values shown are defaults unless marked "example"; "no default" means required
+# when selecting that feature. Internal limits and generated paths are code-owned.
+# Images, namespace, storage, resources and Secret mounts belong in kustomization.yaml.
+# Compose-only settings below are reference information; leave them commented here.
+# Secrets belong in Secrets, never here. See docs/configuration.md for setup details.
+
+# Required; no implicit default. Choices: "static-token", "oauth", "none".
+# "none" permits read-only access to everyone able to reach MCP.
+auth_mode = "static-token"
+# Accepted MCP Host headers; add your proxy hostname when preserving Host.
+# Include the Service DNS names; adjust them when changing the namespace.
 allowed_hosts = ["localhost", "127.0.0.1", "::1", "proton-mcp", "proton-mcp.proton-mcp.svc.cluster.local"]
-allowed_origins = []
+# Allowed browser origins; empty rejects browser requests carrying Origin.
+# Entries need an explicit port, e.g. "https://client.example.com:443".
+# allowed_origins = []
 
 [deployment]
-route = "direct" # Enable components/tunnel in kustomization.yaml for tunnel.
-tunnel_id = "tunnel_your_id"
-tunnel_health_listen_addr = "127.0.0.1:8080"
-oauth_trusted_origins = "https://auth.example.com"
+# Connection route: "direct" (default) or "tunnel". Internal listeners derive from it.
+# Kubernetes: also enable the matching tunnel component in kustomization.yaml.
+route = "direct"
+# Compose installation/volume prefix; keep stable for an existing installation.
+# project_name = "proton-mcp"
+# Compose host bindings; loopback only. Internal service ports remain fixed.
+# mcp_host = "127.0.0.1"
+# mcp_port = 8765
+# dashboard_host = "127.0.0.1"
+# dashboard_port = 8766
+# Compose image overrides. Default: installed release pins; source checkouts use
+# local MCP/Bridge tags and the repository's pinned upstream tunnel image.
+# Kubernetes images belong in kustomization.yaml instead.
+# mcp_image = "proton-mcp:local" # Example override.
+# bridge_image = "proton-bridge:local" # Example override.
+# tunnel_image = "registry.example.com/tunnel:custom" # Example override.
+# No default; required for route="tunnel". Example tunnel identifier:
+# tunnel_id = "tunnel_your_id"
+# Compose tunnel input directory, relative to this config (absolute also allowed).
+# Contains runtime-key and, for static-token tunneling, mcp-authorization.
+# tunnel_secrets_directory = "private/tunnel"
+# No default; required for tunnel + OAuth. Trusted HTTPS discovery origins,
+# separated by \n when more than one is needed. Example:
+# oauth_trusted_origins = "https://auth.example.com"
+# Compose only: external network shared with a trusted monitoring stack.
+# Default: none. This network also reaches the private dashboard. Example:
+# monitoring_network = "monitoring"
+# Compose host-agent metrics access. Loopback only; 0 means no published port.
+# Set nonzero, distinct ports when enabling observability.metrics below.
+# metrics_host = "127.0.0.1"
+# mcp_metrics_port = 0
+# dashboard_metrics_port = 0
+# Trace credential input directory: bearer-token and/or ca.pem when enabled below.
+# Relative to this file in Compose, or the working directory for a native process.
+# Kubernetes supplies these files through a Secret mount instead.
+# telemetry_secrets_directory = "private/telemetry"
 
-# Replaced by the helper's published snapshot; never put Bridge credentials here.
-[bridge]
-address = "127.0.0.1:1143"
-tls_server_name = "127.0.0.1"
-certificate_file = "/run/guided-mail/cert.pem"
-credential_file = "/run/guided-mail/credential.toml"
+# [dashboard]
+# Exact operator browser origin; set for a private HTTPS proxy.
+# Default: derived from deployment.dashboard_host/dashboard_port; normally:
+# origin = "http://127.0.0.1:8766"
+# Client-facing MCP URL; set for a proxy/custom endpoint.
+# Default: derived from deployment.mcp_host/mcp_port; normally:
+# mcp_url = "http://127.0.0.1:8765/mcp"
 
-[static_token]
-token_file = "/etc/proton-mcp/mcp-token"
+# [oauth]
+# No defaults for issuer, subject or resource; required for auth_mode="oauth".
+# Trusted authorization server that issues signed JWT access tokens. Example:
+# issuer = "https://auth.example.com"
+# Authorized user's exact subject from that issuer. Example:
+# subject = "example-owner"
+# Exact MCP resource/token audience, including any tunnel rewriting. Example:
+# resource = "https://proton.example.com/mcp"
+# Discovery URL; default derives from resource using the protected-resource path.
+# Override only for different proxy/tunnel discovery routing. Derived example:
+# metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
 
-# Configure these only when selecting OAuth.
-[oauth]
-issuer = "https://auth.example.com"
-subject = "example-owner"
-resource = "https://proton.example.com/mcp"
-metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
+# [index]
+# Persist an encrypted full-text search cache; requires a managed Bridge deployment.
+# enabled = false
+# Main database budget (1 GiB); reserve extra disk space for journals.
+# Increase this and restart to resume after reaching capacity; no rebuild needed.
+# max_database_bytes = 1073741824
+# Maintenance: increment to rebuild the disposable cache once on the next start.
+# Never decrease; Bridge state, persistent keys and send receipts are retained.
+# rebuild_generation = 0
 
-[dashboard]
-listen_addr = "0.0.0.0:8766"
-origin = "http://127.0.0.1:8766"
-mcp_url = "http://127.0.0.1:8765/mcp"
-socket = "/run/bridge-control/control.sock"
-token_file = "/run/dashboard-token/mcp-token"
+# [write]
+# Maximum durable send receipts; reaching this blocks new sends, without eviction.
+# max_receipts = 10000
+# Ordinary write and send limits per process, in fixed one-minute windows.
+# writes_per_minute = 60
+# sends_per_minute = 10
 
-[index]
-enabled = false
-# Increment to rebuild once on the next MCP start; never decrease.
-rebuild_generation = 0
-database_file = "/var/lib/proton-mcp/index/search.db"
-key_file = "/etc/proton-mcp/index-key"
-status_file = "/run/index-status/status.json"
-# Main database limit, excluding journals. Raise and roll out MCP to resume.
-max_database_bytes = 1073741824
+# [write.permissions]
+# Independent opt-ins; no-auth cannot enable them. OAuth also needs matching scopes.
+# Static-token grants apply to every bearer-token holder.
+# Drafts, stars, moves and labels (mail.write).
+# write = false
+# Explicit read/unread changes (mail.read_state).
+# read_state = false
+# SMTP submission with durable receipts (mail.send).
+# send = false
 
-[write]
-receipt_directory = "/var/lib/proton-mcp/sends"
+# [observability.metrics]
+# Private metrics on fixed internal ports 9464/9465; no monitoring backend bundled.
+# Kubernetes: also enable the monitoring component for its Service.
+# enabled = false
 
-[write.permissions]
-write = false
-read_state = false
-send = false
+# [observability.traces]
+# Export traces to an existing collector. Logs always go to stdout independently.
+# enabled = false
+# No default when enabled; full OTLP HTTP/protobuf signal URL. Example:
+# endpoint = "https://collector.example.internal/v1/traces"
+# Sampling fraction, 0.0 through 1.0; controls trace volume/cost.
+# sample_ratio = 1.0
+# Load bearer-token from the telemetry secrets directory/Secret; requires HTTPS.
+# bearer_token = false
+# Load ca.pem to add collector trust; certificate/name verification remains enabled.
+# custom_ca = false
 
+# Native process only: leave BOTH standalone sections commented in Compose/Kubernetes.
+# Default: absent (managed Bridge + dashboard). Selecting standalone requires the
+# direct route, an externally managed Bridge, and indexing disabled. For a minimal
+# native setup, see deploy/config.standalone.toml.
+# [standalone]
+# No default; absolute root for owned keys/receipts. Back it up. Example:
+# state_directory = "/var/lib/proton-mcp"
+# Native MCP bind address (only native processes can override the internal listener).
+# listen_addr = "127.0.0.1:8765"
+# External Bridge SMTP STARTTLS endpoint; loopback only.
+# smtp_address = "127.0.0.1:1025"
+# No default; required when any write permission is enabled. Account address example:
+# sender = "sender@example.org"
 
-# Shared monitoring: metrics are scraped; logs are collected from stdout.
-[observability.metrics]
-enabled = false
-mcp_listen_addr = "0.0.0.0:9464"
-dashboard_listen_addr = "0.0.0.0:9465"
-
-# Full OTLP HTTP/protobuf signal URL. Export remains optional.
-[observability.traces]
-enabled = false
-endpoint = "http://collector.example.internal:4318/v1/traces"
-sample_ratio = 1.0
-queue_capacity = 2048
-batch_size = 256
-batch_interval_ms = 1000
-export_timeout_ms = 3000
-shutdown_timeout_ms = 5000
-# Authentication requires HTTPS; mount these files only into MCP/dashboard.
-# bearer_token_file = "/run/telemetry-secrets/bearer-token"
-# ca_certificate_file = "/run/telemetry-secrets/ca.pem"
+# [standalone.bridge]
+# No defaults for these four external Bridge inputs; all required in standalone mode.
+# Numeric loopback IMAP STARTTLS endpoint. Example:
+# address = "127.0.0.1:1143"
+# Expected IP/DNS SAN on the pinned public certificate. Example:
+# tls_server_name = "127.0.0.1"
+# Exported public certificate pin(s), never a private key or system CA bundle. Example:
+# certificate_file = "/etc/proton-mcp/bridge-cert.pem"
+# Credential TOML containing username/password; keep it private. Example:
+# credential_file = "/etc/proton-mcp/bridge-client.toml"

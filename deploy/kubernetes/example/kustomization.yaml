@@ -8,7 +8,7 @@ configMapGenerator:
   files:
   - config.toml
 
-# Enable with matching deployment.route and listen_addr in config.toml:
+# Enable with matching deployment.route in config.toml:
 # components:
 #   - ../components/tunnel
 #   - ../components/monitoring # also enable observability.metrics in TOML

@@ -91,7 +91,7 @@ Both application images and the tunnel pin come from the same stack release as C
 
 ## Configure the installation
 
-Edit `deploy/kubernetes/local/config.toml` for runtime settings and limits. It contains a minimal configuration; optional limits are listed in [the complete inventory](../deploy/config.example.toml). Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
+Edit `deploy/kubernetes/local/config.toml` for operator choices. The example lists all operator settings, with descriptions and defaults; optional sections and keys are commented out. Uncomment the relevant headers and keys. Internal listeners, paths and limits are fixed. Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
 
 Edit `local/kustomization.yaml` for namespace, images, resources and storage patches. The default namespace is `proton-mcp`; change the namespace and service DNS entries in `allowed_hosts` together if installing elsewhere. Use a separate namespace for each account. Preserve the installation's namespace and resource names across upgrades.
 
@@ -146,7 +146,7 @@ components:
   - ../components/tunnel
 ```
 
-In `local/config.toml`, set `deployment.route = "tunnel"`, root `listen_addr = "127.0.0.1:8765"`, and your `deployment.tunnel_id`. For OAuth, configure `deployment.oauth_trusted_origins` and match the issuer's audience to the resource advertised through the hosted tunnel. See [authentication](authentication.md#oauth-mode).
+In `local/config.toml`, set `deployment.route = "tunnel"` and your `deployment.tunnel_id`. For OAuth, configure `deployment.oauth_trusted_origins` and match the issuer's audience to the resource advertised through the hosted tunnel. See [authentication](authentication.md#oauth-mode).
 
 Create the runtime-key Secret from a private file, then apply:
 

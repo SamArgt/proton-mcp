@@ -18,6 +18,6 @@ Direct and tunnel routes both support static-token, OAuth and no-auth. No-auth g
 - Upgrades: [Docker](deployment-compose.md#manual-upgrades) · [Kubernetes](deployment-kubernetes.md#upgrades)
 - Backups and recovery: [Docker](deployment-compose.md#recovery-and-backups) · [Kubernetes](deployment-kubernetes.md#recovery-and-backups)
 - Provisioned test-account acceptance: [Docker](deployment-compose.md#cold-restart-test) · [Kubernetes](deployment-kubernetes.md#cold-restart-test)
-- Runtime configuration inventory: [config.example.toml](../deploy/config.example.toml)
+- Configuration: [operator settings and standalone operation](configuration.md)
 
 [Documentation index](README.md) · [Architecture](architecture.md) · [Authentication](authentication.md)

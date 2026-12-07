@@ -16,7 +16,7 @@ def main():
     component = json.loads((ROOT / "components/tunnel/kustomization.yaml").read_text())
     pin = next(image for image in component["images"] if image["name"] == "ghcr.io/openai/tunnel-client")
     image = f"{pin['name']}:{pin['newTag']}@{pin['digest']}"
-    source = (ROOT / "example/config.toml").read_text()
+    source = (ROOT.parents[1] / "tests/fixtures/operator-config.toml").read_text()
     with tempfile.TemporaryDirectory(prefix="proton-tunnel-offline-") as name:
         root = Path(name)
         root.chmod(0o755)
@@ -29,13 +29,12 @@ def main():
         common = ["docker", "run", "--rm", "--network", "none", "--user", "10001:10001",
                   "--read-only", "--cap-drop", "ALL", "-v", f"{root}:/test",
                   "-v", f"{root}/output:/run/tunnel-generated",
+                  "-v", f"{root}/keys:/etc/proton-mcp",
                   "-v", f"{root}/secrets:/run/tunnel-secrets:ro"]
         for mode in ("static-token", "oauth", "none"):
             config = source.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
             config = config.replace('route = "direct"', 'route = "tunnel"')
-            config = config.replace('listen_addr = "0.0.0.0:8765"', 'listen_addr = "127.0.0.1:8765"')
             config = config.replace("tunnel_your_id", "tunnel_" + "0" * 32)
-            config = config.replace("/etc/proton-mcp/", "/test/keys/")
             (root / "config.toml").write_text(config)
             subprocess.run([*common, "--platform", "linux/amd64", args.mcp_image, "prepare-tunnel",
                             "--config", "/test/config.toml", "--output-dir", "/run/tunnel-generated"],

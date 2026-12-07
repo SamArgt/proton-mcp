@@ -43,9 +43,9 @@ The dashboard supports password sign-in, TOTP and separate mailbox passwords. Ha
 
 ## Status
 
-The visible page polls at `dashboard.poll_interval_ms` (three seconds by default). The helper supplies account state and sync progress with its observation time. Stale active progress becomes **Unknown**. MCP **Reachable** reports HTTP liveness. A client call to `mail_list_folders` verifies mailbox access.
+The visible page polls every three seconds. The helper supplies account state and sync progress with its observation time. Stale active progress becomes **Unknown**. MCP **Reachable** reports HTTP liveness. A client call to `mail_list_folders` verifies mailbox access.
 
-When `[index].enabled` is true, the dashboard reads sanitized status from its read-only `index-status` mount. It displays worker state, counts, freshness and allocated index bytes against the configured database limit separately from Bridge synchronization. **Index storage full** explains how to increase `index.max_database_bytes` or free disk space and restart MCP without rebuilding. Storage errors remain visible until restart; stale snapshots are explicitly labeled as last reported values. Rebuilding is requested through `index.rebuild_generation` in TOML and a restart, not a dashboard action. It never mounts the search database or index encryption key. Limits and polling intervals are configured in `[dashboard]`. See [index behavior and recovery](search-index.md).
+When `[index].enabled` is true, the dashboard reads sanitized status from its read-only `index-status` mount. It displays worker state, counts, freshness and allocated index bytes against the configured database limit separately from Bridge synchronization. **Index storage full** explains how to increase `index.max_database_bytes` or free disk space and restart MCP without rebuilding. Storage errors remain visible until restart; stale snapshots are explicitly labeled as last reported values. Rebuilding is requested through `index.rebuild_generation` in TOML and a restart, not a dashboard action. It never mounts the search database or index encryption key. Limits and polling intervals are internal application policy. See [index behavior and recovery](search-index.md).
 
 ## Interface
 
@@ -73,19 +73,19 @@ Closing the panel, changing route or leaving the tab clears the displayed value.
 
 Token access uses a same-origin JSON `POST /api/token` after a button click, never status polling or the initial HTML. Responses use `Cache-Control: no-store`; the UI does not store the token in browser storage.
 
-The endpoint only reads the configured `dashboard.token_file`. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
+The endpoint only reads the fixed `/run/dashboard-token/mcp-token`. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
 
 Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
 
 MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot.
 
-For standalone processes, publication is opt-in with root `dashboard_token_file` in TOML; it must point to a separate file from the persistent keys.
+Standalone MCP processes do not publish a dashboard token copy; the account dashboard belongs to managed deployments.
 
 ### Mailbox publication and persistence
 
 The helper writes an immutable snapshot of the shared IMAP/SMTP credential, both STARTTLS ports, sending address and public certificate, then atomically selects it. MCP reads through a read-only mount.
 
-Both the helper and MCP enforce `mail.credential_field_bytes` on credential fields. The helper rejects implicit-TLS mode for either protocol. A credential, sending-address or port change triggers an MCP restart under Compose.
+Both the helper and MCP enforce the same internal 4096-byte bound on credential fields. The helper rejects implicit-TLS mode for either protocol. A credential, sending-address or port change triggers an MCP restart under Compose.
 
 The Bridge volume keeps the session, keychain, private key and pinned account. Unexpected account or certificate changes require recovery from matching state.
 

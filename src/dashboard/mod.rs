@@ -53,6 +53,9 @@ enum Action {
 
 pub async fn serve(options: Options) -> Result<(), String> {
     let config = Config::load(&options.config)?;
+    if config.guided_mailbox.is_none() {
+        return Err("the account dashboard requires a managed deployment".into());
+    }
     let telemetry = obs::Runtime::start(&config.observability, true).await?;
     let result = serve_config(config).await;
     telemetry.shutdown().await;

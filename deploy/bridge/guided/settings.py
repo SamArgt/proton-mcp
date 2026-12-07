@@ -1,7 +1,6 @@
-"""Non-secret operator settings shared with the deployment's TOML configuration."""
-from dataclasses import dataclass, fields
+"""Application-owned helper bounds; TOML selects only the deployment route."""
+from dataclasses import dataclass
 from pathlib import Path
-import math
 import tomllib
 
 
@@ -32,36 +31,12 @@ class Settings:
 
     @classmethod
     def from_document(cls, document):
-        values = document.get("bridge_helper", {})
-        derived = {"health_host", "health_port", "credential_field_bytes"}
-        allowed = {f.name: f.type for f in fields(cls) if f.name not in derived}
-        if not isinstance(values, dict) or set(values) - allowed.keys():
-            raise ValueError("invalid bridge_helper settings")
-        for name, value in values.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-                raise ValueError("bridge_helper limits must be positive finite numbers")
-            if allowed[name] is int and not isinstance(value, int):
-                raise ValueError("bridge_helper counts must be integers")
-            maximum = 86400 if name.endswith("_seconds") else 2**31 - 1
-            if value > maximum:
-                raise ValueError("bridge_helper limits exceed supported bounds")
-        settings = cls(**values)
-        if settings.control_timeout_seconds <= settings.rpc_timeout_seconds:
-            raise ValueError("bridge_helper control timeout must exceed RPC timeout")
-        mail = document.get("mail", {})
-        if not isinstance(mail, dict):
-            raise ValueError("invalid mail settings")
-        credential_field_bytes = mail.get("credential_field_bytes", settings.credential_field_bytes)
-        if type(credential_field_bytes) is not int or not 0 < credential_field_bytes <= 2**31 - 1:
-            raise ValueError("mail.credential_field_bytes must be a positive bounded integer")
-        address = document.get("listen_addr", "127.0.0.1:8765")
-        host, port = address.rsplit(":", 1)
-        host = host.strip("[]")
-        if host in ("0.0.0.0", "::"):
-            host = "127.0.0.1" if host == "0.0.0.0" else "::1"
-        if not 0 < int(port) < 65536:
-            raise ValueError("invalid MCP health port")
-        return cls(**values, health_host=host, health_port=int(port), credential_field_bytes=credential_field_bytes)
+        if "bridge_helper" in document or "mail" in document:
+            raise ValueError("Bridge helper limits are owned by the application")
+        route = document.get("deployment", {}).get("route", "direct")
+        if route not in ("direct", "tunnel"):
+            raise ValueError("invalid deployment route")
+        return cls()  # Health probes always use the fixed private MCP port.
 
     @classmethod
     def load(cls, path=Path("/run/mcp-config.toml")):

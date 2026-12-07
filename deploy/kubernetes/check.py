@@ -40,9 +40,7 @@ def verify(objects, route, mode, monitored=False):
     config = tomllib.loads(configmap["data"]["config.toml"])
     assert config["auth_mode"] == mode and config["deployment"]["route"] == route
     assert config["observability"]["metrics"]["enabled"] is monitored
-    assert config["listen_addr"] == ("0.0.0.0:8765" if route == "direct" else "127.0.0.1:8765")
-    assert config["dashboard"]["listen_addr"] == "0.0.0.0:8766"
-    assert config["dashboard"]["origin"] == "http://127.0.0.1:8766"
+    assert "listen_addr" not in config and "bridge" not in config
     statefulset, = [o for o in objects if o["kind"] == "StatefulSet"]
     spec = statefulset["spec"]
     assert spec["replicas"] == 1
@@ -110,9 +108,12 @@ def check():
         for route in ("direct", "tunnel"):
             for mode, monitored in itertools.product(("oauth", "static-token", "none"), (False, True)):
                 config = original.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
+                config += '\n[oauth]\nissuer = "https://auth.example.com"\nsubject = "synthetic-owner"\nresource = "https://proton.example.com/mcp"\n'
+                config += f'\n[observability.metrics]\nenabled = {str(monitored).lower()}\n'
+                config += f'\n[observability.traces]\nenabled = {str(monitored).lower()}\nendpoint = "https://collector.example.internal/v1/traces"\nbearer_token = true\ncustom_ca = true\n'
                 kustomization = copy.deepcopy(original_kustomization)
                 if route == "tunnel":
-                    config = config.replace('route = "direct"', 'route = "tunnel"').replace('listen_addr = "0.0.0.0:8765"', 'listen_addr = "127.0.0.1:8765"')
+                    config = config.replace('route = "direct"', 'tunnel_id = "tunnel_synthetic"\noauth_trusted_origins = "https://auth.example.com"\nroute = "tunnel"')
                     kustomization["components"] = ["../components/tunnel"]
                 if monitored:
                     config = config.replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')

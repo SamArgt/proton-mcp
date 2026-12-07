@@ -113,10 +113,10 @@ pending key returns unknown; changing content under an existing key returns
 `idempotency_conflict`. A crash cannot turn a pending receipt into permission to
 resend. This reduces duplicate sends; it does not promise exactly-once delivery.
 
-`write.receipt_directory` is private to MCP (0700; files 0600) with an exclusive
+The send-receipt directory is private to MCP (0700; files 0600) with an exclusive
 process lock. Compose mounts the separate `send-receipts` volume only in MCP.
-Compose requires `/var/lib/proton-mcp/sends`; standalone deployments may configure
-another private writable path. Include receipts and their matching reference key
+Managed deployments use `/var/lib/proton-mcp/sends`; standalone deployments use
+`sends/` below their configured state directory. Include receipts and their matching reference key
 in [stopped-stack backups](deployment-compose.md#recovery-and-backups).
 The configured `max_receipts` cap blocks new sends without evicting old records.
 Storage failure prevents new sends; a failure to persist an SMTP outcome reports
@@ -131,11 +131,10 @@ all false by default. No-auth mode rejects enabled writes at startup. Static-tok
 grants apply to every bearer-token holder; OAuth intersects token scopes with
 these deployment grants. Configure the separate [client approval policies](codex-plugin.md#independent-write-approvals).
 
-Defaults: 32 KiB serialized content, 50 recipients, 16 label changes, 60 ordinary
-writes and 10 sends per minute, 10,000 receipts. Counters are process-local fixed
+Fixed content limits: 32 KiB serialized content, 50 recipients and 16 label changes.
+Configurable defaults: 60 ordinary writes and 10 sends per minute, 10,000 receipts. Counters are process-local fixed
 60-second windows. Write queue/semaphore waits and network work share the mail
-deadline. `mail.wire_bytes` must accommodate the bounded MIME and response data;
-HTTP request size is a separate bound. See [example configuration](../deploy/config.example.toml).
+deadline. Internal wire and HTTP request limits accommodate the supported MIME and response data. See [example configuration](../deploy/config.example.toml).
 
 Synthetic tests cover permissions before backend access, targeted flags, UID
 mappings, conflicts, draft verification/retirement, TLS before SMTP credentials,

@@ -15,6 +15,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Full-text search index](search-index.md) | Database paths and volumes, stored data, synchronization, coverage, schema validation and rebuild flows. |
 | [Index database schema](index-schema.md) | Tables, columns, constraints, logical relationships, FTS triggers, search snapshots and current schema version. |
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
+| [Configuration](configuration.md) | Operator choices, optional settings, internal defaults and standalone setup. |
 | [Deployment](deployment.md) | Choose Docker Compose or Kubernetes. |
 | [Docker Compose deployment](deployment-compose.md) | Container/network topology and image mapping, quickstart, route/auth settings, upgrades, recovery and acceptance. |
 | [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup, storage and upgrades. |

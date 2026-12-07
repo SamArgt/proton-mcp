@@ -48,7 +48,7 @@ class UpgradeTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name).resolve()
         self.config = self.directory / "operator.toml"
-        self.config.write_bytes((ROOT / "config.example.toml").read_bytes())
+        self.config.write_bytes((ROOT.parent / "tests/fixtures/operator-config.toml").read_bytes())
         self.original = self.config.read_bytes()
         self.output = self.directory / "release"
         package_release.package("0.2.0", "Example/proton-mcp", "c" * 40,
@@ -98,7 +98,6 @@ class UpgradeTests(unittest.TestCase):
                     def change(config):
                         config["deployment"]["route"] = route
                         config["auth_mode"] = mode
-                        config["listen_addr"] = "127.0.0.1:8765" if route == "tunnel" else "0.0.0.0:8765"
                     self.configure(change)
                     document = upgrade.render_release(root, self.config)
                     self.assertTrue(all("@sha256:" in service["image"] for service in document["services"].values()))
@@ -141,12 +140,11 @@ class UpgradeTests(unittest.TestCase):
             if tunnel:
                 expected[images["tunnel_image"]] = 1
             self.assertEqual(actual, expected)
-            self.assertNotIn(":local", rendered)
+            self.assertFalse(any(":local" in image for image in actual))
 
     def test_explicit_overrides_survive_and_tunnel_is_pulled(self):
         def change(config):
             config["deployment"].update(route="tunnel", bridge_image="example.invalid/custom:1")
-            config["listen_addr"] = "127.0.0.1:8765"
         self.configure(change)
         before = self.config.read_bytes()
         self.install()

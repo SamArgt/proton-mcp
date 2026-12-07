@@ -12,7 +12,7 @@ Start with the [documentation index](docs/README.md), [architecture](docs/archit
 
 - One Cargo package, Rust 1.97.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.
 - Build with `cargo build --locked` or `cargo build --release --locked`.
-- Use the [deployment guide](docs/deployment.md) to start the dashboard stack through `deploy/compose/compose.py`. Kubernetes uses `kubectl apply -k deploy/kubernetes/local` after copying the example. Nonsecret runtime parameters and limits belong in the platform’s TOML; `.env` is reserved for secrets and is not loaded by the launcher. The helper publishes Bridge settings and MCP generates its persistent keys.
+- Use the [deployment guide](docs/deployment.md) to start the dashboard stack through `deploy/compose/compose.py`. Kubernetes uses `kubectl apply -k deploy/kubernetes/local` after copying the example. Nonsecret operator choices belong in the platform’s TOML; internal limits, listeners and generated-file paths are owned by code; `.env` is reserved for secrets and is not loaded by the launcher. The helper publishes Bridge settings and MCP generates its persistent keys.
 - Build the non-root server container with `docker build -t proton-mcp:local .`. Build Bridge with `docker build --platform linux/amd64 -t proton-bridge:local deploy/bridge`. Its persistent keychain/cache are separate from the MCP server. See [Bridge image maintenance](docs/bridge-image.md).
 
 ## Ownership and contracts

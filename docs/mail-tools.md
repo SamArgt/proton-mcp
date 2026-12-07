@@ -72,7 +72,7 @@ Pass the returned `part_ref` unchanged to either new tool:
 
 `mail_get_attachment` decodes MIME transfer encoding without changing the original file bytes or its character encoding. The embedded resource uses `blob` for base64 transport and includes the MIME type and resource URI. The structured result contains metadata, not another copy of the binary payload. `sha256` is the lowercase hexadecimal SHA-256 of the decoded original file. Filenames are untrusted metadata: clients choose a destination and sanitize filenames when saving. The server never accepts a destination path or writes attachments to persistent storage.
 
-Defaults are 3 MiB transferred MIME body, 2 MiB decoded file and 64 KiB preview text. PDF extraction has a 10-second wall/CPU limit and a 512 MiB address-space limit on Linux. All work, including waiting for the shared semaphore, also fits the normal 30-second mail deadline. Set the `mail.attachment_*` values in [config.example.toml](../deploy/config.example.toml); the shared wire budget must leave room for protocol and MIME headers. MCP base64 output is approximately one third larger than the decoded file. Complete-file retrieval fails on excessive size or an incomplete transfer; it never returns a truncated file. Only text previews may set `truncated: true`.
+Defaults are 3 MiB transferred MIME body, 2 MiB decoded file and 64 KiB preview text. PDF extraction has a 10-second wall/CPU limit and a 512 MiB address-space limit on Linux. All work, including waiting for the shared semaphore, also fits the normal 30-second mail deadline. Attachment and wire budgets are fixed internal policy, including space for protocol and MIME headers. MCP base64 output is approximately one third larger than the decoded file. Complete-file retrieval fails on excessive size or an incomplete transfer; it never returns a truncated file. Only text previews may set `truncated: true`.
 
 ### Attachment resources
 
@@ -102,7 +102,7 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `rate_limited` | A configured write/send rate was exceeded. | Wait before a new operation. |
 | `idempotency_conflict` | A send key was reused with different content. | Preserve the original request; do not bypass an uncertain send with a new key. |
 | `receipt_unavailable` | Durable receipts are unavailable or full. | Operator recovery is needed; no new send was started. |
-| `invalid_arguments` | Input violates the tool contract, such as a page size above `mail.max_page_size`. | Correct the input. |
+| `invalid_arguments` | Input violates the tool contract, such as a page size above 50. | Correct the input. |
 | `invalid_reference` | A reference or cursor is malformed, fails authentication, belongs to another mailbox owner, or disagrees with the current search. | Discard it and start again from a folder listing or search. |
 | `stale_reference` | The folder generation changed after a reference or cursor was issued. | Run a new search and use its message reference. |
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
@@ -110,7 +110,7 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `index_storage_full` | A database write exceeded the configured page budget or filesystem capacity. | Increase `index.max_database_bytes` or free disk space and restart MCP; no rebuild is required. |
 | `search_too_broad` | The indexed match snapshot exceeds its configured result budget. | Narrow the text query. |
 | `cursor_expired` | The indexed search session expired, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
-| `attachment_too_large` | Attachment transfer or decoded file size exceeds its configured limit. | Use another mail client or ask the operator to review the limits. |
+| `attachment_too_large` | Attachment transfer or decoded file size exceeds its supported limit. | Use another mail client for this attachment. |
 | `unsupported_attachment` | Reading this format or character encoding is unsupported. | Retrieve the original with `mail_get_attachment`. |
 | `invalid_attachment` | MIME transfer decoding failed, transfer length disagrees with BODYSTRUCTURE, or content is invalid. | Retrieve through another mail client; never treat partial bytes as a complete file. |
 | `extraction_unavailable` | PDF extractor is missing, failed, or exceeded its time/memory limits. | Check the local Poppler installation/limits, or retrieve the original file. |

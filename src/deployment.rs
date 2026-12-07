@@ -166,7 +166,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
             .static_token
             .as_ref()
             .ok_or("static token settings are required")?;
-        crate::guided::ensure_key(&token.token_file)?;
+        proton_mcp::guided::ensure_key(&token.token_file)?;
         let token = token
             .read_token_with_limit(config.auth_limits.max_token_bytes)
             .map_err(|e| e.to_string())?;
@@ -203,7 +203,8 @@ mod tests {
     use super::*;
 
     fn config(root: &Path) -> Config {
-        let mut c: Config = toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+        let mut c: Config =
+            toml::from_str(include_str!("../tests/fixtures/operator-config.toml")).unwrap();
         for name in [
             "keys",
             "output",

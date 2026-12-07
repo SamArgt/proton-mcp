@@ -17,7 +17,7 @@ import urllib.request
 ASSET = "proton-mcp-deploy.tar.gz"
 BUNDLE_FILES = (
     "compose/compose.py", "compose/upgrade.py", "release.json", "config.example.toml",
-    "bridge/guided/settings.py", "images.json",
+    "configuration.py", "config.standalone.toml", "images.json",
     "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
     "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
     "kubernetes/components/tunnel/patch.yaml", "kubernetes/components/tunnel/prepare.json",

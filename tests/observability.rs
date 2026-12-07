@@ -1,4 +1,4 @@
-//! Runs the real binary against synthetic STARTTLS mail and an OTLP receiver.
+//! Runs the production service lifecycle in isolated test subprocesses against synthetic STARTTLS mail and an OTLP receiver.
 use axum::{
     Router,
     body::{Bytes, to_bytes},
@@ -17,6 +17,62 @@ use tokio::{
     net::TcpListener,
 };
 use tokio_rustls::TlsAcceptor;
+
+// This entry point exists only in the integration-test executable. Internal test
+// limits never become production configuration options or environment overrides.
+#[test]
+fn synthetic_service_process() {
+    let Ok(path) = std::env::var("PROTON_TEST_FIXTURE") else {
+        return;
+    };
+    let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut config: proton_mcp::config::Config =
+        toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+    config.listen_addr = fixture["listen_addr"].as_str().unwrap().parse().unwrap();
+    config.guided_mailbox = fixture["guided_mailbox"].as_str().map(Into::into);
+    config.dashboard_token_file = None;
+    config.reference_key_file = fixture["reference_key_file"].as_str().unwrap().into();
+    config.static_token.as_mut().unwrap().token_file = fixture["static_token"]["token_file"]
+        .as_str()
+        .unwrap()
+        .into();
+    config.bridge.address = fixture["bridge"]["address"].as_str().unwrap().into();
+    config.bridge.certificate_file = fixture["bridge"]["certificate_file"]
+        .as_str()
+        .unwrap()
+        .into();
+    config.bridge.credential_file = fixture["bridge"]["credential_file"]
+        .as_str()
+        .unwrap()
+        .into();
+    config.observability.metrics.enabled = true;
+    config.observability.metrics.mcp_listen_addr =
+        fixture["observability"]["metrics"]["mcp_listen_addr"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+    let t = &fixture["observability"]["traces"];
+    config.observability.traces = proton_mcp::observability::TraceConfig {
+        enabled: true,
+        endpoint: t["endpoint"].as_str().unwrap().into(),
+        bearer_token_file: t["bearer_token_file"].as_str().map(Into::into),
+        ca_certificate_file: t["ca_certificate_file"].as_str().map(Into::into),
+        queue_capacity: t["queue_capacity"].as_u64().unwrap() as usize,
+        batch_size: 1,
+        batch_interval_ms: 20,
+        export_timeout_ms: 100,
+        shutdown_timeout_ms: 500,
+        ..Default::default()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let telemetry = proton_mcp::observability::Runtime::start(&config.observability, false)
+            .await
+            .unwrap();
+        proton_mcp::runtime::serve(config).await.unwrap();
+        telemetry.shutdown().await;
+    });
+}
 
 const SECRET: &str = "synthetic-private-marker-do-not-export";
 const TRACE_ID: &str = "0102030405060708090a0b0c0d0e0f10";
@@ -56,23 +112,23 @@ impl Process {
         collector: u16,
         waiting: bool,
         capacity: usize,
-        configure: impl FnOnce(&mut toml::Value, &std::path::Path),
+        configure: impl FnOnce(&mut Value, &std::path::Path),
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let port = port();
         let metrics = crate::port();
-        let mut config: toml::Value =
-            toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+        let mut config = json!({"index": {}, "static_token": {}, "bridge": {},
+            "observability": {"metrics": {}, "traces": {}}});
         config["listen_addr"] = format!("127.0.0.1:{port}").into();
-        config["allowed_hosts"] = toml::Value::Array(vec!["localhost".into(), "127.0.0.1".into()]);
+        config["allowed_hosts"] = Value::Array(vec!["localhost".into(), "127.0.0.1".into()]);
         config
-            .as_table_mut()
+            .as_object_mut()
             .unwrap()
             .remove("dashboard_token_file");
         if waiting {
             config["guided_mailbox"] = dir.path().join("mailbox").to_str().unwrap().into();
         } else {
-            config.as_table_mut().unwrap().remove("guided_mailbox");
+            config.as_object_mut().unwrap().remove("guided_mailbox");
         }
         config["index"]["enabled"] = false.into();
         for (field, filename, data) in [
@@ -109,11 +165,11 @@ impl Process {
         config["observability"]["traces"]["queue_capacity"] = (capacity as i64).into();
         config["observability"]["traces"]["batch_size"] = 1.into();
         configure(&mut config, dir.path());
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_proton-mcp"))
-            .args(["serve", "--config"])
-            .arg(path)
+        let path = dir.path().join("runtime-fixture.json");
+        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "synthetic_service_process", "--nocapture"])
+            .env("PROTON_TEST_FIXTURE", path)
             .env("RUST_LOG", "trace")
             .env("OTEL_RESOURCE_ATTRIBUTES", format!("secret={SECRET}"))
             .env(
@@ -387,7 +443,13 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
     let stdout = std::fs::read_to_string(process.dir.path().join("stdout")).unwrap();
     let stderr = std::fs::read_to_string(process.dir.path().join("stderr")).unwrap();
     assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
-    for line in stdout.lines() {
+    // The test executable adds its own harness banner/result around service logs.
+    for line in stdout.lines().filter(|line| {
+        !line.is_empty()
+            && !line.starts_with("running ")
+            && !line.starts_with("test ")
+            && !line.starts_with("test result:")
+    }) {
         assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
     }
     assert!(stdout.contains(TRACE_ID));
@@ -540,12 +602,12 @@ async fn authenticated_export_requires_trusted_tls_and_uses_only_configured_cred
             let t = &mut config["observability"]["traces"];
             t["endpoint"] = format!("https://127.0.0.1:{port}/v1/traces").into();
             std::fs::write(dir.join("collector-token"), TOKEN).unwrap();
-            t.as_table_mut().unwrap().insert(
+            t.as_object_mut().unwrap().insert(
                 "bearer_token_file".into(),
                 dir.join("collector-token").to_str().unwrap().into(),
             );
             if trusted {
-                t.as_table_mut().unwrap().insert(
+                t.as_object_mut().unwrap().insert(
                     "ca_certificate_file".into(),
                     dir.join("cert.pem").to_str().unwrap().into(),
                 );

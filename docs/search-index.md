@@ -28,9 +28,9 @@ flowchart LR
 
 ## Storage and access
 
-Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires `guided_mailbox`: the dashboard-managed Bridge helper publishes the authoritative Proton account identity. Enabled standalone indexing without that binding is rejected; standalone mail access without indexing remains supported.
+Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires a managed deployment: the dashboard-managed Bridge helper publishes the authoritative Proton account identity. Enabled standalone indexing without that binding is rejected; standalone mail access without indexing remains supported.
 
-SQLCipher encrypts SQLite FTS5 data in `index.database_file`; a separate randomly generated 32-byte key lives at `index.key_file`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
+SQLCipher encrypts SQLite FTS5 data at `/var/lib/proton-mcp/index/search.db`; a separate randomly generated 32-byte key lives at `/etc/proton-mcp/index-key`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
 
 Startup verifies the key, account and current schema. Without an explicit rebuild request, a nonempty database with a different schema is rejected. Error messages omit database content and search terms.
 
@@ -48,7 +48,7 @@ With the example configuration, Compose stores index state in these named volume
 | Encryption key | `/etc/proton-mcp/index-key` | `guided-keys` | `proton-mcp_guided-keys` |
 | Sanitized dashboard status | `/run/index-status/status.json` | `index-status` | `proton-mcp_index-status` |
 
-The Docker volume prefix comes from `deployment.project_name`; keep that value unchanged when upgrading the same deployment. Paths come from `index.database_file`, `index.key_file` and `index.status_file`. Compose constrains them to their dedicated mounts. These are Docker-managed files outside the repository and survive container recreation, image upgrades and `compose.py down` without `-v`.
+The Docker volume prefix comes from `deployment.project_name`; keep that value unchanged when upgrading the same deployment. The application fixes these paths inside their dedicated mounts. These are Docker-managed files outside the repository and survive container recreation, image upgrades and `compose.py down` without `-v`.
 
 For the default project name, locate the Docker-managed database directory without reading mail or keys:
 
@@ -105,7 +105,7 @@ Bridge must be reachable for every indexed search page. There is no automatic fa
 
 ## Parameters
 
-All index paths, polling/batch sizes, extraction limits, database size, query bounds, preview size, snapshot limits and operation/queue bounds are exposed under `[index]` in [config.example.toml](../deploy/config.example.toml). The separate `[mail]` table controls interactive IMAP, MIME and wire limits. Configuration validation rejects zero, inconsistent or excessive resource settings.
+Only `enabled`, `rebuild_generation` and `max_database_bytes` are operator settings under `[index]`. Paths, polling, batching, extraction budgets, query bounds, snapshot lifetime and queue limits are internal policy. The internal `IndexConfig` and `MailLimits` types own the bounds described on this page; their field names are not TOML options.
 
 ## Storage capacity
 

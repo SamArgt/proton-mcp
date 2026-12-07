@@ -17,12 +17,8 @@ except ImportError:
 import upgrade
 
 ROOT = Path(__file__).resolve().parent.parent
-OPTIONAL_FIELDS = {"monitoring_network", "metrics_host", "mcp_metrics_port", "dashboard_metrics_port", "telemetry_secrets_directory"}
-DEPLOYMENT_FIELDS = {
-    "route", "project_name", "mcp_image", "bridge_image", "bridge_platform", "tunnel_image",
-    "dashboard_host", "dashboard_port", "mcp_host", "mcp_port", "tunnel_id",
-    "tunnel_secrets_directory", "tunnel_health_listen_addr", "oauth_trusted_origins",
-}
+sys.path.insert(0, str(ROOT))
+import configuration
 
 
 def address(value):
@@ -34,16 +30,9 @@ def address(value):
 
 
 def render(config, path):
-    """Produce a Compose document. Only topology is fixed; operator values are TOML."""
-    provided = config["deployment"]
-    if set(provided) - DEPLOYMENT_FIELDS - OPTIONAL_FIELDS or DEPLOYMENT_FIELDS - upgrade.IMAGE_FIELDS - set(provided):
-        raise ValueError("deployment must contain the fields in config.example.toml; image overrides are optional")
-    d = {**upgrade.image_defaults(ROOT), **provided}
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("bridge_helper_settings", ROOT / "bridge/guided/settings.py")
-    settings = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(settings)
-    settings.Settings.from_document(config)
+    """Produce a Compose document from operator choices and owned defaults."""
+    config = configuration.resolve(config)
+    d = {**upgrade.image_defaults(ROOT), **config["deployment"]}
     mode, route = config["auth_mode"], d["route"]
     if mode not in ("oauth", "static-token", "none") or route not in ("direct", "tunnel"):
         raise ValueError("invalid auth mode or deployment route")
@@ -55,6 +44,8 @@ def render(config, path):
     for key in ("mcp_port", "dashboard_port"):
         if type(d[key]) is not int or not 1 <= d[key] <= 65535:
             raise ValueError(f"invalid deployment.{key}")
+    if d["mcp_port"] == d["dashboard_port"]:
+        raise ValueError("host ports must be distinct")
     for key in ("mcp_host", "dashboard_host"):
         if not ipaddress.ip_address(d[key]).is_loopback:
             raise ValueError(f"deployment.{key} must remain loopback; use an HTTPS proxy for remote access")
@@ -66,25 +57,6 @@ def render(config, path):
         raise ValueError("tunnel route requires a loopback MCP listener")
     if dashboard_host not in ("0.0.0.0", "::"):
         raise ValueError("dashboard requires a wildcard listener inside its container")
-    # Container paths are part of the deployment contract; standalone paths may differ.
-    fixed_paths = {
-        "guided_mailbox": "/run/guided-mail", "dashboard_token_file": "/run/dashboard-token/mcp-token",
-    }
-    if any(config[key] != value for key, value in fixed_paths.items()):
-        raise ValueError("unsupported Compose runtime paths")
-    if config["dashboard"]["socket"] != "/run/bridge-control/control.sock" or config["dashboard"]["token_file"] != config["dashboard_token_file"]:
-        raise ValueError("unsupported dashboard paths")
-    if config.get("write", {}).get("receipt_directory", "/var/lib/proton-mcp/sends") != "/var/lib/proton-mcp/sends":
-        raise ValueError("Compose send receipts must use their dedicated volume")
-    for value, root in ((config["reference_key_file"], "/etc/proton-mcp"),
-                        (config["static_token"]["token_file"], "/etc/proton-mcp"),
-                        (config["index"]["key_file"], "/etc/proton-mcp"),
-                        (config["index"]["database_file"], "/var/lib/proton-mcp/index"),
-                        (config["index"]["status_file"], "/run/index-status")):
-        if Path(value).parent != Path(root):
-            raise ValueError("Compose file paths must reside directly in the dedicated volume")
-    if len({config["reference_key_file"], config["static_token"]["token_file"], config["index"]["key_file"]}) != 3:
-        raise ValueError("persistent keys must use separate files")
     bind = {"type": "bind", "source": str(path.resolve()), "target": "/run/mcp-config.toml",
             "read_only": True, "bind": {"create_host_path": False}}
     def volume(source, target, readonly=False, nocopy=False):

@@ -13,11 +13,11 @@ python3 compose/compose.py build bridge proton-mcp
 python3 compose/compose.py up -d
 ```
 
-[config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. Copy it to ignored `deploy/config.toml` and edit that file for all nonsecret deployment settings, runtime parameters and limits. [compose.py](../deploy/compose/compose.py) validates TOML, renders Compose and forwards the remaining command arguments to Docker. `python3 compose/compose.py --render` prints the topology without starting anything. An alternate configuration uses `python3 compose/compose.py --config /absolute/path/config.toml up -d`.
+[config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. Copy it to ignored `deploy/config.toml` and edit that file for the deployment choices you need; see [optional configuration](configuration.md). [compose.py](../deploy/compose/compose.py) validates TOML, renders Compose and forwards the remaining command arguments to Docker. `python3 compose/compose.py --render` prints the topology without starting anything. An alternate configuration uses `python3 compose/compose.py --config /absolute/path/config.toml up -d`.
 
 Run `python3 compose/compose.py --help` (or `-h`) for common commands, local build/start examples and manual upgrades. Put launcher options such as `--config` and `--local` before the command; arguments after it belong to Docker Compose, except for the launcher's `upgrade` command. Use `docker compose COMMAND --help` for all options of a Compose command, or `python3 compose/compose.py upgrade --help` for upgrade options.
 
-The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Ports, auth mode, route, tunnel ID, paths and limits belong in TOML. Image overrides are optional: source checkouts use local build tags and the repository tunnel pin; installed releases use their image manifest. [Stack releases](ci-releases.md#install-or-upgrade-a-release)
+The launcher disables Compose's automatic `.env` loading. No `.env` file is required. Any `.env` you maintain should contain secrets only; this application reads credentials from generated or explicitly configured secret files. Host ports, auth mode, route, tunnel ID and optional integration settings belong in TOML. Internal paths and limits are fixed by the release. Image overrides are optional: source checkouts use local build tags and the repository tunnel pin; installed releases use their image manifest. [Stack releases](ci-releases.md#install-or-upgrade-a-release)
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
@@ -133,7 +133,7 @@ Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md
 
 The renderer supports all six direct/tunnel × oauth/static-token/none combinations, always including the dashboard.
 
-| `deployment.route` | Root `listen_addr` | MCP exposure |
+| `deployment.route` | Derived internal listener | MCP exposure |
 |---|---|---|
 | `direct` | `0.0.0.0:8765` | Host loopback at `deployment.mcp_host` / `deployment.mcp_port`; add an HTTPS proxy for remote access. |
 | `tunnel` | `127.0.0.1:8765` | Private loopback inside Bridge's network namespace, reached by outbound tunnel polling. |
@@ -146,19 +146,19 @@ Set root `auth_mode` to match the client connection.
 | `oauth` | Complete OAuth. | Choose **OAuth**. | The configured mailbox owner with `mail.read`. |
 | `none` | Choose no authentication. | Choose **No authentication**. | Everyone with access to the selected route. |
 
-The container dashboard listener is `dashboard.listen_addr`; its host mapping is `deployment.dashboard_host` / `deployment.dashboard_port`. Update `dashboard.origin` when changing the browser URL, and `dashboard.mcp_url` when changing the client-facing MCP URL. Host mappings remain loopback; a private HTTPS proxy can expose the dashboard deliberately.
+The container dashboard listener is fixed at `0.0.0.0:8766`; its host mapping is `deployment.dashboard_host` / `deployment.dashboard_port`. Local dashboard and MCP URLs derive from the host bindings. Set `dashboard.origin` and `dashboard.mcp_url` only when a proxy changes the external URLs. Host mappings remain loopback; a private HTTPS proxy can expose the dashboard deliberately.
 
 ### Direct route setup
 
 Local clients use `http://127.0.0.1:8765/mcp`. For remote clients, configure an HTTPS proxy forwarding `/mcp` to the host loopback port. In no-auth mode, the proxy must restrict access to intended callers.
 
-Add the public hostname to `allowed_hosts`. For browser MCP clients, `allowed_origins` entries require the scheme and explicit port, including `:443`. The helper supplies Bridge connection settings. The example's container paths correspond to dedicated volumes; the renderer rejects paths that leave those mounts or alias persistent keys.
+Add the public hostname to `allowed_hosts`. For browser MCP clients, `allowed_origins` entries require the scheme and explicit port, including `:443`. The helper supplies Bridge connection settings. Container paths are fixed inside dedicated volumes and cannot be overridden.
 
 For OAuth, configure an authorization server and fill `[oauth]` with its issuer, allowed subject, exact resource audience and discovery URL. Forward the discovery path through the proxy and register the client's redirect URI. [OAuth contract](authentication.md#oauth-mode)
 
 ### Secure MCP Tunnel setup
 
-1. Create a Platform tunnel for the intended organization and workspace. Set `deployment.route = "tunnel"`, root `listen_addr = "127.0.0.1:8765"` and `deployment.tunnel_id` in TOML. Save the restricted runtime key in `deploy/private/tunnel/runtime-key`. Permit outbound HTTPS to `api.openai.com:443`. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+1. Create a Platform tunnel for the intended organization and workspace. Set `deployment.route = "tunnel"`, `deployment.tunnel_id` in TOML. Save the restricted runtime key in `deploy/private/tunnel/runtime-key`. Permit outbound HTTPS to `api.openai.com:443`. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 2. From `deploy/`, run `python3 compose/compose.py up -d bridge proton-mcp dashboard` and connect Proton in the dashboard.
 3. For static-token, create the header file below. Give the tunnel image's user read access to `private/tunnel/`, then run `python3 compose/compose.py up -d`. In the hosted client, select **Connection → Tunnel**, the tunnel ID and the authentication option from the table above.
 
@@ -188,26 +188,13 @@ The background worker builds an encrypted, account-bound search cache through re
 
 To rebuild intentionally, increment `[index].rebuild_generation` and run `python3 compose/compose.py up -d --no-deps --force-recreate proton-mcp`. Repeated starts with the same generation retain progress. Never decrease the counter. This preserves Bridge, keys and send receipts.
 
-Configure `[index]` separately from `[mail]`: indexed body extraction has a larger bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
+Indexed body extraction has a larger internal bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
 
 ## Configuration and limits
 
-The complete checked-in parameter inventory is [config.example.toml](../deploy/config.example.toml). The server rejects unknown settings and inconsistent bounds.
+The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Authentication and route are active; optional values and section headers are commented out, including OAuth, proxy URLs, storage budgets, rate limits, monitoring and standalone inputs. Uncomment only the sections and keys needed for your setup. See [configuration ownership](configuration.md) for standalone operation and fixed state locations.
 
-| Section | Owns |
-|---|---|
-| Root | Auth mode, listener, mailbox owner, origins, keys and guided paths. |
-| `[deployment]` | Route, optional image overrides, host ports, project and tunnel settings. |
-| `[mail]` | IMAP concurrency/deadline, transfer/parser/MIME limits, search scan/page sizes and reference/input bounds. |
-| `[index]` | Rebuild generation, polling/batch sizes, extraction/storage/query/session bounds, database/key/status paths. |
-| `[write]` and `[write.permissions]` | Independent write grants, SMTP/sender settings, content/rate limits and durable send-receipt storage. |
-| `[http]` | MCP request-body limit. |
-| `[auth_limits]` | Token/discovery/key limits, cache lifetime and network/verification timeouts. |
-| `[dashboard]` | Listener/origin/client URL, helper limits, polling and status limits. |
-| `[guided]` | Published mailbox polling and snapshot-read limits. |
-| `[bridge_helper]` | Login/RPC/control/monitor/certificate/startup/shutdown bounds. |
-
-Compile-time protocol and cryptographic invariants, such as key minimum strength and reference format, remain implementation constants. Limits have defaults in code for omitted fields and are exposed explicitly in the example. Configuration paths are the only required bootstrap CLI arguments; nonsecret environment variables no longer select service behavior.
+The server rejects unknown settings, including removed internal tuning parameters. Internal timeouts, buffer sizes, parser limits and generated-file paths are owned by the application.
 
 ## Recovery and backups
 

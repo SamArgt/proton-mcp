@@ -11,12 +11,11 @@ from handoff import Handoff, RecoveryRequired
 
 
 class SettingsTests(unittest.TestCase):
-    def test_defaults_and_overrides(self):
-        s = Settings.from_document({"listen_addr": "0.0.0.0:9000", "bridge_helper": {
-            "rpc_timeout_seconds": 2, "control_timeout_seconds": 4, "password_max_bytes": 64}})
-        self.assertEqual((s.health_host, s.health_port), ("127.0.0.1", 9000))
-        self.assertEqual(s.password_max_bytes, 64)
-        self.assertEqual(Settings.from_document({"listen_addr": "[::]:9001"}).health_host, "::1")
+    def test_defaults_and_route(self):
+        for route in ("direct", "tunnel"):
+            s = Settings.from_document({"deployment": {"route": route}})
+            self.assertEqual((s.health_host, s.health_port), ("127.0.0.1", 8765))
+            self.assertEqual(s.password_max_bytes, 4096)
 
     def test_invalid_configuration_fails(self):
         for fields in ({"unknown": 1}, {"control_concurrency": 1.5}, {"rpc_timeout_seconds": 0},
@@ -32,9 +31,9 @@ class SettingsTests(unittest.TestCase):
                 Settings.from_document({"mail": {"credential_field_bytes": value}})
         with self.assertRaises(ValueError):
             Settings.from_document({"bridge_helper": {"credential_field_bytes": 8192}})
-        settings = Settings.from_document({"mail": {"credential_field_bytes": 4100}})
+        settings = Settings.from_document({})
         user = SimpleNamespace(id="synthetic", username="synthetic", addresses=["test@example.invalid"],
-                               password=b"x" * 4100)
+                               password=b"x" * settings.credential_field_bytes)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             output = home / "mail"

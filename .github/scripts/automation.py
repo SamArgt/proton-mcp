@@ -19,7 +19,7 @@ IMAGE_PATHS = {
 VERSION_FILE = "deploy/release.json"
 # Keep these aligned with release.yml push.paths, including the shipped launcher.
 STACK_PATHS = tuple(dict.fromkeys(p for paths in IMAGE_PATHS.values() for p in paths)) + (
-    VERSION_FILE, "deploy/compose/compose.py", "deploy/compose/upgrade.py", "deploy/config.example.toml", "deploy/kubernetes/",
+    VERSION_FILE, "deploy/compose/compose.py", "deploy/compose/upgrade.py", "deploy/config.example.toml", "deploy/config.standalone.toml", "deploy/configuration.py", "deploy/kubernetes/",
     ".github/workflows/release.yml", ".github/scripts/automation.py", ".github/scripts/package_release.py",
 )
 PLUGIN_MANIFEST = "plugins/proton/plugin.json"

@@ -105,9 +105,9 @@ def main():
             k["images"] = [{"name": name, "newName": image.rsplit(":", 1)[0], "newTag": image.rsplit(":", 1)[1]}
                            for name, image in (("proton-mcp", args.mcp_image), ("proton-bridge", args.bridge_image))]
             k["components"] = ["../components/monitoring"]
-            config = (local / "config.toml").read_text().replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')
-            config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true')
-            config = config.replace("collector.example.internal", "synthetic-collector").replace("export_timeout_ms = 3000", "export_timeout_ms = 200")
+            config = (local / "config.toml").read_text()
+            config += '\n[observability.metrics]\nenabled = true\n'
+            config += '\n[observability.traces]\nenabled = true\nendpoint = "http://synthetic-collector:4318/v1/traces"\n'
             (local / "config.toml").write_text(config)
             if arch != "amd64":
                 k["patches"] = [{"target": {"kind": "StatefulSet", "name": "proton-mcp"},

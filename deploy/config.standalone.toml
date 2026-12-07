@@ -1,0 +1,16 @@
+# Native MCP process with an externally managed Bridge (no account dashboard).
+auth_mode = "static-token"
+
+[standalone]
+# Owned keys and send receipts live below this directory; back it up.
+state_directory = "/var/lib/proton-mcp"
+listen_addr = "127.0.0.1:8765"
+# Required when enabling writes; use an address owned by this Bridge account.
+# smtp_address = "127.0.0.1:1025"
+# sender = "sender@example.org"
+
+[standalone.bridge]
+address = "127.0.0.1:1143"
+tls_server_name = "127.0.0.1"
+certificate_file = "/etc/proton-mcp/bridge-cert.pem"
+credential_file = "/etc/proton-mcp/bridge-client.toml"

@@ -12,43 +12,32 @@ use crate::{
     mail::{BridgeConfig, MailLimits},
 };
 
+mod operator;
+
+/// Resolved runtime settings. Only operator::Settings is accepted from TOML.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "operator::Settings")]
 pub struct Config {
-    #[serde(default)]
     pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
-    #[serde(default = "default_listen_addr")]
     pub listen_addr: std::net::SocketAddr,
     pub guided_mailbox: Option<PathBuf>,
     pub dashboard_token_file: Option<PathBuf>,
-    #[serde(default)]
     pub http: HttpConfig,
-    #[serde(default)]
     pub auth_limits: AuthLimits,
-    #[serde(default)]
     pub dashboard: DashboardConfig,
-    #[serde(default)]
     pub guided: GuidedConfig,
-    #[serde(default)]
     pub mail: MailLimits,
-    #[serde(default)]
     pub write: crate::mail::write::WriteConfig,
-    #[serde(default)]
     pub index: IndexConfig,
     // Consumed by deployment launchers/preparation and dashboard route guidance.
-    #[serde(default)]
     pub deployment: toml::Table,
-    #[serde(default)]
-    pub bridge_helper: toml::Table,
     pub mailbox_owner: String,
     pub reference_key_file: PathBuf,
     pub bridge: BridgeConfig,
     pub static_token: Option<StaticTokenConfig>,
     pub oauth: Option<OAuthConfig>,
-    #[serde(default = "default_hosts")]
     pub allowed_hosts: Vec<String>,
-    #[serde(default)]
     pub allowed_origins: Vec<String>,
 }
 
@@ -130,10 +119,9 @@ impl Config {
         let bytes = read_bounded(path, 64 * 1024, "config")?;
         let text = std::str::from_utf8(&bytes).map_err(|_| "config must be UTF-8")?;
         // TOML's diagnostic includes source text; never forward it to stderr.
-        let config: Self =
+        let settings: operator::Settings =
             toml::from_str(text).map_err(|_| "config contains invalid TOML or unknown settings")?;
-        config.validate()?;
-        Ok(config)
+        Self::try_from(settings)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -219,7 +207,7 @@ impl Config {
         if self.index.enabled {
             if self.guided_mailbox.is_none() {
                 return Err(
-                    "index.enabled requires guided_mailbox with a published Proton account binding"
+                    "index.enabled requires a managed deployment with a published Proton account binding"
                         .into(),
                 );
             }
@@ -378,7 +366,7 @@ mod tests {
     use super::*;
 
     fn example() -> Config {
-        toml::from_str(include_str!("../deploy/config.example.toml")).unwrap()
+        toml::from_str(include_str!("../tests/fixtures/operator-config.toml")).unwrap()
     }
 
     #[test]
@@ -424,7 +412,7 @@ mod tests {
         let error = config.validate().unwrap_err();
         assert_eq!(
             error,
-            "index.enabled requires guided_mailbox with a published Proton account binding"
+            "index.enabled requires a managed deployment with a published Proton account binding"
         );
         config.guided_mailbox = Some("/run/guided-mail".into());
         config.validate().unwrap();
@@ -481,5 +469,121 @@ mod tests {
         let error = Config::load(file.path()).err().unwrap();
         assert!(!error.contains("sensitive-test-value"));
         assert!(read_bounded(file.path(), 2, "config").is_err());
+    }
+
+    #[test]
+    fn compact_configs_resolve_all_routes_without_moving_persistent_state() {
+        for route in ["direct", "tunnel"] {
+            for mode in ["static-token", "oauth", "none"] {
+                let source = include_str!("../tests/fixtures/operator-config.toml")
+                    .replace(
+                        "auth_mode = \"static-token\"",
+                        &format!("auth_mode = \"{mode}\""),
+                    )
+                    .replace("route = \"direct\"", &format!("route = \"{route}\""));
+                let c: Config = toml::from_str(&source).unwrap();
+                assert_eq!(c.listen_addr.ip().is_loopback(), route == "tunnel");
+                assert_eq!(c.listen_addr.port(), 8765);
+                assert_eq!(
+                    c.reference_key_file,
+                    Path::new("/etc/proton-mcp/reference-key")
+                );
+                assert_eq!(
+                    c.static_token.unwrap().token_file,
+                    Path::new("/etc/proton-mcp/mcp-token")
+                );
+                assert_eq!(c.index.key_file, Path::new("/etc/proton-mcp/index-key"));
+                assert_eq!(
+                    c.index.database_file,
+                    Path::new("/var/lib/proton-mcp/index/search.db")
+                );
+                assert_eq!(
+                    c.write.receipt_directory,
+                    Path::new("/var/lib/proton-mcp/sends")
+                );
+                assert_eq!(c.mailbox_owner, "personal");
+                assert!(!c.write.permissions.any());
+                assert_eq!(
+                    c.oauth.unwrap().metadata_url,
+                    "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
+                );
+            }
+        }
+        for source in [
+            include_str!("../deploy/config.example.toml"),
+            include_str!("../deploy/kubernetes/example/config.toml"),
+        ] {
+            let c: Config = toml::from_str(source).unwrap();
+            assert!(!c.index.enabled && !c.observability.metrics.enabled);
+        }
+    }
+
+    #[test]
+    fn internal_options_are_rejected_at_every_operator_boundary() {
+        for field in [
+            "listen_addr = '127.0.0.1:9999'",
+            "mailbox_owner = 'other'",
+            "reference_key_file = '/tmp/key'",
+            "guided_mailbox = '/tmp/mail'",
+            "dashboard_token_file = '/tmp/token'",
+            "[http]",
+            "[auth_limits]",
+            "[mail]",
+            "[guided]",
+            "[bridge_helper]",
+            "[static_token]",
+            "[bridge]",
+            "[deployment]\nbridge_platform = 'linux/arm64'",
+            "[deployment]\ntunnel_health_listen_addr = '127.0.0.1:9'",
+            "[dashboard]\npoll_interval_ms = 1",
+            "[dashboard]\nsocket = '/tmp/socket'",
+            "[index]\nkey_file = '/tmp/key'",
+            "[index]\nqueue_capacity = 1",
+            "[write]\nreceipt_directory = '/tmp/receipts'",
+            "[write]\nsender = 'sender@example.org'",
+            "[write]\nmessage_bytes = 9999",
+            "[observability.metrics]\nmcp_listen_addr = '0.0.0.0:9'",
+            "[observability.traces]\nqueue_capacity = 1",
+            "[observability.traces]\nbearer_token_file = '/tmp/token'",
+        ] {
+            assert!(
+                toml::from_str::<Config>(&format!("auth_mode = 'static-token'\n{field}")).is_err(),
+                "{field}"
+            );
+        }
+        assert!(
+            toml::from_str::<Config>("auth_mode = 'none'\n[write.permissions]\nsend = true")
+                .is_err()
+        );
+        assert!(toml::from_str::<Config>("auth_mode = 'oauth'").is_err());
+        assert!(
+            toml::from_str::<Config>("auth_mode = 'static-token'\n[deployment]\nroute = 'tunnel'")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn optional_urls_and_secret_inputs_resolve_without_internal_overrides() {
+        let c: Config = toml::from_str("auth_mode = 'static-token'\n[deployment]\nmcp_host = '::1'\nmcp_port = 9876\ndashboard_port = 9877\n[observability.traces]\nenabled = true\nendpoint = 'https://collector.example.org/v1/traces'\nbearer_token = true\ncustom_ca = true").unwrap();
+        assert_eq!(c.dashboard.origin, "http://127.0.0.1:9877");
+        assert_eq!(c.dashboard.mcp_url, "http://[::1]:9876/mcp");
+        assert_eq!(c.listen_addr.port(), 8765);
+        assert_eq!(
+            c.observability.traces.bearer_token_file.unwrap(),
+            Path::new("/run/telemetry-secrets/bearer-token")
+        );
+        assert_eq!(
+            c.observability.traces.ca_certificate_file.unwrap(),
+            Path::new("/run/telemetry-secrets/ca.pem")
+        );
+        let source = include_str!("../deploy/config.standalone.toml");
+        let c: Config = toml::from_str(source).unwrap();
+        assert!(c.guided_mailbox.is_none() && c.dashboard_token_file.is_none());
+        assert!(c.listen_addr.ip().is_loopback());
+        assert_eq!(
+            c.reference_key_file,
+            Path::new("/var/lib/proton-mcp/keys/reference-key")
+        );
+        assert!(toml::from_str::<Config>(&format!("{source}\n[index]\nenabled = true")).is_err());
     }
 }

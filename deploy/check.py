@@ -77,7 +77,7 @@ def check_development_tools():
 
 
 def check_compose():
-    example = ROOT / "deploy/config.example.toml"
+    example = ROOT / "tests/fixtures/operator-config.toml"
     original = tomllib.loads(example.read_text())
     env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
     env["COMPOSE_DISABLE_ENV_FILE"] = "1"
@@ -86,7 +86,6 @@ def check_compose():
             config = copy.deepcopy(original)
             config["auth_mode"] = mode
             config["deployment"]["route"] = route
-            config["listen_addr"] = "0.0.0.0:8765" if route == "direct" else "127.0.0.1:8765"
             document = compose.render(config, example)
             result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", "-", "config", "--format", "json"],
                 input=compose.compose_json(document), cwd=ROOT / "deploy", env=env,
@@ -137,7 +136,7 @@ def check_compose():
             monitored["deployment"].update(monitoring_network="synthetic-monitoring", mcp_metrics_port=9464, dashboard_metrics_port=9465)
             monitored["observability"]["metrics"]["enabled"] = True
             monitored["observability"]["traces"].update(enabled=True, endpoint="https://collector.example.invalid/v1/traces",
-                bearer_token_file="/run/telemetry-secrets/bearer-token", ca_certificate_file="/run/telemetry-secrets/ca.pem")
+                bearer_token=True, custom_ca=True)
             document = compose.render(monitored, example)
             rendered = json.loads(subprocess.check_output(["docker", "compose", "--env-file", os.devnull, "-f", "-", "config", "--format", "json"],
                 input=compose.compose_json(document), cwd=ROOT / "deploy", env=env, text=True))
@@ -155,18 +154,22 @@ def check_compose():
                 assert len(mounts) == (2 if name in ("proton-mcp", "dashboard") else 0)
                 assert all(v.get("read_only") for v in mounts)
             print(f"Checked monitored {route} + {mode}: private scrapes, shared network and exporter-only secrets.")
-    # Configured ports and IPv6 must propagate together, and keys cannot alias.
-    modified = copy.deepcopy(original)
-    modified["deployment"]["route"] = "tunnel"
-    modified["listen_addr"] = "[::1]:9876"
-    rendered = compose.render(modified, example)
-    assert "--mcp.server-url=http://[::1]:9876/mcp" in rendered["services"]["tunnel-client"]["command"]
-    modified["index"]["key_file"] = modified["reference_key_file"]
-    try:
-        compose.render(modified, example)
-        raise AssertionError("aliased key accepted")
-    except ValueError:
-        pass
+    # External bindings remain configurable; container listeners are derived.
+    minimal = tomllib.loads((ROOT / "deploy/config.example.toml").read_text())
+    document = compose.render(minimal, example)
+    assert document["services"]["bridge"]["ports"][0]["target"] == 8765
+    modified = copy.deepcopy(minimal)
+    modified["deployment"].update(mcp_host="::1", mcp_port=9876, dashboard_port=9877)
+    document = compose.render(modified, example)
+    assert document["services"]["bridge"]["ports"][0] == {"host_ip": "::1", "published": "9876", "target": 8765}
+    for key, value in (("listen_addr", "0.0.0.0:9999"), ("reference_key_file", "/tmp/key"), ("mail", {})):
+        invalid = copy.deepcopy(minimal)
+        invalid[key] = value
+        try:
+            compose.render(invalid, example)
+            raise AssertionError("internal parameter accepted")
+        except ValueError:
+            pass
     for path in ("/var/lib/proton-mcp/custom-sends", "/run/index-status", "/etc/proton-mcp", "relative-sends"):
         modified = copy.deepcopy(original)
         modified["write"]["permissions"]["send"] = True

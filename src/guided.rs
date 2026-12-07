@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use proton_mcp::{auth::StaticTokenConfig, config::Config};
+use crate::{auth::StaticTokenConfig, config::Config};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,12 @@ pub fn ensure_key(path: &Path) -> Result<(), String> {
         .map_err(|_| "cannot generate guided key")?;
     let encoded = random.map(|v| format!("{v:02x}")).concat();
     let parent = path.parent().ok_or("invalid guided key path")?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|_| "cannot create key directory")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "cannot stage guided key")?;
     tmp.write_all(encoded.as_bytes())
         .and_then(|_| tmp.as_file().sync_all())
@@ -41,7 +47,7 @@ pub fn publish_dashboard_token(
     publish_dashboard_token_with_limit(
         config,
         path,
-        proton_mcp::auth::AuthLimits::default().max_token_bytes,
+        crate::auth::AuthLimits::default().max_token_bytes,
     )
 }
 
@@ -110,7 +116,7 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
     }
     let mailbox: Mailbox = serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
     if mailbox.smtp_port == 0
-        || !proton_mcp::mail::write::valid_sender(&mailbox.sender)
+        || !crate::mail::write::valid_sender(&mailbox.sender)
         || mailbox.port == 0
         || mailbox.owner_hash.len() != 64
         || !mailbox.owner_hash.bytes().all(|c| c.is_ascii_hexdigit())
