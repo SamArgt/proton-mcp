@@ -5,8 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct WriteConfig {
     pub permissions: Permissions,
     pub smtp_address: String,
@@ -53,9 +52,9 @@ impl WriteConfig {
         let address: std::net::SocketAddr = self
             .smtp_address
             .parse()
-            .map_err(|_| "invalid write.smtp_address")?;
+            .map_err(|_| "invalid standalone.smtp_address")?;
         if !address.ip().is_loopback() || address.port() == 0 {
-            return Err("write.smtp_address must use loopback and a nonzero port".into());
+            return Err("standalone.smtp_address must use loopback and a nonzero port".into());
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 # Configuration
 
-Configuration describes operator choices. The application owns internal listeners, generated-file paths, protocol bounds, queue sizes, batching, polling and timeouts. Unknown settings, including removed tuning fields, are rejected rather than ignored.
+Configuration describes operator choices. The application owns internal listeners, generated-file paths, protocol bounds, queue sizes, batching, polling and timeouts. Unknown settings are rejected.
 
 Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Optional sections and values are commented out; uncomment the section header and the keys you need. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
 
@@ -50,7 +50,7 @@ Managed MCP listens on container/Pod port 8765, using wildcard binding for direc
 
 The stable internal mailbox-owner label is `personal`. OAuth subject authorization and the helper's Proton account binding remain separate checks.
 
-State paths are fixed and retain the established volume layout:
+Managed state uses fixed paths and separate persistent volumes:
 
 | State | Managed path |
 |---|---|
@@ -60,7 +60,7 @@ State paths are fixed and retain the established volume layout:
 | Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` |
 | Durable send receipts | `/var/lib/proton-mcp/sends` |
 
-There are no `[mail]`, `[http]`, `[auth_limits]`, `[guided]` or `[bridge_helper]` operator sections. Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits remain 32 KiB serialized content, 50 recipients and 16 label changes. This simplification never resets Bridge, keys or send receipts; cache rebuilds still require an explicit operator action.
+Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and send receipts. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
 
 ## Standalone operation
 

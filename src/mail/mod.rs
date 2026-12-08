@@ -18,8 +18,7 @@ use tokio::sync::Semaphore;
 pub use bridge::MailAdapter;
 
 /// Operator-tunable mail resource limits. Defaults are documented in config.toml.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct MailLimits {
     pub deadline_seconds: u64,
     pub concurrent_sessions: usize,

@@ -194,7 +194,7 @@ Indexed body extraction has a larger internal bounded budget than interactive `m
 
 The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Authentication and route are active; optional values and section headers are commented out, including OAuth, proxy URLs, storage budgets, rate limits, monitoring and standalone inputs. Uncomment only the sections and keys needed for your setup. See [configuration ownership](configuration.md) for standalone operation and fixed state locations.
 
-The server rejects unknown settings, including removed internal tuning parameters. Internal timeouts, buffer sizes, parser limits and generated-file paths are owned by the application.
+The server rejects unknown settings. Internal timeouts, buffer sizes, parser limits and generated-file paths are owned by the application.
 
 ## Recovery and backups
 

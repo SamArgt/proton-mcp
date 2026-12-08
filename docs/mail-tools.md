@@ -1,6 +1,6 @@
 # Mail tool contract
 
-These are the public inputs, outputs and error codes. All tools and attachment resource reads require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the single mailbox owner in the deployment configuration. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
+These are the public inputs, outputs and error codes. All tools and attachment resource reads require `mail.read`. The MCP server resolves the mailbox owner using the selected auth mode. No-auth mode uses the application's fixed mailbox owner. The MCP client treats reference and cursor strings as opaque and passes them back verbatim.
 
 | Tool | Input fields | Result fields |
 |---|---|---|
@@ -16,11 +16,11 @@ independently authorized read/unread changes. Their complete inputs, outcomes,
 limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
 The six tools above and attachment resources remain side-effect free.
 
-A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to `mail.default_page_size` (20) and accepts 1 through `mail.max_page_size` (50 by default). A continuation repeats the original folder, query and filters.
+A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to 20 and accepts 1 through 50. A continuation repeats the original folder, query and filters.
 
 Without `query`, a search scans live IMAP within its original upper UID boundary. A page may be empty and still have a `next_cursor` when the scan budget runs out before finding a match. Absence of `next_cursor` means that bounded search is exhausted; new arrivals require a fresh search.
 
-Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through `mail.filter_bytes` UTF-8 bytes (1,024 by default) without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
+Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
 
 ## Full-text query
 
@@ -30,7 +30,7 @@ When indexing is enabled, supply `query` to search decoded subject, sender, reci
 {"query":"annual insurance", "since":"2026-01-01", "limit":20}
 ```
 
-Indexed responses include coverage counts, synchronization timestamps and `storage` in `index`. The storage object has `database_bytes`, `max_database_bytes` and `full`; these describe the whole index, while coverage counts are scoped to the searched folder. A reported storage-full condition uses state `storage_full` until MCP restarts. Results may have a bounded body prefix in `snippet`; it is not a match-centered excerpt. Pending, failed or truncated messages can contain matches absent from the index. Indexed cursors refer to bounded snapshots, expire after the configured lifetime and expire on restart. Bridge remains required to validate each page against the current folder generation, message existence and structured filters. Pages can be empty with a continuation when candidates are deleted or filtered out. No continuation means the snapshot is exhausted, which does not establish complete mailbox coverage. The snapshot result cap applies before structured filtering; narrow the text query if it exceeds the budget. [Index behavior and configuration](search-index.md)
+Indexed responses include coverage counts, synchronization timestamps and `storage` in `index`. The storage object has `database_bytes`, `max_database_bytes` and `full`; these describe the whole index, while coverage counts are scoped to the searched folder. A reported storage-full condition uses state `storage_full` until MCP restarts. Results may have a bounded body prefix in `snippet`; it is not a match-centered excerpt. Pending, failed or truncated messages can contain matches absent from the index. Indexed cursors refer to bounded snapshots, expire after five minutes and expire on restart. Bridge remains required to validate each page against the current folder generation, message existence and structured filters. Pages can be empty with a continuation when candidates are deleted or filtered out. No continuation means the snapshot is exhausted, which does not establish complete mailbox coverage. The snapshot result cap applies before structured filtering; narrow the text query if it exceeds the budget. [Index behavior and configuration](search-index.md)
 
 ## Example lookup
 
@@ -108,7 +108,7 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
 | `index_unavailable` | Indexing is disabled, not ready, at its session capacity or unavailable. | Check index status and configuration; retry after recovery. |
 | `index_storage_full` | A database write exceeded the configured page budget or filesystem capacity. | Increase `index.max_database_bytes` or free disk space and restart MCP; no rebuild is required. |
-| `search_too_broad` | The indexed match snapshot exceeds its configured result budget. | Narrow the text query. |
+| `search_too_broad` | The indexed match snapshot exceeds the application's result budget. | Narrow the text query. |
 | `cursor_expired` | The indexed search session expired, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
 | `attachment_too_large` | Attachment transfer or decoded file size exceeds its supported limit. | Use another mail client for this attachment. |
 | `unsupported_attachment` | Reading this format or character encoding is unsupported. | Retrieve the original with `mail_get_attachment`. |

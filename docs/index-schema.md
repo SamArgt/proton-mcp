@@ -90,10 +90,10 @@ FTS5 owns its shadow tables (`documents_fts_data`, `documents_fts_idx`, `documen
 | `folder` | `TEXT NOT NULL` | Folder searched. |
 | `generation` | `INTEGER NOT NULL` | UIDVALIDITY captured for the snapshot. |
 | `filter` | `TEXT NOT NULL` | Base64-encoded SHA-256 digest binding the text query and normalized structured filters. |
-| `expires` | `INTEGER NOT NULL` | Absolute expiry time, calculated using `index.session_ttl_seconds`. |
+| `expires` | `INTEGER NOT NULL` | Absolute expiry time, five minutes after snapshot creation. |
 | `uids` | `TEXT NOT NULL` | JSON array of matching UIDs, captured in descending order before live structured filtering. |
 
-`index.max_results` bounds each UID list and `index.max_sessions` bounds concurrent stored snapshots. Expired snapshots are rejected and removed when new ones are created; consuming the final page also deletes its snapshot. All sessions are deleted on index open.
+Internal limits cap each UID list at 10,000 results and concurrent stored snapshots at 32. Expired snapshots are rejected and removed when new ones are created; consuming the final page also deletes its snapshot. All sessions are deleted on index open.
 
 The signed client cursor contains the snapshot ID, offset, folder, generation and filter digest, plus a random identifier for the running index instance. That instance identifier exists only in memory and is renewed on each open. An old cursor therefore expires after restart, rebuild or backup restore, even when the new database reuses a snapshot ID. It is not a schema column or a persistent secret.
 

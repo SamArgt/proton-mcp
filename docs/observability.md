@@ -101,7 +101,7 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`; histogram
 | `status{component="receipts"}` | Cached `count` and configured `limit`; receipts remain private persistent state. |
 | `status{component="telemetry"}` | Cumulative `log_records_dropped` and Unix-second `last_export_failure_timestamp_seconds`. |
 
-Scraping reads in-memory counters and cached snapshots only. It never opens IMAP/SMTP, queries SQLite, reads receipts or calls the helper. The dashboard polls the existing helper socket at its configured poll interval when metrics are enabled. Absent series mean no observation yet; timestamps use zero when no successful value exists. Index background stages have metrics but no per-message trace spans; one cycle span bounds trace volume.
+Scraping reads in-memory counters and cached snapshots only. It never opens IMAP/SMTP, queries SQLite, reads receipts or calls the helper. The dashboard polls the existing helper socket at its internal poll interval when metrics are enabled. Absent series mean no observation yet; timestamps use zero when no successful value exists. Index background stages have metrics but no per-message trace spans; one cycle span bounds trace volume.
 
 Use the existing host/node exporters for CPU, memory, filesystem free space and container restarts. Helper sync state reflects Bridge's published events, not proof of complete mail synchronization. SMTP `accepted` means Bridge accepted submission, not recipient delivery; `unknown` is never a safe resend instruction.
 

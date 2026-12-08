@@ -23,8 +23,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use url::Url;
 
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct AuthLimits {
     pub max_token_bytes: usize,
     pub max_metadata_bytes: usize,
@@ -109,8 +108,7 @@ impl FromStr for AuthMode {
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct StaticTokenConfig {
     pub token_file: PathBuf,
 }
@@ -122,30 +120,27 @@ impl StaticTokenConfig {
     }
     pub fn read_token_with_limit(&self, max_token_bytes: usize) -> Result<String, AuthConfigError> {
         let file = std::fs::File::open(&self.token_file)
-            .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+            .map_err(|_| AuthConfigError("MCP token file cannot be read"))?;
         let mut bytes = Vec::new();
         file.take(max_token_bytes as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| AuthConfigError("static_token.token_file cannot be read"))?;
+            .map_err(|_| AuthConfigError("MCP token file cannot be read"))?;
         if bytes.len() > max_token_bytes {
-            return Err(AuthConfigError(
-                "static_token.token_file exceeds the size limit",
-            ));
+            return Err(AuthConfigError("MCP token file exceeds the size limit"));
         }
         let token = std::str::from_utf8(&bytes)
-            .map_err(|_| AuthConfigError("static_token.token_file must contain a bearer token"))?
+            .map_err(|_| AuthConfigError("MCP token file must contain a bearer token"))?
             .trim_end_matches(['\r', '\n']);
         if token.len() < 32 || !token.bytes().all(is_bearer_byte) {
             return Err(AuthConfigError(
-                "static_token.token_file must contain at least 32 bearer-token characters",
+                "MCP token file must contain at least 32 bearer-token characters",
             ));
         }
         Ok(token.to_owned())
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct OAuthConfig {
     pub issuer: String,
     pub subject: String,

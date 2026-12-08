@@ -45,8 +45,7 @@ fn default_listen_addr() -> std::net::SocketAddr {
     "127.0.0.1:8765".parse().unwrap()
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct HttpConfig {
     pub max_request_body_bytes: usize,
 }
@@ -58,8 +57,7 @@ impl Default for HttpConfig {
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct DashboardConfig {
     pub listen_addr: std::net::SocketAddr,
     pub origin: String,
@@ -93,8 +91,7 @@ impl Default for DashboardConfig {
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct GuidedConfig {
     pub poll_interval_ms: u64,
     pub mailbox_file_bytes: usize,
@@ -150,7 +147,7 @@ impl Config {
             && self.guided_mailbox.is_none()
             && !crate::mail::write::valid_sender(&self.write.sender)
         {
-            return Err("write.sender must be a literal mailbox address".into());
+            return Err("standalone.sender must be a literal mailbox address".into());
         }
         self.index.validate()?;
         if [

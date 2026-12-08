@@ -1,15 +1,12 @@
-use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default)]
 pub struct Config {
     pub metrics: MetricsConfig,
     pub traces: TraceConfig,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct MetricsConfig {
     pub enabled: bool,
     pub mcp_listen_addr: SocketAddr,
@@ -25,8 +22,7 @@ impl Default for MetricsConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct TraceConfig {
     pub enabled: bool,
     /// Full signal URL, including /v1/traces.
@@ -107,7 +103,7 @@ mod tests {
 
     #[test]
     fn optional_export_is_disabled_and_invalid_enabled_settings_fail_closed() {
-        let config: Config = toml::from_str("").unwrap();
+        let config = Config::default();
         assert!(!config.metrics.enabled && !config.traces.enabled);
         assert!(config.validate().is_ok());
         for endpoint in [

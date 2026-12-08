@@ -121,7 +121,7 @@ Increase `index.max_database_bytes` and recreate MCP, or free filesystem space a
 
 The binary embeds one [current schema](../src/index/schema.sql), initialized and validated by [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **2**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
-Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the configured operation deadline and database page budget. Failure rolls back the transaction and stops startup.
+Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the internal operation deadline and configured database page budget. Failure rolls back the transaction and stops startup.
 
 Existing databases must match the current version, table/trigger definitions and account binding before any persistent settings or search sessions change. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
 
