@@ -235,17 +235,19 @@ Scale to zero and wait for Pod termination, then run `kubectl delete -k deploy/k
 
 ## Source development
 
-Source manifests use local image tags; they cannot be pulled as published releases. On an amd64 kind development cluster, build and load the images:
+Source manifests use local image tags; they cannot be pulled as published releases. Build MCP and the dashboard for the local Docker engine architecture; only Bridge is built as amd64:
 
 ```sh
-docker build --platform linux/amd64 -t proton-mcp:local .
+docker build -t proton-mcp:local .
 docker build --platform linux/amd64 -t proton-bridge:local deploy/bridge
-kind load docker-image --name YOUR_TEST_CLUSTER proton-mcp:local proton-bridge:local
+python3 deploy/kubernetes/smoke.py
 ```
 
-For another cluster, push to your registry and override both images in the installation Kustomization using `images`. Public release bundles need neither local builds nor image loading. The Bridge image is amd64; use an amd64 test node or explicitly provision working emulation for development.
+The smoke runner creates a native kind node, requires a matching native MCP image, and imports each image with its own architecture. On ARM, Docker must support amd64 emulation for Bridge; the runner probes it before creating the cluster. Synthetic IMAP and telemetry fixtures use a separate native test image, built and removed by the runner. A stale amd64 MCP image on an ARM engine is rejected with a rebuild instruction. Keep `DOCKER_DEFAULT_PLATFORM` unset when building locally.
 
-Run `python3 deploy/kubernetes/check.py` for offline rendering, `python3 deploy/kubernetes/tests/tunnel.py` to validate generated configuration in the pinned official image with networking disabled, and `python3 deploy/kubernetes/smoke.py` with kind and local images for a disposable cluster test. The smoke runner always creates its own kubeconfig and destroys only its own cluster. ARM development hosts with working amd64 emulation can opt into `--allow-emulation`; CI runs on amd64.
+For another cluster, push to your registry and override both images in the installation Kustomization using `images`. The release manifests retain their amd64 node selector; a manual ARM development installation needs a local node-selector patch and Bridge emulation. The smoke runner applies this patch only to its temporary copy. Public release bundles and GitHub workflow builds remain amd64.
+
+Run `python3 deploy/kubernetes/check.py` for offline rendering, `python3 deploy/kubernetes/tests/tunnel.py` to validate generated configuration in the pinned official image with networking disabled, and `python3 deploy/kubernetes/smoke.py` with kind and local images for a disposable cluster test. The smoke runner always creates its own kubeconfig and destroys only its own cluster. Local checks automatically use the Docker engine architecture; only Bridge runs under emulation on ARM. The tunnel check also runs MCP and the official tunnel image natively. Docker Engine API 1.49 or newer is required for platform-specific image inspection/export. CI runs on amd64.
 
 ## Cold-restart test
 

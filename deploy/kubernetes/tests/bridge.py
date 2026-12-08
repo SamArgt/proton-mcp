@@ -8,7 +8,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-sys.path.insert(0, "/opt/proton-dashboard")
+sys.path.insert(0, "/run/smoke")
 from handoff import Handoff
 
 home = Path("/home/bridge")

@@ -4,15 +4,20 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from platforms import native_platform, require_image
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcp-image", default="proton-mcp:local")
     args = parser.parse_args()
+    platform = native_platform()
+    require_image(args.mcp_image, platform)
     component = json.loads((ROOT / "components/tunnel/kustomization.yaml").read_text())
     pin = next(image for image in component["images"] if image["name"] == "ghcr.io/openai/tunnel-client")
     image = f"{pin['name']}:{pin['newTag']}@{pin['digest']}"
@@ -26,7 +31,7 @@ def main():
             (root / sub).mkdir()
             (root / sub).chmod(0o777)
         (root / "secrets/runtime-key").write_text("synthetic-offline-runtime-key\n")
-        common = ["docker", "run", "--rm", "--network", "none", "--user", "10001:10001",
+        common = ["docker", "run", "--rm", "--platform", platform, "--network", "none", "--user", "10001:10001",
                   "--read-only", "--cap-drop", "ALL", "-v", f"{root}:/test",
                   "-v", f"{root}/output:/run/tunnel-generated",
                   "-v", f"{root}/keys:/etc/proton-mcp",
@@ -36,7 +41,7 @@ def main():
             config = config.replace('route = "direct"', 'route = "tunnel"')
             config = config.replace("tunnel_your_id", "tunnel_" + "0" * 32)
             (root / "config.toml").write_text(config)
-            subprocess.run([*common, "--platform", "linux/amd64", args.mcp_image, "prepare-tunnel",
+            subprocess.run([*common, args.mcp_image, "prepare-tunnel",
                             "--config", "/test/config.toml", "--output-dir", "/run/tunnel-generated"],
                            check=True, capture_output=True, timeout=30)
             result = subprocess.run([*common, "--entrypoint", "/usr/bin/tunnel-client", image, "doctor",

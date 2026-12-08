@@ -13,6 +13,7 @@ Start with the [documentation index](docs/README.md), [architecture](docs/archit
 - One Cargo package, Rust 1.97.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.
 - Build with `cargo build --locked` or `cargo build --release --locked`.
 - Use the [deployment guide](docs/deployment.md) to start the dashboard stack through `deploy/compose/compose.py`. Kubernetes uses `kubectl apply -k deploy/kubernetes/local` after copying the example. Nonsecret operator choices belong in the platform’s TOML; internal limits, listeners and generated-file paths are owned by code; `.env` is reserved for secrets and is not loaded by the launcher. The helper publishes Bridge settings and MCP generates its persistent keys.
+- Local builds and tests must match the host/Docker engine architecture; emulate only Bridge on ARM. GitHub CI and release workflows must retain `linux/amd64` targets.
 - Build the non-root server container with `docker build -t proton-mcp:local .`. Build Bridge with `docker build --platform linux/amd64 -t proton-bridge:local deploy/bridge`. Its persistent keychain/cache are separate from the MCP server. See [Bridge image maintenance](docs/bridge-image.md).
 
 ## Ownership and contracts
@@ -37,18 +38,24 @@ Start with the [documentation index](docs/README.md), [architecture](docs/archit
 
 ## Verification
 
-For Rust changes run:
+Select local checks from the behavior and files changed. Run long tests and checks only when a specific change needs that coverage or the user explicitly requests them. A documentation edit or a small UI change must not automatically trigger full Rust tests, release/container builds, Kubernetes acceptance or Bridge acceptance. This local policy does not reduce the checks selected by GitHub workflows.
 
-```sh
-cargo fmt --check
-cargo clippy --all-targets --locked
-cargo test --locked
-```
+Start with the smallest relevant checks. Reuse successful results for unchanged code and existing native build artifacts; do not clean caches or repeat builds solely for reassurance. Expand coverage when a failure or a shared contract change warrants it. Before a long check, name the affected behavior that justifies it; report checks run and material coverage gaps afterward.
+
+| Change | Local verification |
+|---|---|
+| Documentation, instructions, plugin manifests/examples | `python3 deploy/check.py`; no compilation or live cluster solely for these changes. |
+| Dashboard HTML/CSS/JavaScript only | A native build to verify embedding and focused browser checks for affected layout or interactions. No Clippy, full Rust suite or container/cluster build unless Rust behavior or packaging also changes. |
+| Rust source | `cargo fmt --check`, `cargo clippy --all-targets --locked`, and relevant filtered tests. Run full `cargo test --locked` for shared authentication, configuration/startup, mail/index contracts, dependency/features changes or changes spanning components. |
+| Compose launcher or CI automation | Relevant Python tests and `python3 deploy/check.py`. Container execution only when generated runtime behavior needs verification. |
+| Image packaging, base image, native dependencies, runtime files or entrypoint | Build the affected image and run its relevant startup/runtime checks. Do not rebuild Bridge for MCP-only changes. |
+| Kubernetes manifests/runner, probes, networking, mounts, permissions, persistence or cross-container startup contracts | `python3 deploy/check.py`; run isolated Kubernetes acceptance when the change affects actual cluster behavior. A documentation-only edit or frontend-only asset change does not require kind. |
+| Bridge wrapper, login helper, package verification or keychain behavior | Focused synthetic helper tests; build/check Bridge when container startup, package installation, socket permissions or persistence behavior changes. |
 
 Exercise changed mail behavior with synthetic messages and a test IMAP server. Cover authentication rejection before IMAP access, read-only commands, UID generation changes, pagination and bounded MIME handling as relevant. Avoid tests that simply repeat implementation details.
 
-For docs, plugin or deployment changes run `python3 deploy/check.py`. It follows relative links and heading anchors with filename-case checks, parses JSON examples/manifests, verifies plugin examples match the manifests, and renders all six direct/tunnel × oauth/static-token/none combinations for both platforms, each including the dashboard. Kubernetes checks require kubectl and PyYAML 6.0.3 (or uv). Run `python3 deploy/kubernetes/smoke.py` with locally built images and kind for isolated cluster acceptance; it must never use the current kubeconfig or a real account. Check listener exposure and secret mounts when changing topology. Keep plugin JSON examples synchronized with checked-in manifests; credentials never belong in the plugin.
+`python3 deploy/check.py` follows relative links and heading anchors with filename-case checks, parses JSON examples/manifests, verifies plugin examples match the manifests, and renders all six direct/tunnel × oauth/static-token/none combinations for both platforms, each including the dashboard. These render checks require kubectl and PyYAML 6.0.3 (or uv), but do not create a cluster. Keep plugin JSON examples synchronized with checked-in manifests; credentials never belong in the plugin.
 
-For Bridge wrapper changes run `python3 deploy/bridge/check.py` after building the image; this tests an isolated volume without Proton login. Keep package/hash/signature verification fail-closed and retain non-root startup and the persistent keychain.
+When cluster acceptance is warranted, run `python3 deploy/kubernetes/smoke.py` with locally built images and kind; it must never use the current kubeconfig or a real account. Check listener exposure and secret mounts when changing topology. When Bridge container acceptance is warranted, run `python3 deploy/bridge/check.py` after building the image; this tests an isolated volume without Proton login. Keep package/hash/signature verification fail-closed and retain non-root startup and the persistent keychain.
 
 For Bridge login, TLS or persistence changes also perform the [cold-restart acceptance test](docs/deployment-compose.md#cold-restart-test) using an explicitly provisioned test account. Synthetic tests do not establish real Bridge or hosted-client compatibility. Report which checks ran and any checks still requiring a provisioned deployment.

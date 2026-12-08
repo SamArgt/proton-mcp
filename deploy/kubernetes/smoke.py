@@ -20,6 +20,8 @@ except ImportError:
     os.execvp("uv", ["uv", "run", "--cache-dir", "/tmp/proton-mcp-uv-cache", "--python", "3.13",
                      "--with", "PyYAML==6.0.3", "python", *sys.argv])
 
+from platforms import load_images, native_platform, require_image
+
 ROOT = Path(__file__).resolve().parent
 NODE_IMAGE = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 
@@ -72,9 +74,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcp-image", default="proton-mcp:local")
     parser.add_argument("--bridge-image", default="proton-bridge:local")
-    parser.add_argument("--allow-emulation", action="store_true", help="development only: allow an ARM node with externally provisioned amd64 emulation")
     args = parser.parse_args()
+    platform = native_platform()
+    require_image(args.mcp_image, platform)
+    require_image(args.bridge_image, "linux/amd64")
+    # kind must create a native node even if the caller normally forces amd64.
+    os.environ.pop("DOCKER_DEFAULT_PLATFORM", None)
+    subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64",
+                    "--network", "none", "--entrypoint", "uname", args.bridge_image, "-m"], check=True)
+    print(f"Local tests: MCP/dashboard and fixtures {platform}; Bridge linux/amd64.", flush=True)
     name = "proton-smoke-" + uuid.uuid4().hex[:8]
+    fixture_image = name + "-fixtures:local"
     with tempfile.TemporaryDirectory(prefix="proton-smoke-") as temporary:
         temp = Path(temporary)
         kubeconfig = temp / "kubeconfig"
@@ -82,21 +92,16 @@ def main():
         kubectl = ["kubectl", "--kubeconfig", str(kubeconfig), "--context", "kind-" + name]
         kube = [*kubectl, "-n", "proton-mcp"]
         try:
+            subprocess.run(["docker", "build", "--platform", platform, "-t", fixture_image,
+                            str(ROOT / "tests")], check=True)
             subprocess.run(["kind", "create", "cluster", "--name", name, "--kubeconfig", str(kubeconfig),
                             "--image", NODE_IMAGE, "--wait", "180s"], check=True)
             nodes = json.loads(run(*kubectl, "get", "nodes", "-o", "json"))
             arch = nodes["items"][0]["metadata"]["labels"]["kubernetes.io/arch"]
-            if arch != "amd64" and not args.allow_emulation:
-                raise SystemExit("Smoke test requires amd64; use --allow-emulation only with working local emulation")
-            if arch == "amd64":
-                subprocess.run(["kind", "load", "docker-image", "--name", name, args.mcp_image, args.bridge_image], check=True)
-            else:
-                # Export a single manifest. An OCI index with only amd64 entries is
-                # otherwise silently omitted by the ARM node's containerd importer.
-                archive = temp / "images.tar"
-                subprocess.run(["docker", "image", "save", "--platform", "linux/amd64", "-o", str(archive),
-                                args.mcp_image, args.bridge_image], check=True)
-                subprocess.run(["kind", "load", "image-archive", "--name", name, str(archive)], check=True)
+            if f"linux/{arch}" != platform:
+                raise SystemExit(f"Smoke node must use native {platform}; got linux/{arch}")
+            load_images(name, temp, [(args.mcp_image, platform),
+                                    (args.bridge_image, "linux/amd64"), (fixture_image, platform)])
             for directory in ("base", "components", "example"):
                 shutil.copytree(ROOT / directory, temp / directory)
             local = temp / "example"
@@ -116,7 +121,7 @@ def main():
             run(*kubectl, "create", "namespace", "proton-mcp")
             run(*kube, "create", "configmap", "synthetic-collector", "--from-file=collector.py=" + str(ROOT / "tests/collector.py"))
             collector = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "synthetic-collector", "labels": {"app": "synthetic-collector"}},
-                "spec": {"automountServiceAccountToken": False, "containers": [{"name": "collector", "image": args.bridge_image,
+                "spec": {"automountServiceAccountToken": False, "containers": [{"name": "collector", "image": fixture_image,
                 "imagePullPolicy": "Never", "command": ["python3", "-u", "/run/synthetic/collector.py"],
                 "volumeMounts": [{"name": "script", "mountPath": "/run/synthetic", "readOnly": True}]}],
                 "volumes": [{"name": "script", "configMap": {"name": "synthetic-collector"}}]}}
@@ -139,6 +144,12 @@ def main():
                 status, script = http(address, "/dashboard.js", host="127.0.0.1:8766")
                 assert status == 200 and b"compose.py" not in script and b"/etc/proton-mcp" not in script
                 assert b"{{mcp_url}}" not in script
+                status, page = http(address, host="127.0.0.1:8766")
+                assert status == 200 and b"Account dashboard" in page
+                for asset in (b"/dashboard.js", b"/dashboard.css"):
+                    assert asset in page
+                    status, content = http(address, asset.decode(), host="127.0.0.1:8766")
+                    assert status == 200 and content, asset
             time.sleep(12)
             pod = json.loads(run(*kube, "get", "pod", "proton-mcp-0", "-o", "json"))
             statuses = {c["name"]: c for c in pod["status"]["containerStatuses"]}
@@ -162,9 +173,11 @@ def main():
             run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sh", "-c", receipts)
             # Replace only the isolated test Bridge command with a synthetic STARTTLS peer.
             shutil.copyfile(ROOT / "tests/bridge.py", local / "bridge.py")
-            k["configMapGenerator"].append({"name": "smoke-peer", "files": ["bridge.py"]})
+            for module in ("handoff.py", "settings.py"):
+                shutil.copyfile(ROOT.parent / "bridge/guided" / module, local / module)
+            k["configMapGenerator"].append({"name": "smoke-peer", "files": ["bridge.py", "handoff.py", "settings.py"]})
             patch = {"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "proton-mcp"},
-                     "spec": {"template": {"spec": {"containers": [{"name": "bridge", "command": ["python3", "-u", "/run/smoke/bridge.py"], "args": [],
+                     "spec": {"template": {"spec": {"containers": [{"name": "bridge", "image": fixture_image, "command": ["python3", "-u", "/run/smoke/bridge.py"], "args": [],
                      "volumeMounts": [{"name": "smoke-peer", "mountPath": "/run/smoke", "readOnly": True}]}],
                      "volumes": [{"name": "smoke-peer", "configMap": {"name": "smoke-peer"}}]}}}}
             k.setdefault("patches", []).append({"patch": yaml.safe_dump(patch)})
@@ -237,6 +250,7 @@ def main():
             raise
         finally:
             subprocess.run(["kind", "delete", "cluster", "--name", name], check=False)
+            subprocess.run(["docker", "image", "rm", fixture_image], check=False, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

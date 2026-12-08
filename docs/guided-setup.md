@@ -59,6 +59,10 @@ The masked token field contains only a bullet placeholder until Reveal is reques
 
 ## Runtime behavior
 
+### Frontend serving
+
+The Rust binary embeds the dashboard's HTML, CSS and JavaScript from `src/dashboard/` and serves them alongside the private API. There is no frontend bundler, framework or Node.js requirement for building or running the dashboard. Rust fills in public connection settings when serving the page and script; credentials are fetched only through the private API. See [frontend development](development.md#dashboard-frontend).
+
 ### Operator access and login
 
 Access comes from the private admin route. Exact Host/Origin checks and JSON-only state changes protect browser requests. The browser receives status and fixed action results.

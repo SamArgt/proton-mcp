@@ -16,6 +16,35 @@ npm ci
 
 The committed [package-lock.json](../package-lock.json) pins the dependency tree. Keep it synchronized with `package.json` when updating Inspector. `node_modules/` is ignored by Git and excluded from the Docker build context.
 
+## Local architecture
+
+Native Rust commands use the installed host toolchains. For local containers, leave `DOCKER_DEFAULT_PLATFORM` unset and build MCP/dashboard natively; Bridge alone requires amd64:
+
+```sh
+docker build -t proton-mcp:local .
+docker build --platform linux/amd64 -t proton-bridge:local deploy/bridge
+python3 deploy/kubernetes/tests/tunnel.py
+python3 deploy/kubernetes/smoke.py
+```
+
+Compose source builds already follow this split. The Kubernetes smoke runner detects the Docker engine architecture, rejects mismatched MCP images, and imports native MCP/fixture images separately from amd64 Bridge. On ARM, only the real Bridge container and its volume initializer need emulation; the synthetic IMAP peer and telemetry collector run natively. See [Kubernetes development checks](deployment-kubernetes.md#source-development) for prerequisites. GitHub workflows continue building and testing `linux/amd64` images for release.
+
+## Build caches
+
+Native Cargo commands reuse `target/`. Clippy's check artifacts, executable/test artifacts and release artifacts are distinct; a completed Clippy check does not replace test compilation. Dependency features, compiler settings and native build-script inputs can invalidate cached dependencies. Keep the toolchain and environment consistent and preserve `target/`; use `CARGO_LOG=cargo::compiler::fingerprint=info` on an unexpectedly rebuilding command to capture its reason.
+
+The MCP Dockerfile uses BuildKit cache mounts for downloaded Cargo packages and compiled artifacts, with separate cache IDs for each target platform. Source edits rebuild the application while retaining compatible dependency artifacts. Cache access is locked for concurrent builds. The executable is copied out of the cache during compilation so the final runtime image contains only the installed binary and runtime dependencies. Crate-root timestamps are refreshed to ensure a source edit or checkout cannot accidentally reuse an older application binary.
+
+The first build on a builder still populates these caches; pruning the builder cache or switching builders may require rebuilding dependencies. Native macOS artifacts cannot be reused for Linux container builds. GitHub's existing image-layer cache remains enabled, but BuildKit cache mounts are local to the builder and are not exported by the workflow's `type=gha` cache; a fresh GitHub runner does not retain these mounted Cargo artifacts. Release workflows continue targeting amd64.
+
+## Dashboard frontend
+
+The dashboard uses [HTML](../src/dashboard/index.html), [CSS](../src/dashboard/dashboard.css) and [JavaScript](../src/dashboard/dashboard.js), embedded directly in the Rust binary. There is no frontend dependency installation or bundling step. After editing these files, rebuild with `cargo build --locked` and restart the dashboard.
+
+Rust supplies the selected auth mode, connection route, MCP URL and polling interval when serving the page and script. Account, index and token requests use the same private origin. Node.js is only needed for optional development tools such as MCP Inspector, not for building or running the dashboard.
+
+Verify sign-in, authenticator/mailbox-password challenges, cancellation, account adoption, logout, offline recovery, index/storage reporting, and all auth/route variants with synthetic API responses. Check token reveal/hide/copy, panel closure, route changes, tab hiding, late responses and clipboard failure. Inspect narrow and wide layouts and check the browser console for errors. Real Bridge acceptance requires an explicitly provisioned test account.
+
 ## Connect to the local MCP server
 
 Follow the [deployment quickstart](deployment-compose.md#quickstart) using **direct + static-token** and an explicitly provisioned test account. Wait for the dashboard to show the MCP endpoint as reachable. Inspector connects to the running server; it does not start Bridge or the Rust service.

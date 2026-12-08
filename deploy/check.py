@@ -104,6 +104,9 @@ def check_compose():
             assert {v["target"] for v in ui["volumes"]} == {"/run/mcp-config.toml", "/run/bridge-control", "/run/dashboard-token", "/run/index-status"}
             assert bridge["command"] == ["--dashboard"] and "10001" in bridge["group_add"]
             assert bridge["platform"] == "linux/amd64"
+            assert "platform" not in mcp and "platform" not in ui
+            if route == "tunnel":
+                assert "platform" not in services["tunnel-client"]
             assert Path(bridge["build"]["context"]) == ROOT / "deploy/bridge"
             assert Path(mcp["build"]["context"]) == ROOT
             assert mcp["network_mode"] == "service:bridge" and not mcp.get("ports")
@@ -207,6 +210,8 @@ if __name__ == "__main__":
     check_compose()
     check_environment_templates()
     subprocess.run([sys.executable, str(ROOT / "deploy/kubernetes/check.py")], check=True)
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s",
+                    str(ROOT / "deploy/kubernetes/tests"), "-p", "test_*.py"], check=True)
     suite = unittest.defaultTestLoader.discover(str(ROOT / "deploy/compose"), pattern="test_*.py")
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         sys.exit(1)

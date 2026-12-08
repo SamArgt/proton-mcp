@@ -27,3 +27,7 @@ __pycache__/
 
 # Operator Kubernetes installation (including any local secret files).
 /deploy/kubernetes/local/
+
+# Browser verification artifacts.
+/output/playwright/
+/.playwright-cli/

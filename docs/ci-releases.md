@@ -25,7 +25,7 @@ Changes inside `plugins/proton/` require a stable `major.minor.patch` version gr
 
 [Release stack](../.github/workflows/release.yml) publishes one completed GitHub release, tagged `vMAJOR.MINOR.PATCH`, after relevant pushes to `main`. MCP, Bridge, tunnel pins and shipped deployment files all trigger a release. A manual workflow dispatch on `main` can retry publication.
 
-Both built images use the same version and currently target `linux/amd64`:
+GitHub workflows explicitly build both images for `linux/amd64` and test them on amd64 runners. Both images use the same release version. Local source builds instead use the Docker engine architecture for MCP/dashboard and test fixtures, while Bridge remains amd64. Release image names:
 
 - `ghcr.io/<owner>/<repository>/proton-mcp:<version>` (MCP and dashboard)
 - `ghcr.io/<owner>/<repository>/proton-bridge:<version>`

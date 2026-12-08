@@ -4,7 +4,7 @@ Start the containers, open the dashboard and connect your Proton account. The ap
 
 ## Quickstart
 
-Requires Docker Compose 2.24.4+, Python 3.11+ (or `uv` to run the bundled launcher with Python 3.13), a paid Proton Mail account and Linux containers. Bridge runs as x86-64; ARM hosts need amd64 emulation. Docker Desktop can publish the local ports directly on your laptop.
+Requires Docker Compose 2.24.4+, Python 3.11+ (or `uv` to run the bundled launcher with Python 3.13), a paid Proton Mail account and Linux containers. Local MCP/dashboard builds use the Docker engine’s native architecture. Only Bridge is pinned to x86-64, requiring amd64 emulation on ARM hosts. GitHub release images remain amd64. Docker Desktop can publish the local ports directly on your laptop.
 
 ```sh
 cd deploy
