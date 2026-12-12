@@ -8,7 +8,7 @@ Use these terms in the design, source code and operational documentation. Backti
 |---|---|
 | MCP | Model Context Protocol, used for tool discovery and calls between an MCP client and the MCP server. |
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
-| Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
+| Codex plugin | The optional `proton` package supplies skills for searching, composing and organizing mail. Users connect their MCP server separately. |
 | MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
 | Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching Compose files and Kustomize manifests. Installed manually as a unit. |
 | Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |

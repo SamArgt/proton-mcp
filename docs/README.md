@@ -21,7 +21,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup, storage and upgrades. |
 | [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
-| [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |
+| [Connect Codex or ChatGPT](codex-plugin.md) | Local and remote MCP connections, authentication, Secure MCP Tunnel, optional Codex skills and verification. |
 | [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, one stack version, manual upgrades and GHCR publishing. |
 
 [Repository instructions](../AGENTS.md) define build commands, ownership and required checks.

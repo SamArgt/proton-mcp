@@ -33,7 +33,7 @@ For direct MCP access, run in another terminal:
 kubectl -n proton-mcp port-forward --address 127.0.0.1 service/proton-mcp 8765:8765
 ```
 
-Connect the client to `http://127.0.0.1:8765/mcp`. Use the dashboard's **Copy token** button for static-token authentication, OAuth for `oauth`, or no credentials for `none`. Call `mail_list_folders` to verify mailbox access. Port-forwarding works in every authentication mode and does not bypass MCP authentication. See [Codex client setup](codex-plugin.md#direct-connection).
+Connect the local client to `http://127.0.0.1:8765/mcp`. Use the dashboard's **Copy token** button for static-token authentication, OAuth for `oauth`, or no credentials for `none`. Call `mail_list_folders` to verify mailbox access. Port-forwarding works in every authentication mode and does not bypass MCP authentication. See [Codex or ChatGPT setup](codex-plugin.md).
 
 ## Deployment architecture
 

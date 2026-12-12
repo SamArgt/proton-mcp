@@ -100,7 +100,7 @@ MCP and the dashboard expose optional private metrics and export traces to an ex
 
 ## Verification
 
-Synthetic tests cover local contracts for the dashboard, mail tools, authentication, both deployment platforms and the Codex plugin template.
+Synthetic tests cover local contracts for the dashboard, mail tools, authentication, both deployment platforms and the skills-only Codex plugin.
 
 Live Proton login, cold-restart persistence and hosted-client compatibility require a provisioned test deployment. Acceptance checks: [Compose](deployment-compose.md#cold-restart-test) · [Kubernetes](deployment-kubernetes.md#cold-restart-test).
 

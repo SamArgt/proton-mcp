@@ -21,7 +21,7 @@ From a **release bundle**, verify the published SHA-256 checksum and extract the
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
-3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
+3. Open **Connect an MCP client** and follow the [Codex or ChatGPT setup guide](codex-plugin.md). In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
 
 The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and limitations are described in [Account dashboard](guided-setup.md).
 
