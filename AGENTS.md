@@ -2,12 +2,6 @@
 
 Start with the [documentation index](docs/README.md), [architecture](docs/architecture.md) and [glossary](docs/glossary.md). Read the component page before changing it. The root README is deliberately short and written for people deploying the project; keep implementation detail in `docs/`.
 
-## Temporary policy until publication readiness
-
-- Until this repository is ready for publication, do not consider backward compatibility when changing code, configuration, formats, schemas or documentation. Breaking changes are acceptable; do not add compatibility shims, migration paths or legacy support for earlier development versions.
-- Schema changes may update the development definition directly, with an explicit rebuild of the disposable search cache. Never reset Bridge state, persistent keys or send receipts.
-- Remove this entire temporary section when preparing the repository for publication, before pushing it to any remote Git server, including GitHub.
-
 ## Build and run
 
 - One Cargo package, Rust 1.97.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.

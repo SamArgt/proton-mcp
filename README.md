@@ -15,4 +15,4 @@ Open the dashboard to connect Proton, check status and copy the MCP token. [Code
 
 Choose direct access or an outbound tunnel, with OAuth, a static token or explicit no-auth mode. No-auth grants read-only mailbox access to everyone who can reach the endpoint. Stack releases provide matching images and deployment files; upgrades are manual.
 
-[Deployment guides](docs/deployment.md) · [Technical docs](docs/README.md) · [Agent instructions](AGENTS.md)
+[Deployment guides](docs/deployment.md) · [Technical docs](docs/README.md) · [Agent instructions](AGENTS.md) · [MIT License](LICENSE)

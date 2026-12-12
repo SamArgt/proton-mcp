@@ -1,6 +1,7 @@
 {
   "name": "proton-mcp-dev",
   "private": true,
+  "license": "MIT",
   "description": "Local development tools for proton-mcp",
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
