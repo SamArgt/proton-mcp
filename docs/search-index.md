@@ -30,7 +30,7 @@ flowchart LR
 
 Set `[index].enabled = true` in `config.toml` to enable it. Indexing requires a managed deployment: the dashboard-managed Bridge helper publishes the authoritative Proton account identity. Enabled standalone indexing without that binding is rejected; standalone mail access without indexing remains supported.
 
-SQLCipher encrypts SQLite FTS5 data at `/var/lib/proton-mcp/index/search.db`; a separate randomly generated 32-byte key lives at `/etc/proton-mcp/index-key`. An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
+SQLCipher encrypts SQLite FTS5 data with a randomly generated 32-byte key stored on a [separate volume](configuration.md#application-owned-settings). An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
 
 Startup verifies the key, account and current schema. Without an explicit rebuild request, a nonempty database with a different schema is rejected. Error messages omit database content and search terms.
 

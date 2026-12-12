@@ -10,16 +10,23 @@ case "${1:-}" in
     *) fail 'supported modes: --dashboard, --cli, --check-keychain, --export-cert, --version, or no arguments' ;;
 esac
 [ "$#" -le 1 ] || fail 'only one mode is allowed'
-[ -w /home/bridge ] || fail 'the Bridge volume must be writable by UID/GID 10002:10002'
+HOME=/home/bridge
+if [ "${PROTON_MCP_KUBERNETES:-}" = 1 ]; then
+    python3 -B /opt/proton-dashboard/volumes.py
+    HOME=/home/bridge/data
+fi
+export HOME GNUPGHOME="$HOME/.gnupg" PASSWORD_STORE_DIR="$HOME/.password-store"
+cd "$HOME"
+[ -w "$HOME" ] || fail 'the Bridge volume must be writable by UID/GID 10002:10002'
 # Prevent the service and maintenance commands from modifying one Bridge home concurrently.
-exec 9>/home/bridge/.wrapper.lock
+exec 9>"$HOME/.wrapper.lock"
 flock -n 9 || fail 'this Bridge volume is already in use; stop its service before opening the CLI'
 
-mkdir -p "$GNUPGHOME" "$PASSWORD_STORE_DIR" /home/bridge/export
-chmod 700 "$GNUPGHOME" "$PASSWORD_STORE_DIR" /home/bridge/export
+mkdir -p "$GNUPGHOME" "$PASSWORD_STORE_DIR" "$HOME/export"
+chmod 700 "$GNUPGHOME" "$PASSWORD_STORE_DIR" "$HOME/export"
 if [ ! -f "$PASSWORD_STORE_DIR/.gpg-id" ]; then
     # Never silently replace a lost key for an existing vault/password store.
-    [ ! -d /home/bridge/.config/protonmail ] || fail 'existing Bridge state has no pass identity; restore the full volume backup'
+    [ ! -d "$HOME/.config/protonmail" ] || fail 'existing Bridge state has no pass identity; restore the full volume backup'
     [ -z "$(find "$PASSWORD_STORE_DIR" -name '*.gpg' -print -quit)" ] || fail 'password store has no identity; restore its key configuration'
     keys=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
     if [ -z "$keys" ]; then
@@ -42,8 +49,8 @@ probe=$(printf 'keychain-check' | gpg --batch --trust-model always --encrypt --r
 case "${1:-}" in
     --check-keychain) echo 'Bridge keychain ready' ;;
     --export-cert)
-        [ -f /home/bridge/export/cert.pem ] || fail 'use cert export in the Bridge CLI and choose /home/bridge/export first'
-        openssl x509 -in /home/bridge/export/cert.pem -outform PEM ;;
+        [ -f "$HOME/export/cert.pem" ] || fail "use cert export in the Bridge CLI and choose $HOME/export first"
+        openssl x509 -in "$HOME/export/cert.pem" -outform PEM ;;
     --dashboard) exec python3 -B /opt/proton-dashboard/helper.py ;;
     --cli) exec "$binary" --cli --log-level panic ;;
     '')

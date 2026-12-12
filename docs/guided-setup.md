@@ -77,7 +77,7 @@ Closing the panel, changing route or leaving the tab clears the displayed value.
 
 Token access uses a same-origin JSON `POST /api/token` after a button click, never status polling or the initial HTML. Responses use `Cache-Control: no-store`; the UI does not store the token in browser storage.
 
-The endpoint only reads the fixed `/run/dashboard-token/mcp-token`. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
+The endpoint reads only the [dashboard token copy](configuration.md#application-owned-settings) on its read-only volume. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
 
 Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
 

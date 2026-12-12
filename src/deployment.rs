@@ -1,8 +1,45 @@
-//! Local probes and secret-file preparation for the tunnel client.
+//! Local probes, Kubernetes volumes and tunnel client configuration.
 use std::{io::Write, net::SocketAddr, path::Path, time::Duration};
 
 use proton_mcp::{auth::AuthMode, config::Config};
 use serde_json::json;
+
+fn private_directory(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::{fs, io::ErrorKind};
+
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        // Clear setgid inherited from the fsGroup mount only on fresh directories.
+        Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|_| format!("cannot secure {}", path.display()))?,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(format!("cannot create {}", path.display())),
+    }
+    let meta =
+        fs::symlink_metadata(path).map_err(|_| format!("cannot inspect {}", path.display()))?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o7777 != 0o700 {
+        return Err(format!(
+            "invalid volume ownership or permissions: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+pub fn prepare_server_volumes(config: &Config) -> Result<(), String> {
+    if config.kubernetes {
+        for file in [
+            &config.reference_key_file,
+            &config.dashboard.token_file,
+            &config.index.database_file,
+            &config.index.status_file,
+        ] {
+            private_directory(file.parent().ok_or("missing volume directory")?)?;
+        }
+        private_directory(&config.write.receipt_directory)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Target {
@@ -166,6 +203,9 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
             .static_token
             .as_ref()
             .ok_or("static token settings are required")?;
+        if config.kubernetes {
+            private_directory(token.token_file.parent().ok_or("missing key directory")?)?;
+        }
         proton_mcp::guided::ensure_key(&token.token_file)?;
         let token = token
             .read_token_with_limit(config.auth_limits.max_token_bytes)
@@ -201,6 +241,22 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_volumes_reuse_state_and_reject_unsafe_paths() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data");
+        private_directory(&path).unwrap();
+        std::fs::write(path.join("marker"), "retained").unwrap();
+        private_directory(&path).unwrap();
+        assert_eq!(std::fs::read(path.join("marker")).unwrap(), b"retained");
+        let link = root.path().join("link");
+        symlink(&path, &link).unwrap();
+        assert!(private_directory(&link).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(private_directory(&path).is_err());
+    }
 
     fn config(root: &Path) -> Config {
         let mut c: Config =

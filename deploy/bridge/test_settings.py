@@ -8,6 +8,26 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent / "guided"))
 from settings import Settings
 from handoff import Handoff, RecoveryRequired
+from volumes import prepare
+
+
+class VolumeTests(unittest.TestCase):
+    def test_existing_bridge_home_must_be_private_and_not_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "data"
+            prepare(home)
+            marker = home / "marker"
+            marker.write_text("retained")
+            prepare(home)
+            self.assertEqual(marker.read_text(), "retained")
+            link = home.with_name("link")
+            link.symlink_to(home)
+            with self.assertRaises(SystemExit):
+                prepare(link)
+            home.chmod(0o750)
+            with self.assertRaises(SystemExit):
+                prepare(home)
+            self.assertEqual(home.stat().st_mode & 0o7777, 0o750)
 
 
 class SettingsTests(unittest.TestCase):

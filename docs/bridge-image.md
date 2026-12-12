@@ -13,6 +13,7 @@ The supported target is x86-64 Linux. Compose uses `linux/amd64`, so ARM hosts r
 ## Runtime and persistent state
 
 - The wrapper runs as UID/GID `10002:10002`. The `bridge-home` volume contains the Proton session, encrypted cache, configuration, `pass` store and GnuPG key.
+- The wrapper uses `/home/bridge` in Compose and `/home/bridge/data` in Kubernetes. In Kubernetes it also prepares the shared [mailbox and control directories](deployment-kubernetes.md#deployment-architecture) before starting the helper.
 - On first start, it creates a passphrase-free local GPG key for unattended restarts. Protect this volume as a credential. Startup rejects missing key material for an existing vault.
 - A volume lock enforces exclusive Bridge ownership. The image’s `tini` entrypoint forwards shutdown signals and reaps child processes on both deployment platforms.
 - The helper starts the packaged binary in gRPC mode, disables automatic updates and owns its event stream. It publishes the shared IMAP/SMTP credential, STARTTLS ports, sending address and public certificate through `guided-mail`.

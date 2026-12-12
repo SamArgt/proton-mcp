@@ -20,9 +20,10 @@ from bridge_pb2_grpc import BridgeStub
 from handoff import Handoff, RecoveryRequired
 from settings import Settings
 
-HOME_DIR = Path("/home/bridge")
-CONTROL = Path("/run/bridge-control/control.sock")
-EXPORT = Path("/run/guided-mail")
+HOME_DIR = Path.home()
+SUBDIR = "data" if os.environ.get("PROTON_MCP_KUBERNETES") == "1" else ""
+CONTROL = Path("/run/bridge-control") / SUBDIR / "control.sock"
+EXPORT = Path("/run/guided-mail") / SUBDIR
 CONFIG = HOME_DIR / ".config/protonmail/bridge-v3/grpcServerConfig.json"
 BINARY = "/usr/lib/protonmail/bridge/bridge"
 

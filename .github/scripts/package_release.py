@@ -18,7 +18,7 @@ BUNDLE_FILES = (
     "config.standalone.toml", "images.json",
     "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
     "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
-    "kubernetes/components/tunnel/patch.yaml", "kubernetes/components/tunnel/prepare.json",
+    "kubernetes/components/tunnel/patch.yaml",
     "kubernetes/components/monitoring/kustomization.yaml", "kubernetes/components/monitoring/service.yaml",
     "kubernetes/example/kustomization.yaml",
     "kubernetes/example/telemetry-secrets.example.yaml",

@@ -82,6 +82,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Serve { config } => config,
     };
     let config = Config::load(&config_path)?;
+    deployment::prepare_server_volumes(&config)?;
     let telemetry = proton_mcp::observability::Runtime::start(&config.observability, false).await?;
     let result = serve(config).await;
     telemetry.shutdown().await;

@@ -41,9 +41,11 @@ def main():
             config = config.replace('route = "direct"', 'route = "tunnel"')
             config = config.replace("tunnel_your_id", "tunnel_" + "0" * 32)
             (root / "config.toml").write_text(config)
-            subprocess.run([*common, args.mcp_image, "prepare-tunnel",
+            subprocess.run([*common, "-e", "PROTON_MCP_KUBERNETES=1", args.mcp_image, "prepare-tunnel",
                             "--config", "/test/config.toml", "--output-dir", "/run/tunnel-generated"],
                            check=True, capture_output=True, timeout=30)
+            if mode == "static-token":
+                assert (root / "keys/data/mcp-token").is_file()
             result = subprocess.run([*common, "--entrypoint", "/usr/bin/tunnel-client", image, "doctor",
                                      "--config", "/run/tunnel-generated/config.yaml",
                                      "--control-plane.base-url", "http://127.0.0.1:9", "--json"],

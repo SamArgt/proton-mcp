@@ -18,6 +18,7 @@ mod operator;
 #[derive(Deserialize)]
 #[serde(try_from = "operator::Settings")]
 pub struct Config {
+    pub kubernetes: bool,
     pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
     pub listen_addr: std::net::SocketAddr,
@@ -118,7 +119,12 @@ impl Config {
         // TOML's diagnostic includes source text; never forward it to stderr.
         let settings: operator::Settings =
             toml::from_str(text).map_err(|_| "config contains invalid TOML or unknown settings")?;
-        Self::try_from(settings)
+        let kubernetes = match std::env::var("PROTON_MCP_KUBERNETES") {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "1" => true,
+            _ => return Err("invalid Kubernetes volume selection".into()),
+        };
+        Self::resolve(settings, kubernetes)
     }
 
     fn validate(&self) -> Result<(), String> {

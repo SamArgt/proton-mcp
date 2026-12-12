@@ -129,6 +129,7 @@ def main():
             run(*kube, "expose", "pod", "synthetic-collector", "--port=4318")
             run(*kube, "wait", "--for=condition=Ready", "pod/synthetic-collector", "--timeout=120s")
             run(*kube, "apply", "-k", str(local))
+            run(*kube, "wait", "--for=create", "pod/proton-mcp-0", "--timeout=60s")
             run(*kube, "wait", "--for=jsonpath={.status.phase}=Running", "pod/proton-mcp-0", "--timeout=240s")
             # Dashboard via Service must work before guided setup, regardless of MCP readiness.
             with forward(kube, "service/proton-mcp-dashboard", 8766) as address:
@@ -167,15 +168,31 @@ def main():
             probe = 'import urllib.request; assert b"proton_mcp_status" in urllib.request.urlopen("http://proton-mcp-metrics:9464/metrics").read()'
             run(*kube, "exec", "proton-mcp-0", "-c", "bridge", "--", "python3", "-c", probe)
             print("Checked metrics Service routing before MCP readiness.", flush=True)
-            token = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/etc/proton-mcp/mcp-token")
-            keys = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/reference-key", "/etc/proton-mcp/mcp-token")
-            receipts = 'umask 077; test "$(stat -c %u:%a /var/lib/proton-mcp/sends)" = 10001:700; printf synthetic > /var/lib/proton-mcp/sends/smoke-marker; printf synthetic > /var/lib/proton-mcp/index/smoke-marker'
+            token = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/etc/proton-mcp/data/mcp-token")
+            keys = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
+            assert token == run(*kube, "exec", "proton-mcp-0", "-c", "dashboard", "--", "cat", "/run/dashboard-token/data/mcp-token")
+            receipts = """set -eu
+                umask 077
+                for dir in /etc/proton-mcp /var/lib/proton-mcp/sends /var/lib/proton-mcp/index /run/dashboard-token /run/index-status; do
+                    test "$(stat -c %u:%a "$dir/data")" = 10001:700
+                done
+                printf synthetic > /var/lib/proton-mcp/sends/data/smoke-marker
+                printf synthetic > /var/lib/proton-mcp/index/data/smoke-marker"""
             run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sh", "-c", receipts)
+            bridge = """set -eu
+                test "$(stat -c %u:%a /home/bridge/data)" = 10002:700
+                for dir in /run/guided-mail /run/bridge-control; do
+                    test "$(stat -c %u:%g:%a "$dir/data")" = 10002:10001:2750
+                done"""
+            run(*kube, "exec", "proton-mcp-0", "-c", "bridge", "--", "sh", "-c", bridge)
+            run(*kube, "exec", "proton-mcp-0", "-c", "dashboard", "--", "sh", "-c",
+                "timeout 90 sh -c 'until test -S /run/bridge-control/data/control.sock; do sleep 1; done'")
+            print("Checked private state, dashboard token and shared Bridge directories and socket.", flush=True)
             # Replace only the isolated test Bridge command with a synthetic STARTTLS peer.
             shutil.copyfile(ROOT / "tests/bridge.py", local / "bridge.py")
-            for module in ("handoff.py", "settings.py"):
+            for module in ("handoff.py", "settings.py", "volumes.py"):
                 shutil.copyfile(ROOT.parent / "bridge/guided" / module, local / module)
-            k["configMapGenerator"].append({"name": "smoke-peer", "files": ["bridge.py", "handoff.py", "settings.py"]})
+            k["configMapGenerator"].append({"name": "smoke-peer", "files": ["bridge.py", "handoff.py", "settings.py", "volumes.py"]})
             patch = {"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "proton-mcp"},
                      "spec": {"template": {"spec": {"containers": [{"name": "bridge", "image": fixture_image, "command": ["python3", "-u", "/run/smoke/bridge.py"], "args": [],
                      "volumeMounts": [{"name": "smoke-peer", "mountPath": "/run/smoke", "readOnly": True}]}],
@@ -225,9 +242,9 @@ def main():
             run(*kube, "rollout", "status", "statefulset/proton-mcp", "--timeout=240s")
             after = json.loads(run(*kube, "get", "pod", "proton-mcp-0", "-o", "json"))["metadata"]["uid"]
             assert before != after
-            assert keys == run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/reference-key", "/etc/proton-mcp/mcp-token")
-            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/sends/smoke-marker") == "synthetic"
-            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/index/smoke-marker") == "synthetic"
+            assert keys == run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
+            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/sends/data/smoke-marker") == "synthetic"
+            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/index/data/smoke-marker") == "synthetic"
             assert ids == {p["metadata"]["name"]: p["metadata"]["uid"] for p in json.loads(run(*kube, "get", "pvc", "-o", "json"))["items"]}
             print("Checked synthetic mailbox calls, private receipts, Pod replacement and configuration rollout with retained state.", flush=True)
             config = (local / "config.toml").read_text().replace('auth_mode = "static-token"', 'auth_mode = "none"')

@@ -12,6 +12,13 @@ sys.path.insert(0, "/run/smoke")
 from handoff import Handoff
 
 home = Path("/home/bridge")
+mail = Path("/run/guided-mail")
+if os.environ.get("PROTON_MCP_KUBERNETES") == "1":
+    from volumes import prepare
+    home /= "data"
+    mail /= "data"
+    prepare(home)
+    prepare(mail, 10001)
 cert = home / "smoke-cert.pem"
 key = home / "smoke-key.pem"
 if not cert.exists():
@@ -20,7 +27,7 @@ if not cert.exists():
                     "-keyout", str(key), "-out", str(cert)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 os.chmod(key, 0o600)
-Handoff(home, Path("/run/guided-mail")).publish(
+Handoff(home, mail).publish(
     SimpleNamespace(id="synthetic-smoke-account", username="synthetic", addresses=["synthetic@example.test"],
                     password=b"synthetic-imap-password"), 1143, cert.read_bytes(), 1025)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

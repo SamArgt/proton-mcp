@@ -77,21 +77,26 @@ def verify(objects, route, mode, monitored=False):
         assert security["capabilities"]["drop"] == ["ALL"]
         assert not any("hostPort" in p for p in c.get("ports", []))
     assert all(m.get("readOnly") for m in containers["dashboard"]["volumeMounts"])
+    initializers = pod.get("initContainers", [])
+    assert [c["name"] for c in initializers] == (["prepare-tunnel"] if route == "tunnel" else [])
+    for c in [*containers.values(), *initializers]:
+        if c["name"] != "tunnel-client":
+            assert {"name": "PROTON_MCP_KUBERNETES", "value": "1"} in c["env"]
+            assert all("subPath" not in m for m in c["volumeMounts"] if m["name"] != "config")
     if monitored:
         assert volumes["telemetry-secrets"]["secret"]["secretName"] == "proton-mcp-telemetry"
         for name in ("proton-mcp", "dashboard"):
             assert next(m for m in containers[name]["volumeMounts"] if m["name"] == "telemetry-secrets")["readOnly"]
-        assert not any(m["name"] == "telemetry-secrets" for c in pod["initContainers"] for m in c["volumeMounts"])
+        assert not any(m["name"] == "telemetry-secrets" for c in initializers for m in c["volumeMounts"])
     assert next(m for m in containers["proton-mcp"]["volumeMounts"] if m["name"] == "guided-mail")["readOnly"]
-    assert [c["name"] for c in pod["initContainers"]] == ["prepare-bridge-volumes", "prepare-mcp-volumes"] + (["prepare-tunnel"] if route == "tunnel" else []), [c["name"] for c in pod["initContainers"]]
     if route == "tunnel":
         tunnel = containers["tunnel-client"]
         assert tunnel["image"] == json.loads((ROOT.parent / "release.json").read_text())["tunnel_image"]
         assert "wget" in tunnel["command"][-1] and "exec /usr/bin/tunnel-client run" in tunnel["command"][-1]
         assert all(m.get("readOnly") for m in tunnel["volumeMounts"] if m["name"] != "tunnel-tmp")
         assert volumes["tunnel-secrets"]["secret"]["secretName"] == "proton-mcp-tunnel"
-        assert sum(any(m["name"] == "tunnel-secrets" for m in c["volumeMounts"]) for c in [*pod["containers"], *pod["initContainers"]]) == 1
-        prep = pod["initContainers"][-1]
+        assert sum(any(m["name"] == "tunnel-secrets" for m in c["volumeMounts"]) for c in [*pod["containers"], *initializers]) == 1
+        prep, = initializers
         assert prep["args"][0] == "prepare-tunnel"
         assert prep["image"] == containers["proton-mcp"]["image"]
         assert {m["name"] for m in prep["volumeMounts"]} == {"config", "guided-keys", "tunnel-generated"}

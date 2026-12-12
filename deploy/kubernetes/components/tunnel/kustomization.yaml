@@ -7,13 +7,6 @@
     },
     {
       "patch": "apiVersion: v1\nkind: Service\nmetadata:\n  name: proton-mcp\n$patch: delete\n"
-    },
-    {
-      "target": {
-        "kind": "StatefulSet",
-        "name": "proton-mcp"
-      },
-      "path": "prepare.json"
     }
   ],
   "images": [

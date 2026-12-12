@@ -5,6 +5,29 @@ metadata:
 spec:
   template:
     spec:
+      initContainers:
+        - name: prepare-tunnel
+          image: proton-mcp:local
+          env:
+            - name: PROTON_MCP_KUBERNETES
+              value: "1"
+          args: [prepare-tunnel, --config, /run/config/config.toml, --output-dir, /run/tunnel-generated]
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /run/config
+              readOnly: true
+            - name: guided-keys
+              mountPath: /etc/proton-mcp
+            - name: tunnel-generated
+              mountPath: /run/tunnel-generated
       containers:
         - name: tunnel-client
           image: ghcr.io/openai/tunnel-client

@@ -6,7 +6,7 @@
 
 | Path | Responsibility |
 |---|---|
-| `src/deployment.rs` | Local health probes and init-only preparation of the official tunnel configuration and derived authorization header. |
+| `src/deployment.rs` | Local health probes, private Kubernetes volume setup and preparation of the official tunnel configuration and derived authorization header. |
 | `src/main.rs` and `src/runtime.rs` | Parse CLI arguments and run the shared service lifecycle, listener and shutdown. |
 | `src/dashboard/` | Separate Axum command serving the private UI, constrained Bridge operations over a Unix socket and on-demand access to the static MCP token copy. |
 | `src/guided.rs` | Generate persistent MCP keys, publish the dashboard token copy, load the published Bridge snapshot and detect replacement snapshots. |

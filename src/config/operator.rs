@@ -116,6 +116,22 @@ impl TryFrom<Settings> for Config {
     type Error = String;
 
     fn try_from(settings: Settings) -> Result<Self, String> {
+        Self::resolve(settings, false)
+    }
+}
+
+impl Config {
+    pub(super) fn resolve(settings: Settings, kubernetes: bool) -> Result<Self, String> {
+        if kubernetes && settings.standalone.is_some() {
+            return Err("standalone settings are invalid in Kubernetes".into());
+        }
+        // Compose mounts owned directories directly. Kubernetes mounts their parents.
+        let volume = |root: &str| {
+            let path = PathBuf::from(root);
+            if kubernetes { path.join("data") } else { path }
+        };
+        let keys = volume("/etc/proton-mcp");
+        let mail = volume("/run/guided-mail");
         let d = &settings.deployment;
         if !matches!(d.route.as_str(), "direct" | "tunnel") {
             return Err("deployment.route must be direct or tunnel".into());
@@ -148,6 +164,8 @@ impl TryFrom<Settings> for Config {
         deployment.insert("tunnel_health_listen_addr".into(), "127.0.0.1:8080".into());
         let mut dashboard = DashboardConfig {
             listen_addr: "0.0.0.0:8766".parse().unwrap(),
+            token_file: volume("/run/dashboard-token").join("mcp-token"),
+            socket: volume("/run/bridge-control").join("control.sock"),
             ..DashboardConfig::default()
         };
         if let Some(origin) = settings.dashboard.origin {
@@ -157,6 +175,7 @@ impl TryFrom<Settings> for Config {
             dashboard.mcp_url = url;
         }
         let mut config = Self {
+            kubernetes,
             auth_mode: settings.auth_mode,
             listen_addr: if d.route == "tunnel" {
                 "127.0.0.1:8765"
@@ -165,18 +184,18 @@ impl TryFrom<Settings> for Config {
             }
             .parse()
             .unwrap(),
-            guided_mailbox: Some("/run/guided-mail".into()),
-            dashboard_token_file: Some("/run/dashboard-token/mcp-token".into()),
+            guided_mailbox: Some(mail.clone()),
+            dashboard_token_file: Some(dashboard.token_file.clone()),
             mailbox_owner: "personal".into(),
-            reference_key_file: "/etc/proton-mcp/reference-key".into(),
+            reference_key_file: keys.join("reference-key"),
             bridge: BridgeConfig {
                 address: "127.0.0.1:1143".into(),
                 tls_server_name: "127.0.0.1".into(),
-                certificate_file: "/run/guided-mail/cert.pem".into(),
-                credential_file: "/run/guided-mail/credential.toml".into(),
+                certificate_file: mail.join("cert.pem"),
+                credential_file: mail.join("credential.toml"),
             },
             static_token: Some(StaticTokenConfig {
-                token_file: "/etc/proton-mcp/mcp-token".into(),
+                token_file: keys.join("mcp-token"),
             }),
             oauth: settings
                 .oauth
@@ -208,6 +227,9 @@ impl TryFrom<Settings> for Config {
             guided: GuidedConfig::default(),
             mail: MailLimits::default(),
             index: IndexConfig {
+                key_file: keys.join("index-key"),
+                database_file: volume("/var/lib/proton-mcp/index").join("search.db"),
+                status_file: volume("/run/index-status").join("status.json"),
                 enabled: settings.index.enabled,
                 rebuild_generation: settings.index.rebuild_generation,
                 max_database_bytes: settings
@@ -217,6 +239,7 @@ impl TryFrom<Settings> for Config {
                 ..IndexConfig::default()
             },
             write: WriteConfig {
+                receipt_directory: volume("/var/lib/proton-mcp/sends"),
                 permissions: settings.write.permissions,
                 max_receipts: settings
                     .write

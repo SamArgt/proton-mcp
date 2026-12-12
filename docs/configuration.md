@@ -44,15 +44,15 @@ Managed MCP listens on container/Pod port 8765, using wildcard binding for direc
 
 The stable internal mailbox-owner label is `personal`. OAuth subject authorization and the helper's Proton account binding remain separate checks.
 
-Managed state uses fixed paths and separate persistent volumes:
+Managed state uses fixed paths. Compose mounts the owned directories directly. Kubernetes mounts each volume root and the application uses its `data/` directory.
 
-| State | Managed path |
-|---|---|
-| Published Bridge snapshot | `/run/guided-mail` |
-| Reference key, MCP token, index key | `/etc/proton-mcp/reference-key`, `/etc/proton-mcp/mcp-token`, `/etc/proton-mcp/index-key` |
-| Dashboard token copy and control socket | `/run/dashboard-token/mcp-token`, `/run/bridge-control/control.sock` |
-| Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` |
-| Durable send receipts | `/var/lib/proton-mcp/sends` |
+| State | Compose | Kubernetes |
+|---|---|---|
+| Published Bridge snapshot | `/run/guided-mail` | `/run/guided-mail/data` |
+| Reference key, MCP token, index key | `/etc/proton-mcp/reference-key`, `/etc/proton-mcp/mcp-token`, `/etc/proton-mcp/index-key` | `/etc/proton-mcp/data/reference-key`, `/etc/proton-mcp/data/mcp-token`, `/etc/proton-mcp/data/index-key` |
+| Dashboard token copy and control socket | `/run/dashboard-token/mcp-token`, `/run/bridge-control/control.sock` | `/run/dashboard-token/data/mcp-token`, `/run/bridge-control/data/control.sock` |
+| Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` | `/var/lib/proton-mcp/index/data/search.db`, `/run/index-status/data/status.json` |
+| Durable send receipts | `/var/lib/proton-mcp/sends` | `/var/lib/proton-mcp/sends/data` |
 
 Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and send receipts. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
 

@@ -6,7 +6,7 @@ Use native Kustomize with one installation directory and an optional tunnel comp
 
 - Kubernetes 1.32 or newer and a compatible `kubectl` with Kustomize 5 support.
 - A Linux amd64 node. The checked-in node selector is intentional: Bridge is an amd64 image.
-- A default StorageClass providing filesystem volumes with POSIX ownership, group permissions and file locking. The non-root initializers use `fsGroup: 10001` with `OnRootMismatch` and create private owned subdirectories. Storage that overrides those permissions is unsupported.
+- A default StorageClass providing filesystem volumes with POSIX ownership, group permissions and file locking. The Pod uses `fsGroup: 10001` with `OnRootMismatch` so non-root processes can create their own directories. Storage that overrides those permissions is unsupported.
 - A paid Proton Mail account and outbound connectivity to Proton; the tunnel additionally needs outbound HTTPS to OpenAI.
 
 One StatefulSet Pod contains Bridge, MCP, dashboard and optionally the tunnel. Keep one replica. Updates interrupt service briefly. No Ingress controller, certificate manager or GitOps controller is required.
@@ -83,9 +83,11 @@ flowchart TB
 
 The governing `proton-mcp-headless` Service, omitted from the diagram, supplies StatefulSet identity. It is not a client access route. Bridge's IMAP/SMTP listeners have no Service. In tunnel mode MCP binds Pod loopback and has no client-facing Service; [direct Pod port-forwarding](#enable-the-tunnel) remains available with the configured MCP authentication.
 
-Kustomize generates a ConfigMap from TOML and mounts it read-only into Bridge, MCP and the dashboard. A changed ConfigMap name replaces the Pod. Four retained PVCs hold Bridge state, MCP keys, receipts and the index; non-root init containers prepare private `data/` directories. Published mailbox settings, helper socket, dashboard token copy and index progress use separate disposable `emptyDir` volumes. A bound account republishes mailbox settings after Pod replacement.
+Kustomize generates a ConfigMap from TOML and mounts it read-only into Bridge, MCP and the dashboard. A changed ConfigMap name replaces the Pod. Four retained PVCs hold Bridge state, MCP keys, receipts and the index. Published mailbox settings, helper socket, dashboard token copy and index progress use separate disposable `emptyDir` volumes. A bound account republishes mailbox settings after Pod replacement.
 
-The tunnel preparation init container reads the same TOML and persistent MCP token, then writes native tunnel configuration and, for static-token, a derived bearer header to a separate `emptyDir`. The runtime-key Secret is mounted only by the running tunnel. The tunnel never mounts MCP keys, receipts, Bridge state or indexed mail; the dashboard gets only its read-only socket, token and progress mounts.
+The direct route has no init containers. The manifests set `PROTON_MCP_KUBERNETES=1` on the application containers so they use `data/` inside each state volume. Bridge (UID 10002) and MCP (UID 10001) create their private directories with mode `0700` at startup. Bridge also prepares the mailbox and control directories with group 10001 and mode `2750` so readers can access them through read-only mounts. Each writer checks existing ownership and permissions before use. The dashboard can start while those files are still absent.
+
+The tunnel route adds one init container, `prepare-tunnel`. It reads the same TOML and writes native tunnel configuration to a separate `emptyDir`. In static-token mode it prepares the private keys directory before MCP starts, creates or reuses the persistent MCP token and writes a derived bearer header. The runtime-key Secret is mounted only by the running tunnel. The tunnel never mounts MCP keys, receipts, Bridge state or indexed mail; the dashboard gets only its read-only socket, token and progress mounts.
 
 Both application images and the tunnel pin come from the same stack release as Compose. See the [logical architecture](architecture.md#runtime-architecture) for component responsibilities, [Services and exposure](#services-and-operator-managed-exposure) for listener details and [persistent state](#persistent-state) for PVC ownership.
 
@@ -188,7 +190,7 @@ kubectl -n proton-mcp rollout restart statefulset/proton-mcp
 kubectl -n proton-mcp rollout status statefulset/proton-mcp
 ```
 
-For a pending Pod, inspect scheduling, PVC binding and events with `kubectl -n proton-mcp describe pod proton-mcp-0`. For init failures, inspect the named init container's logs. After correcting an unready StatefulSet template, it may be necessary to normally delete `proton-mcp-0` so the controller creates a Pod with the corrected template; retained PVCs are reused. Permissions failures require restoring correct ownership rather than weakening checks. `Running` does not establish mailbox readiness; verify a tool call after login.
+For a pending Pod, inspect scheduling, PVC binding and events with `kubectl -n proton-mcp describe pod proton-mcp-0`. For storage errors, inspect the Bridge or MCP container logs. On the tunnel route, also check the `prepare-tunnel` logs. After correcting an unready StatefulSet template, it may be necessary to normally delete `proton-mcp-0` so the controller creates a Pod with the corrected template; retained PVCs are reused. Permissions failures require restoring correct ownership rather than weakening checks. `Running` does not establish mailbox readiness; verify a tool call after login.
 
 Enable indexing with `[index].enabled = true`, then apply the local Kustomization. Enable writes only after configuring the client's independent approval policies and the required `[write.permissions]` flags. No-auth rejects write grants. See [search indexing](search-index.md) and [mail writes](mail-writes.md).
 
