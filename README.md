@@ -11,6 +11,8 @@ Deploy with **Docker Compose** or **Kubernetes and Kustomize**. Both use the sam
 
 Open the dashboard to connect Proton, check status and copy the MCP token. [Codex setup](docs/codex-plugin.md)
 
+![Proton MCP account dashboard showing a connected mailbox, search index status and MCP client setup with a masked token](docs/images/dashboard.png)
+
 ## Deployment
 
 Choose direct access or an outbound tunnel, with OAuth, a static token or explicit no-auth mode. No-auth grants read-only mailbox access to everyone who can reach the endpoint. Stack releases provide matching images and deployment files; upgrades are manual.
