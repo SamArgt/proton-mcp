@@ -7,19 +7,36 @@ import io
 import json
 from pathlib import Path
 import re
-import sys
 import tarfile
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "deploy/compose"))
-from upgrade import ASSET, BUNDLE_FILES, manifest
+ASSET = "proton-mcp-deploy.tar.gz"
+BUNDLE_FILES = (
+    "compose.yaml", "compose.tunnel.yaml", "release.json", "config.example.toml",
+    "config.standalone.toml", "images.json",
+    "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
+    "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
+    "kubernetes/components/tunnel/patch.yaml", "kubernetes/components/tunnel/prepare.json",
+    "kubernetes/components/monitoring/kustomization.yaml", "kubernetes/components/monitoring/service.yaml",
+    "kubernetes/example/kustomization.yaml",
+    "kubernetes/example/telemetry-secrets.example.yaml",
+    "kubernetes/example/config.toml", "kubernetes/check.py",
+)
 
 
 def package(version, repository, sha, mcp_digest, bridge_digest, output):
+    if not (re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repository)
+            and re.fullmatch(r"[a-f0-9]{40}", sha)):
+        raise ValueError("Invalid release metadata")
     for digest in (mcp_digest, bridge_digest):
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
             raise ValueError("Invalid published image digest")
     release = json.loads((ROOT / "deploy/release.json").read_text())
+    if not re.fullmatch(r"ghcr\.io/openai/tunnel-client:v[0-9.]+@sha256:[a-f0-9]{64}", release["tunnel_image"]):
+        raise ValueError("Invalid tunnel image pin")
     images = {
         "version": version, "repository": repository, "source_sha": sha,
         "images": {
@@ -31,11 +48,23 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
     output.mkdir(parents=True, exist_ok=True)
     encoded = (json.dumps(images, indent=2) + "\n").encode()
     (output / "images.json").write_bytes(encoded)
-    manifest(output)
     archive = output / ASSET
     with tarfile.open(archive, "w:gz") as tar:
         for name in BUNDLE_FILES:
             data = encoded if name == "images.json" else (ROOT / "deploy" / name).read_bytes()
+            if name == "compose.yaml":
+                document = yaml.safe_load(data)
+                for service, field in (("bridge", "bridge_image"), ("proton-mcp", "mcp_image"),
+                                       ("dashboard", "mcp_image")):
+                    definition = document["services"][service]
+                    definition.pop("build", None)
+                    definition["image"] = images["images"][field]
+                data = yaml.safe_dump(document, sort_keys=False).encode()
+            if name == "compose.tunnel.yaml":
+                # Preserve Compose's !reset tag and shell escaping verbatim.
+                if data.count(b"image: proton-mcp:local") != 1 or release["tunnel_image"].encode() not in data:
+                    raise ValueError("Unexpected tunnel images")
+                data = data.replace(b"image: proton-mcp:local", b"image: " + images["images"]["mcp_image"].encode())
             if name in ("kubernetes/base/kustomization.yaml", "kubernetes/components/tunnel/kustomization.yaml"):
                 document = json.loads(data)
                 fields = {"proton-mcp": "mcp_image", "proton-bridge": "bridge_image",
@@ -53,8 +82,8 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
     notes = [f"Stack v{version}", "", f"Source: https://github.com/{repository}/commit/{sha}", "",
              "Images (linux/amd64 for MCP and Bridge):", ""]
     notes.extend(f"- {name}: `{image}`" for name, image in images["images"].items())
-    notes.extend(["", "Manual upgrade:", "", "```sh",
-                  f"python3 deploy/compose/compose.py upgrade --release v{version}", "```", "",
+    notes.extend(["", "Verify the archive checksum and extract it into a fresh directory.",
+                  f"[Compose installation and upgrades](https://github.com/{repository}/blob/v{version}/docs/deployment-compose.md)", "",
                   "Kubernetes: copy deploy/kubernetes/example to deploy/kubernetes/local, then follow docs/deployment-kubernetes.md at this source tag.", "",
                   "Image checks and synthetic deployment tests do not establish live Proton or hosted-tunnel compatibility.", ""])
     (output / "release-notes.md").write_text("\n".join(notes))

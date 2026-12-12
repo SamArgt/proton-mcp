@@ -30,7 +30,7 @@ pub struct Config {
     pub mail: MailLimits,
     pub write: crate::mail::write::WriteConfig,
     pub index: IndexConfig,
-    // Consumed by deployment launchers/preparation and dashboard route guidance.
+    // Consumed by tunnel preparation and dashboard route guidance.
     pub deployment: toml::Table,
     pub mailbox_owner: String,
     pub reference_key_file: PathBuf,
@@ -512,6 +512,8 @@ mod tests {
         ] {
             let c: Config = toml::from_str(source).unwrap();
             assert!(!c.index.enabled && !c.observability.metrics.enabled);
+            assert_eq!(c.dashboard.origin, "http://127.0.0.1:8766");
+            assert_eq!(c.dashboard.mcp_url, "http://127.0.0.1:8765/mcp");
         }
     }
 
@@ -530,6 +532,10 @@ mod tests {
             "[bridge_helper]",
             "[static_token]",
             "[bridge]",
+            "[deployment]\nproject_name = 'other'",
+            "[deployment]\nmcp_port = 9876",
+            "[deployment]\nmcp_image = 'custom'",
+            "[deployment]\nmonitoring_network = 'shared'",
             "[deployment]\nbridge_platform = 'linux/arm64'",
             "[deployment]\ntunnel_health_listen_addr = '127.0.0.1:9'",
             "[dashboard]\npoll_interval_ms = 1",
@@ -561,7 +567,7 @@ mod tests {
 
     #[test]
     fn optional_urls_and_secret_inputs_resolve_without_internal_overrides() {
-        let c: Config = toml::from_str("auth_mode = 'static-token'\n[deployment]\nmcp_host = '::1'\nmcp_port = 9876\ndashboard_port = 9877\n[observability.traces]\nenabled = true\nendpoint = 'https://collector.example.org/v1/traces'\nbearer_token = true\ncustom_ca = true").unwrap();
+        let c: Config = toml::from_str("auth_mode = 'static-token'\n[dashboard]\nmcp_url = 'http://[::1]:9876/mcp'\norigin = 'http://127.0.0.1:9877'\n[observability.traces]\nenabled = true\nendpoint = 'https://collector.example.org/v1/traces'\nbearer_token = true\ncustom_ca = true").unwrap();
         assert_eq!(c.dashboard.origin, "http://127.0.0.1:9877");
         assert_eq!(c.dashboard.mcp_url, "http://[::1]:9876/mcp");
         assert_eq!(c.listen_addr.port(), 8765);

@@ -48,24 +48,9 @@ The trace queue is bounded per process, including spans currently exporting. Ful
 
 ## Standalone Docker Compose
 
-Choose a trusted shared Docker network, or loopback host ports for a collector running on the host. Both options work with direct/tunnel routes and every auth mode. Add these keys to the existing `[deployment]` section, then enable metrics/traces above:
+Monitoring is optional and operator-managed. The supplied Compose files publish no metrics ports and mount no telemetry credentials. Use your own Docker network or local override to connect a trusted scraper to `bridge:9464/metrics` and `dashboard:9465/metrics`. MCP shares Bridge’s network namespace. Keep these unauthenticated endpoints private.
 
-```toml
-# Existing network managed by your monitoring stack; optional.
-monitoring_network = "monitoring"
-# Optional host-agent access; zero/omitted means no port mapping.
-metrics_host = "127.0.0.1"
-mcp_metrics_port = 9464
-dashboard_metrics_port = 9465
-# Relative to this TOML; used only when trace credential files are configured.
-telemetry_secrets_directory = "private/telemetry"
-```
-
-On the shared network, scrape `bridge:9464/metrics` and `dashboard:9465/metrics`. MCP shares Bridge's network namespace. Set the trace URL to reachable collector DNS, for example `http://otel-collector:4318/v1/traces`. For multiple Proton deployments on one network, use their unique container names/discovery labels instead of ambiguous service aliases.
-
-The monitoring network is an operator trust boundary: it also reaches other wildcard-bound listeners, including the private dashboard. Join only trusted services. Without a shared network, the host agent can scrape `127.0.0.1:9464` and `127.0.0.1:9465`. Inside a container, `localhost` refers to its own network namespace; use a routable collector address, or Docker Desktop's host gateway when the collector runs on the host. The dashboard's admin network permits outbound export.
-
-The launcher binds only configured `bearer-token`/`ca.pem` files into MCP and the dashboard, read-only. Bridge and the tunnel receive no telemetry credential mounts. No ports are added to the tunnel, and the MCP application's existing listener rules remain in force.
+For authenticated traces or a custom CA, mount the configured files read-only under `/run/telemetry-secrets/` for MCP and the dashboard only.
 
 ## Kubernetes
 
@@ -115,6 +100,6 @@ No signal contains subjects, addresses, folder names, filenames, bodies, search 
 
 `cargo test --locked --test observability` runs the production service lifecycle in isolated test subprocesses with a synthetic STARTTLS peer and OTLP receivers. It checks correlation, private-data exclusion, trusted/untrusted collector TLS, file-based bearer authentication, authorization before IMAP access, scrapes before guided activation and queue saturation/collector outages. The full suite covers read-only commands, writes/receipts, cancellation, limits and index behavior.
 
-`python3 deploy/check.py` renders all six route/auth combinations with telemetry off/on on both platforms and checks secret mounts. `python3 deploy/compose/smoke.py` and `python3 deploy/kubernetes/smoke.py` use disposable resources and synthetic mail for real scrapes, exports and collector outages. Bridge wrapper acceptance remains `python3 deploy/bridge/check.py`. Real Proton and hosted-tunnel acceptance require a separately provisioned test deployment.
+`python3 deploy/check.py` checks the Compose and Kubernetes configurations and their secret mounts. Rust tests verify all six application route/auth combinations. `python3 deploy/tests/compose_smoke.py` and `python3 deploy/kubernetes/smoke.py` supply their own disposable monitoring infrastructure and synthetic mail to test scrapes, exports and collector outages. Bridge wrapper acceptance remains `python3 deploy/bridge/check.py`. Real Proton and hosted-tunnel acceptance require a separately provisioned test deployment.
 
 [Documentation index](README.md) · [Compose](deployment-compose.md) · [Kubernetes](deployment-kubernetes.md)

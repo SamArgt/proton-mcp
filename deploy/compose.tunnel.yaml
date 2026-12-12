@@ -1,0 +1,67 @@
+# Use with compose.yaml when deployment.route is "tunnel".
+services:
+  bridge:
+    ports: !reset []
+
+  prepare-tunnel:
+    image: proton-mcp:local
+    pull_policy: never
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: [prepare-tunnel, --config, /run/mcp-config.toml, --output-dir, /run/tunnel-generated]
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /run/mcp-config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - guided-keys:/etc/proton-mcp
+      - tunnel-generated:/run/tunnel-generated
+
+  proton-mcp:
+    depends_on:
+      prepare-tunnel:
+        condition: service_completed_successfully
+
+  tunnel-client:
+    image: ghcr.io/openai/tunnel-client:v0.0.22@sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9
+    network_mode: service:bridge
+    depends_on:
+      proton-mcp:
+        condition: service_started
+      prepare-tunnel:
+        condition: service_completed_successfully
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp:size=32m]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        trap 'exit 0' TERM INT
+        url=$$(cat /run/tunnel-generated/health-url)
+        until wget -q -T 2 -O /dev/null "$$url"; do
+          sleep 2 & wait $$!
+        done
+        exec /usr/bin/tunnel-client run --config /run/tunnel-generated/config.yaml
+    volumes:
+      - type: volume
+        source: tunnel-generated
+        target: /run/tunnel-generated
+        read_only: true
+        volume:
+          nocopy: true
+      - type: bind
+        source: ./private/tunnel/runtime-key
+        target: /run/tunnel-secrets/runtime-key
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  tunnel-generated: {}

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Check repository links/JSON and all six Compose variants without launching them."""
+"""Check repository links, examples, native Compose and release bundles without launching them."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import copy
-import unittest
+import tarfile
+import tempfile
 try:
     import tomllib
     import yaml  # Available to the Kubernetes checker in the same interpreter.
 except ImportError:
     os.execvp("uv", ["uv", "--cache-dir", "/tmp/proton-mcp-uv-cache", "run", "--python", "3.13", "--with", "PyYAML==6.0.3", "python", *sys.argv])
-sys.path.insert(0, str(Path(__file__).resolve().parent / "compose"))
-import compose
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+import package_release
 from urllib.parse import unquote, urlsplit
 
 
@@ -76,123 +77,152 @@ def check_development_tools():
     print("Checked npm development-tool manifest and lockfile metadata consistency.")
 
 
-def check_compose():
-    example = ROOT / "tests/fixtures/operator-config.toml"
-    original = tomllib.loads(example.read_text())
-    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
-    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+def render_compose(root, route):
+    files = ["compose.yaml"]
+    if route == "tunnel":
+        files.append("compose.tunnel.yaml")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    command = ["docker", "compose", "--env-file", os.devnull]
+    for name in files:
+        command.extend(["-f", name])
+    return json.loads(subprocess.check_output([*command, "config", "--format", "json"], cwd=root, env=env))
+
+
+def check_compose(root, images=None):
+    # Auth is read by the services from the mounted file. Render each installation
+    # in isolation and ensure no choice changes Docker exposure or secret mounts.
+    with tempfile.TemporaryDirectory() as directory:
+        installation = Path(directory).resolve() / "deploy"
+        installation.mkdir()
+        for name in package_release.BUNDLE_FILES:
+            if name.startswith("compose.") or name == "release.json":
+                (installation / name).write_bytes((root / name).read_bytes())
+        check_installation(installation, images)
+
+
+def check_installation(root, images):
+    fixture = (ROOT / "tests/fixtures/operator-config.toml").read_text()
+    pin = json.loads((root / "release.json").read_text())["tunnel_image"]
     for route in ("direct", "tunnel"):
-        for mode in ("oauth", "static-token", "none"):
-            config = copy.deepcopy(original)
-            config["auth_mode"] = mode
-            config["deployment"]["route"] = route
-            document = compose.render(config, example)
-            result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", "-", "config", "--format", "json"],
-                input=compose.compose_json(document), cwd=ROOT / "deploy", env=env,
-                check=True, capture_output=True, text=True)
-            rendered = json.loads(result.stdout)
-            services = rendered["services"]
-            assert set(services) == ({"bridge", "proton-mcp", "dashboard"} if route == "direct" else
-                                     {"bridge", "proton-mcp", "dashboard", "tunnel-client"})
-            assert set(rendered["volumes"]) == {"bridge-home", "dashboard-control", "guided-mail", "guided-keys", "dashboard-token", "mail-index", "index-status", "send-receipts"}
-            bridge, mcp, ui = services["bridge"], services["proton-mcp"], services["dashboard"]
-            assert ui["image"] == mcp["image"]
-            assert ui["command"] == ["dashboard", "--config", "/run/mcp-config.toml"] and ui["read_only"]
-            assert set(ui["networks"]) == {"admin"} and not ui.get("depends_on")
-            assert [(p["host_ip"], p["target"], str(p["published"])) for p in ui["ports"]] == [("127.0.0.1", 8766, "8766")]
-            assert all(v.get("read_only") for v in ui["volumes"])
-            assert {v["target"] for v in ui["volumes"]} == {"/run/mcp-config.toml", "/run/bridge-control", "/run/dashboard-token", "/run/index-status"}
-            assert bridge["command"] == ["--dashboard"] and "10001" in bridge["group_add"]
-            assert bridge["platform"] == "linux/amd64"
-            assert "platform" not in mcp and "platform" not in ui
-            if route == "tunnel":
-                assert "platform" not in services["tunnel-client"]
-            assert Path(bridge["build"]["context"]) == ROOT / "deploy/bridge"
-            assert Path(mcp["build"]["context"]) == ROOT
-            assert mcp["network_mode"] == "service:bridge" and not mcp.get("ports")
-            assert mcp["command"] == ["serve", "--config", "/run/mcp-config.toml"]
-            mounts = {v["target"]: v for v in mcp["volumes"]}
-            assert not mounts["/var/lib/proton-mcp/index"].get("read_only")
-            assert mounts["/run/guided-mail"]["read_only"]
-            assert not mounts["/var/lib/proton-mcp/sends"].get("read_only")
-            assert all("/var/lib/proton-mcp/sends" not in {v["target"] for v in service["volumes"]} for name, service in services.items() if name != "proton-mcp")
-            assert set(bridge["networks"]) == {"default"}
-            assert not any(service.get("environment") or service.get("env_file") for service in services.values())
-            assert all("/var/lib/proton-mcp/index" not in {v["target"] for v in service["volumes"]}
-                       for name, service in services.items() if name != "proton-mcp")
-            if route == "direct":
-                port, = bridge["ports"]
-                assert (port["host_ip"], port["target"], str(port["published"])) == ("127.0.0.1", 8765, "8765")
-            else:
-                assert not bridge.get("ports")
-                tunnel = services["tunnel-client"]
-                assert not tunnel.get("ports") and tunnel["network_mode"] == "service:bridge"
-                assert [v["target"] for v in tunnel["volumes"]] == ["/run/tunnel-secrets"]
-                assert all(v.get("read_only") for v in tunnel["volumes"])
-                command = tunnel["command"]
-                assert "--mcp.server-url=http://127.0.0.1:8765/mcp" in command
-                assert "--mcp.oauth-discovery=" + ("auto" if mode == "oauth" else "disabled") in command
-                assert any(v.startswith("--mcp.extra-headers=") for v in command) == (mode == "static-token")
-                assert any(v.startswith("--mcp.oauth-trusted-origin=") for v in command) == (mode == "oauth")
-            print(f"Checked {route} + {mode}: TOML settings, dashboard, listener, networks, ports and credential mounts.")
-            monitored = copy.deepcopy(config)
-            monitored["deployment"].update(monitoring_network="synthetic-monitoring", mcp_metrics_port=9464, dashboard_metrics_port=9465)
-            monitored["observability"]["metrics"]["enabled"] = True
-            monitored["observability"]["traces"].update(enabled=True, endpoint="https://collector.example.invalid/v1/traces",
-                bearer_token=True, custom_ca=True)
-            document = compose.render(monitored, example)
-            rendered = json.loads(subprocess.check_output(["docker", "compose", "--env-file", os.devnull, "-f", "-", "config", "--format", "json"],
-                input=compose.compose_json(document), cwd=ROOT / "deploy", env=env, text=True))
-            monitored_services = rendered["services"]
-            assert set(monitored_services) == set(services), "monitoring must not add collectors/backends"
-            assert rendered["networks"]["monitoring"]["external"]
-            for name in ("bridge", "dashboard"):
-                assert "monitoring" in monitored_services[name]["networks"]
-                assert all(p["host_ip"] == "127.0.0.1" for p in monitored_services[name]["ports"])
-            assert monitored_services["proton-mcp"]["network_mode"] == "service:bridge"
-            assert any(p["target"] == 9464 for p in monitored_services["bridge"]["ports"])
-            assert any(p["target"] == 9465 for p in monitored_services["dashboard"]["ports"])
-            for name, service in monitored_services.items():
-                mounts = [v for v in service["volumes"] if v["target"].startswith("/run/telemetry-secrets/")]
-                assert len(mounts) == (2 if name in ("proton-mcp", "dashboard") else 0)
-                assert all(v.get("read_only") for v in mounts)
-            print(f"Checked monitored {route} + {mode}: private scrapes, shared network and exporter-only secrets.")
-    # External bindings remain configurable; container listeners are derived.
-    minimal = tomllib.loads((ROOT / "deploy/config.example.toml").read_text())
-    document = compose.render(minimal, example)
-    assert document["services"]["bridge"]["ports"][0]["target"] == 8765
-    modified = copy.deepcopy(minimal)
-    modified["deployment"].update(mcp_host="::1", mcp_port=9876, dashboard_port=9877)
-    document = compose.render(modified, example)
-    assert document["services"]["bridge"]["ports"][0] == {"host_ip": "::1", "published": "9876", "target": 8765}
-    for key, value in (("listen_addr", "0.0.0.0:9999"), ("reference_key_file", "/tmp/key"), ("mail", {})):
-        invalid = copy.deepcopy(minimal)
-        invalid[key] = value
-        try:
-            compose.render(invalid, example)
-            raise AssertionError("internal parameter accepted")
-        except ValueError:
-            pass
-    for path in ("/var/lib/proton-mcp/custom-sends", "/run/index-status", "/etc/proton-mcp", "relative-sends"):
-        modified = copy.deepcopy(original)
-        modified["write"]["permissions"]["send"] = True
-        modified["write"]["receipt_directory"] = path
-        try:
-            compose.render(modified, example)
-            raise AssertionError("receipt path outside its dedicated volume accepted")
-        except ValueError:
-            pass
-    modified = copy.deepcopy(original)
-    del modified["write"]
-    compose.render(modified, example)  # Omitted settings use the server's default receipt path.
-    for settings in ({"metrics_host": "0.0.0.0"}, {"mcp_metrics_port": 9464}, {"monitoring_network": "invalid network"}):
-        invalid = copy.deepcopy(original)
-        invalid["deployment"].update(settings)
-        try:
-            compose.render(invalid, example)
-            raise AssertionError("unsafe/disabled metrics configuration accepted")
-        except ValueError:
-            pass
+        models = []
+        for mode in ("static-token", "oauth", "none"):
+            text = fixture.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
+            text = text.replace('route = "direct"', f'route = "{route}"')
+            (root / "config.toml").write_text(text)
+            config = tomllib.loads(text)
+            assert config["auth_mode"] == mode and config["deployment"]["route"] == route
+            models.append(render_compose(root, route))
+        model = models[0]
+        assert all(other == model for other in models)
+        assert model["name"] == "proton-mcp"
+        services = model["services"]
+        tunnel = route == "tunnel"
+        assert set(services) == {"bridge", "proton-mcp", "dashboard"} | (
+            {"prepare-tunnel", "tunnel-client"} if tunnel else set())
+        bridge, mcp, ui = services["bridge"], services["proton-mcp"], services["dashboard"]
+        assert bridge["platform"] == "linux/amd64" and "10001" in bridge["group_add"]
+        assert bridge["command"] == ["--dashboard"]
+        assert mcp["network_mode"] == "service:bridge"
+        assert mcp["command"] == ["serve", "--config", "/run/mcp-config.toml"]
+        assert ui["command"] == ["dashboard", "--config", "/run/mcp-config.toml"]
+        assert not ui.get("depends_on")
+        assert set(bridge["networks"]) == {"default"}
+        assert set(ui["networks"]) == {"admin"}
+        ports = {(name, p["host_ip"], int(p["published"]), p["target"])
+                 for name, service in services.items() for p in service.get("ports", [])}
+        expected = [("dashboard", 8766)]
+        if not tunnel:
+            expected.append(("bridge", 8765))
+        assert ports == {(name, "127.0.0.1", port, port) for name, port in expected}
+        config = str(root / "config.toml")
+        mounts = {
+            "bridge": {config, "bridge-home", "dashboard-control", "guided-mail"},
+            "dashboard": {config, "dashboard-control", "dashboard-token", "index-status"},
+            "proton-mcp": {config, "guided-keys", "dashboard-token", "guided-mail", "send-receipts",
+                           "mail-index", "index-status"},
+        }
+        if tunnel:
+            mounts["prepare-tunnel"] = {config, "guided-keys", "tunnel-generated"}
+            mounts["tunnel-client"] = {"tunnel-generated", str(root / "private/tunnel/runtime-key")}
+            prep, client = services["prepare-tunnel"], services["tunnel-client"]
+            assert prep["network_mode"] == "none" and prep["command"][0] == "prepare-tunnel"
+            assert client["network_mode"] == "service:bridge" and client["image"] == pin
+            assert client["user"] == "10001:10001"
+            assert "exec /usr/bin/tunnel-client run" in client["command"][-1]
+            for service in (mcp, client):
+                assert service["depends_on"]["prepare-tunnel"]["condition"] == "service_completed_successfully"
+        targets = {
+            "bridge-home": "/home/bridge", "guided-mail": "/run/guided-mail",
+            "guided-keys": "/etc/proton-mcp", "dashboard-control": "/run/bridge-control",
+            "dashboard-token": "/run/dashboard-token", "index-status": "/run/index-status",
+            "send-receipts": "/var/lib/proton-mcp/sends", "mail-index": "/var/lib/proton-mcp/index",
+        }
+        if tunnel:
+            targets["tunnel-generated"] = "/run/tunnel-generated"
+        assert set(model["volumes"]) == set(targets)
+        assert all(v["name"] == "proton-mcp_" + key for key, v in model["volumes"].items())
+        for name, service in services.items():
+            assert not service.get("environment") and not service.get("env_file")
+            assert {m["source"] for m in service["volumes"]} == mounts[name]
+            for mount in service["volumes"]:
+                readonly = (mount["type"] == "bind" or name in ("dashboard", "tunnel-client")
+                            or (name == "proton-mcp" and mount["source"] == "guided-mail"))
+                assert bool(mount.get("read_only")) == readonly
+                if mount["type"] == "bind":
+                    assert not mount.get("bind", {}).get("create_host_path")
+                else:
+                    assert mount["target"] == targets[mount["source"]]
+                if mount["source"] == config:
+                    assert mount["target"] == "/run/mcp-config.toml"
+            if name != "bridge":
+                assert "platform" not in service and service["read_only"]
+                assert service["cap_drop"] == ["ALL"] and "no-new-privileges:true" in service["security_opt"]
+            if images:
+                field = {"bridge": "bridge_image", "tunnel-client": "tunnel_image"}.get(name, "mcp_image")
+                assert service["image"] == images[field] and "build" not in service
+        if not images:
+            assert Path(bridge["build"]["context"]) == root / "bridge"
+            assert Path(mcp["build"]["context"]) == root.parent
+            assert bridge["image"] == "proton-bridge:local"
+            assert all(services[name]["image"] == "proton-mcp:local" for name in services.keys() - {"bridge", "tunnel-client"})
+        print(f"Checked Compose {route} with all three auth modes, release={bool(images)}.")
+
+
+def check_release():
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory).resolve()
+        package_release.package("0.2.0", "Example/proton-mcp", "c" * 40,
+                                "sha256:" + "a" * 64, "sha256:" + "b" * 64, output)
+        archive = output / package_release.ASSET
+        checksum = (output / (archive.name + ".sha256")).read_text().split()[0]
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
+        with tarfile.open(archive) as tar:
+            assert set(tar.getnames()) == {"deploy/" + name for name in package_release.BUNDLE_FILES}
+            assert all(m.isfile() and "/private/" not in m.name and "/local/" not in m.name
+                       and m.name != "deploy/config.toml" for m in tar)
+            tar.extractall(output, filter="data")
+        root = output / "deploy"
+        images = json.loads((root / "images.json").read_text())["images"]
+        assert all("@sha256:" in image for image in images.values())
+        assert {file.name for file in root.glob("compose*.yaml")} == {"compose.yaml", "compose.tunnel.yaml"}
+        check_compose(root, images)
+        example = root / "kubernetes/example"
+        with (example / "kustomization.yaml").open("a") as file:
+            file.write("\ncomponents:\n  - ../components/tunnel\n  - ../components/monitoring\npatches:\n  - path: telemetry-secrets.example.yaml\n")
+        rendered = subprocess.check_output(["kubectl", "kustomize", str(example)], text=True)
+        assert "name: proton-mcp-metrics" in rendered and "secretName: proton-mcp-telemetry" in rendered
+        assert set(re.findall(r"^\s*image: (.+)$", rendered, re.M)) == set(images.values())
+
+        # A local version change must also update init containers and the dashboard.
+        with (example / "kustomization.yaml").open("a") as file:
+            file.write("images:\n")
+            for component in ("proton-mcp", "proton-bridge"):
+                file.write(f"  - name: ghcr.io/example/proton-mcp/{component}\n    newTag: 0.2.1\n")
+        updated = subprocess.check_output(["kubectl", "kustomize", str(example)], text=True)
+        assert set(re.findall(r"^\s*image: (.+)$", updated, re.M)) == {
+            "ghcr.io/example/proton-mcp/proton-mcp:0.2.1",
+            "ghcr.io/example/proton-mcp/proton-bridge:0.2.1", images["tunnel_image"]}
+
 
 
 def check_environment_templates():
@@ -207,11 +237,9 @@ def check_environment_templates():
 if __name__ == "__main__":
     check_documents()
     check_development_tools()
-    check_compose()
+    check_compose(ROOT / "deploy")
+    check_release()
     check_environment_templates()
     subprocess.run([sys.executable, str(ROOT / "deploy/kubernetes/check.py")], check=True)
     subprocess.run([sys.executable, "-m", "unittest", "discover", "-s",
                     str(ROOT / "deploy/kubernetes/tests"), "-p", "test_*.py"], check=True)
-    suite = unittest.defaultTestLoader.discover(str(ROOT / "deploy/compose"), pattern="test_*.py")
-    if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
-        sys.exit(1)

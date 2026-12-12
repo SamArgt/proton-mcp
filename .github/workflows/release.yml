@@ -15,11 +15,10 @@ on:
       - deploy/bridge/entrypoint.sh
       - deploy/bridge/guided/**
       - deploy/release.json
-      - deploy/compose/compose.py
-      - deploy/compose/upgrade.py
+      - deploy/compose.yaml
+      - deploy/compose.tunnel.yaml
       - deploy/config.example.toml
       - deploy/config.standalone.toml
-      - deploy/configuration.py
       - deploy/kubernetes/**
       - .github/workflows/release.yml
       - .github/actions/build-image/**

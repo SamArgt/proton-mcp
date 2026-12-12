@@ -4,7 +4,7 @@ Choose the platform, start the deployment and open the private account dashboard
 
 | Platform | Start here | Operator workflow |
 |---|---|---|
-| Docker Compose | [Docker guide](deployment-compose.md#quickstart) | Edit `deploy/config.toml` and run `python3 deploy/compose/compose.py up -d`. |
+| Docker Compose | [Docker guide](deployment-compose.md#quickstart) | From `deploy/`, copy the example TOML, build or pull the images and run `docker compose up -d` for direct access. |
 | Kubernetes | [Kubernetes guide](deployment-kubernetes.md#quickstart) | Copy the Kustomize example, edit its TOML and run `kubectl apply -k`. |
 
 A paid Proton Mail account is required. Bridge runs on Linux amd64. One installation serves one account; normal upgrades preserve the Bridge session, persistent keys and send receipts. Indexing and mail writes default off.
@@ -15,8 +15,8 @@ Direct and tunnel routes both support static-token, OAuth and no-auth. No-auth g
 
 ## Operations and acceptance
 
-- Upgrades: [Docker](deployment-compose.md#manual-upgrades) · [Kubernetes](deployment-kubernetes.md#upgrades)
-- Backups and recovery: [Docker](deployment-compose.md#recovery-and-backups) · [Kubernetes](deployment-kubernetes.md#recovery-and-backups)
+- Upgrades: [Docker](deployment-compose.md#upgrades) · [Kubernetes](deployment-kubernetes.md#upgrades)
+- Persistent state: [Docker](deployment-compose.md#persistent-state) · [Kubernetes](deployment-kubernetes.md#persistent-state)
 - Provisioned test-account acceptance: [Docker](deployment-compose.md#cold-restart-test) · [Kubernetes](deployment-kubernetes.md#cold-restart-test)
 - Configuration: [operator settings and standalone operation](configuration.md)
 

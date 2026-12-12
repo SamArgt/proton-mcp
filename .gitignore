@@ -21,8 +21,8 @@ __pycache__/
 # Operator TOML configuration.
 /deploy/config.toml
 
-# Downloaded deployment releases and generated release manifest.
-.*.releases/
+# Local Compose customizations and generated release manifest.
+/deploy/compose.override.yaml
 /deploy/images.json
 
 # Operator Kubernetes installation (including any local secret files).

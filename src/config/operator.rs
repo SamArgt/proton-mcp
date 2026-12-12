@@ -29,42 +29,16 @@ pub(super) struct Settings {
 #[serde(default, deny_unknown_fields)]
 struct Deployment {
     route: String,
-    project_name: String,
-    mcp_image: Option<String>,
-    bridge_image: Option<String>,
-    tunnel_image: Option<String>,
-    dashboard_host: String,
-    dashboard_port: u16,
-    mcp_host: String,
-    mcp_port: u16,
     tunnel_id: Option<String>,
-    tunnel_secrets_directory: PathBuf,
     oauth_trusted_origins: Option<String>,
-    monitoring_network: Option<String>,
-    metrics_host: String,
-    mcp_metrics_port: u16,
-    dashboard_metrics_port: u16,
     telemetry_secrets_directory: PathBuf,
 }
 impl Default for Deployment {
     fn default() -> Self {
         Self {
             route: "direct".into(),
-            project_name: "proton-mcp".into(),
-            mcp_image: None,
-            bridge_image: None,
-            tunnel_image: None,
-            dashboard_host: "127.0.0.1".into(),
-            dashboard_port: 8766,
-            mcp_host: "127.0.0.1".into(),
-            mcp_port: 8765,
             tunnel_id: None,
-            tunnel_secrets_directory: "private/tunnel".into(),
             oauth_trusted_origins: None,
-            monitoring_network: None,
-            metrics_host: "127.0.0.1".into(),
-            mcp_metrics_port: 0,
-            dashboard_metrics_port: 0,
             telemetry_secrets_directory: "private/telemetry".into(),
         }
     }
@@ -138,15 +112,6 @@ struct Standalone {
     sender: Option<String>,
 }
 
-fn local_url(host: &str, port: u16, path: &str) -> String {
-    let host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.into()
-    };
-    format!("http://{host}:{port}{path}")
-}
-
 impl TryFrom<Settings> for Config {
     type Error = String;
 
@@ -154,17 +119,6 @@ impl TryFrom<Settings> for Config {
         let d = &settings.deployment;
         if !matches!(d.route.as_str(), "direct" | "tunnel") {
             return Err("deployment.route must be direct or tunnel".into());
-        }
-        for host in [&d.mcp_host, &d.dashboard_host, &d.metrics_host] {
-            if !host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-            {
-                return Err("deployment host bindings must use loopback".into());
-            }
-        }
-        if d.mcp_port == 0 || d.dashboard_port == 0 || d.mcp_port == d.dashboard_port {
-            return Err("deployment requires distinct nonzero host ports".into());
         }
         if d.route == "tunnel" {
             let id = d.tunnel_id.as_deref().unwrap_or_default();
@@ -192,18 +146,16 @@ impl TryFrom<Settings> for Config {
             .clone();
         // Internal consumers receive resolved values; these are not TOML options.
         deployment.insert("tunnel_health_listen_addr".into(), "127.0.0.1:8080".into());
-        let dashboard = DashboardConfig {
+        let mut dashboard = DashboardConfig {
             listen_addr: "0.0.0.0:8766".parse().unwrap(),
-            origin: settings
-                .dashboard
-                .origin
-                .unwrap_or_else(|| local_url(&d.dashboard_host, d.dashboard_port, "")),
-            mcp_url: settings
-                .dashboard
-                .mcp_url
-                .unwrap_or_else(|| local_url(&d.mcp_host, d.mcp_port, "/mcp")),
             ..DashboardConfig::default()
         };
+        if let Some(origin) = settings.dashboard.origin {
+            dashboard.origin = origin;
+        }
+        if let Some(url) = settings.dashboard.mcp_url {
+            dashboard.mcp_url = url;
+        }
         let mut config = Self {
             auth_mode: settings.auth_mode,
             listen_addr: if d.route == "tunnel" {

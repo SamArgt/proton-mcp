@@ -4,6 +4,8 @@ Configuration describes operator choices. The application owns internal listener
 
 Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Optional sections and values are commented out; uncomment the section header and the keys you need. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
 
+For [Docker Compose](deployment-compose.md#compose-files), set the project name, published ports, images, mounts and networks in YAML. The services read application settings from TOML at startup. Select the tunnel override when using the tunnel route.
+
 ## Setup choices
 
 | Settings | When to configure |
@@ -13,7 +15,7 @@ Start with [the Compose example](../deploy/config.example.toml) or [the Kubernet
 | `deployment.tunnel_id` | Required for a tunnel. Supply its runtime key separately. |
 | `oauth.issuer`, `oauth.subject`, `oauth.resource` | Required for OAuth: authorization server, authorized subject and exact resource audience. |
 | `deployment.oauth_trusted_origins` | Required for OAuth through a tunnel; newline-separated trusted discovery origins. |
-| `dashboard.origin`, `dashboard.mcp_url` | External URLs when using a private proxy. Local URLs derive from host mappings if omitted. |
+| `dashboard.origin`, `dashboard.mcp_url` | Set these URLs for custom host ports or a private proxy. Defaults are `http://127.0.0.1:8766` and `http://127.0.0.1:8765/mcp`. |
 | `allowed_hosts`, `allowed_origins` | Explicit MCP host and browser-origin allowlists. Defaults accept local hosts and no browser origins. Origin entries require an explicit port. |
 | `write.permissions.write`, `.read_state`, `.send` | Independent authorization choices, all off by default. No-auth cannot enable them. |
 
@@ -23,24 +25,16 @@ Start with [the Compose example](../deploy/config.example.toml) or [the Kubernet
 
 | Settings | Defaults and purpose |
 |---|---|
-| `deployment.project_name` | `proton-mcp`; identifies the Compose installation and its volumes. Keep stable for an existing installation. |
-| `deployment.mcp_host`, `.dashboard_host` | `127.0.0.1`; host bindings must remain loopback. |
-| `deployment.mcp_port`, `.dashboard_port` | `8765`, `8766`; change host ports to avoid collisions. Internal ports stay fixed. |
-| `deployment.mcp_image`, `.bridge_image`, `.tunnel_image` | Omit for release pins, or local development tags in a source checkout. |
-| `deployment.tunnel_secrets_directory` | `private/tunnel`, relative to the Compose config file. Contains `runtime-key` and, for static-token tunneling, `mcp-authorization`. |
 | `index.enabled` | `false`; opt in to persistent encrypted full-text indexing. |
 | `index.max_database_bytes` | 1 GiB for the main database; reserve extra journal space. |
 | `index.rebuild_generation` | `0`; increment for an explicit cache rebuild, never decrease. |
 | `write.max_receipts` | 10,000; reaching capacity blocks new sends without deleting existing receipts. |
 | `write.writes_per_minute`, `.sends_per_minute` | 60 and 10; process-local activity limits. |
 | `observability.metrics.enabled` | `false`; enable private metrics. |
-| `deployment.monitoring_network` | Optional external Compose network for a trusted scraper. |
-| `deployment.metrics_host` | `127.0.0.1`; optional host-agent publishing remains loopback. |
-| `deployment.mcp_metrics_port`, `.dashboard_metrics_port` | `0` (not published); optional host ports for metrics. |
 | `observability.traces.enabled`, `.endpoint` | Disabled; enabling requires the full OTLP HTTP/protobuf signal URL. |
 | `observability.traces.sample_ratio` | `1.0`; control trace volume. |
 | `observability.traces.bearer_token`, `.custom_ca` | `false`; enable loading `bearer-token` and/or `ca.pem` from telemetry secrets. Bearer authentication requires HTTPS. |
-| `deployment.telemetry_secrets_directory` | `private/telemetry`, relative to the Compose config; native processes resolve relative paths from their working directory. |
+| `deployment.telemetry_secrets_directory` | Native process only. Defaults to `private/telemetry` relative to the working directory. Managed deployments mount credentials at `/run/telemetry-secrets`. |
 
 Kubernetes images, namespace, storage class, PVC sizes, resources and Secret mounts remain installation-overlay settings. Its tunnel and monitoring components must match the selected application features. See [Kubernetes deployment](deployment-kubernetes.md).
 
@@ -68,6 +62,6 @@ Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own 
 
 The native listener defaults to `127.0.0.1:8765`; `standalone.listen_addr` can select another interface or port. Standalone operation uses the direct route. It does not support indexing because there is no helper-published authoritative Proton account binding. If enabling writes, supply `standalone.sender` and, if different from the default, `standalone.smtp_address` (loopback STARTTLS, default port 1025).
 
-Run `proton-mcp serve --config /absolute/path/config.toml`. MCP generates missing keys under `state_directory/keys/` and reuses them on restart; retrieve `keys/mcp-token` through your local secret-management workflow. Send receipts live under `state_directory/sends/`. Back up both keys and receipts. No dashboard token copy is published. Native metrics bind loopback on the fixed metrics ports. Optional trace credentials use the configured telemetry secrets directory with the same fixed filenames.
+Run `proton-mcp serve --config /absolute/path/config.toml`. MCP generates missing keys under `state_directory/keys/` and reuses them on restart; retrieve `keys/mcp-token` through your local secret-management workflow. Send receipts live under `state_directory/sends/`. Keep the state directory across upgrades. No dashboard token copy is published. Native metrics bind loopback on the fixed metrics ports. Optional trace credentials use the configured telemetry secrets directory with the same fixed filenames.
 
 [Documentation index](README.md) · [Authentication](authentication.md) · [Search index](search-index.md)

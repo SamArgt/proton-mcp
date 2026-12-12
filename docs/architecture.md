@@ -86,7 +86,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 
 Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged.
 
-Indexed search snapshots expire on restart, so clients must repeat those searches. Backup procedures: [Compose](deployment-compose.md#recovery-and-backups) · [Kubernetes](deployment-kubernetes.md#recovery-and-backups).
+Indexed search snapshots expire on restart, so clients must repeat those searches. See [Compose volumes](deployment-compose.md#persistent-state) and [Kubernetes PVCs](deployment-kubernetes.md#persistent-state) for persistent state.
 
 ## Full-text index
 

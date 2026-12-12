@@ -87,7 +87,7 @@ Kustomize generates a ConfigMap from TOML and mounts it read-only into Bridge, M
 
 The tunnel preparation init container reads the same TOML and persistent MCP token, then writes native tunnel configuration and, for static-token, a derived bearer header to a separate `emptyDir`. The runtime-key Secret is mounted only by the running tunnel. The tunnel never mounts MCP keys, receipts, Bridge state or indexed mail; the dashboard gets only its read-only socket, token and progress mounts.
 
-Both application images and the tunnel pin come from the same stack release as Compose. See the [logical architecture](architecture.md#runtime-architecture) for component responsibilities, [Services and exposure](#services-and-operator-managed-exposure) for listener details and [recovery and backups](#recovery-and-backups) for PVC ownership.
+Both application images and the tunnel pin come from the same stack release as Compose. See the [logical architecture](architecture.md#runtime-architecture) for component responsibilities, [Services and exposure](#services-and-operator-managed-exposure) for listener details and [persistent state](#persistent-state) for PVC ownership.
 
 ## Configure the installation
 
@@ -194,13 +194,27 @@ Enable indexing with `[index].enabled = true`, then apply the local Kustomizatio
 
 ## Upgrades
 
-Download and verify the new complete release archive, then extract it into a new directory. Copy your previous `deploy/kubernetes/local/` into the new bundle's same relative location. Keep local patches separate from release-owned `base/` and `components/` files. From the new bundle root, run `kubectl diff -k deploy/kubernetes/local`, apply, and check the rollout/dashboard. Explicit image overrides remain operator-owned; otherwise both images and the tunnel pin advance together.
+Set the new MCP and Bridge versions in the `images` section of `deploy/kubernetes/local/kustomization.yaml`, then apply the change.
 
-Failed startup leaves PVCs in place. Inspect logs and correct the selected configuration or images. There is no automatic data rollback. An earlier image may require a compatible Bridge backup; an incompatible disposable index requires an explicit rebuild. Preserve the persistent keys and send receipts.
+```sh
+kubectl apply -k deploy/kubernetes/local
+```
 
-For Flux or Argo CD, vendor the verified release's `base/` and `components/` with an installation overlay at the same relative depth as `example/`. Commit nonsecret configuration and patches only. Reconcile a complete release as a unit. Namespace and external Secret lifecycle must remain separate from application pruning. PVCs created by the StatefulSet retain their default independent lifetime.
+For example, use the image names from your release without tags or digests in `name`. The MCP override also updates the dashboard and tunnel initializer.
 
-## Recovery and backups
+```yaml
+images:
+  - name: ghcr.io/example/proton-mcp/proton-mcp
+    newTag: "0.2.1"
+  - name: ghcr.io/example/proton-mcp/proton-bridge
+    newTag: "0.2.1"
+```
+
+For digest pinning, set each entry’s `digest` to the matching `sha256:…` from the new release’s `images.json`. If the upstream tunnel image changes, update its entry the same way.
+
+## Persistent state
+
+Keep the namespace and StatefulSet name unchanged. Kubernetes reuses the PVCs when the Pod rolls out.
 
 | PVC name in the default installation | Contents | Initial request |
 |---|---|---|
@@ -209,9 +223,7 @@ For Flux or Argo CD, vendor the verified release's `base/` and `components/` wit
 | `send-receipts-proton-mcp-0` | Durable pending/completed send outcomes | 1Gi |
 | `mail-index-proton-mcp-0` | Rebuildable encrypted search cache | 2Gi |
 
-Stop before backups: `kubectl -n proton-mcp scale statefulset/proton-mcp --replicas=0`, then wait for `kubectl -n proton-mcp wait --for=delete pod/proton-mcp-0 --timeout=180s`. Use your storage provider's snapshot/backup tooling. Restore the complete Bridge state and keys, and restore send receipts with their matching reference key/account. Each PVC contains a private `data/` directory; preserve ownership and modes, including UID 10001 and mode 0700 for receipts and 0600 for receipt files. Bridge data belongs to UID 10002. Save TOML and tunnel credentials separately.
-
-Restart with `kubectl -n proton-mcp scale statefulset/proton-mcp --replicas=1`. Shared mailbox settings, dashboard token copy and index status are disposable and regenerated. A restarted bound Bridge account republishes its mailbox settings automatically. Normal restart must not require another Proton login.
+Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys and [send receipts](mail-writes.md#sending-and-durable-receipts).
 
 ### Rebuild the index
 
@@ -227,7 +239,7 @@ Kustomize's changed ConfigMap name updates the Pod template. MCP rebuilds the de
 
 For a storage-full condition, increase `index.max_database_bytes` and ensure sufficient PVC/filesystem capacity, then apply the configuration. Keep the generation unchanged: no rebuild is needed. The dashboard shows allocated bytes, the configured limit and recovery guidance.
 
-The offline maintenance alternative remains available. Stop the StatefulSet as above. Create a temporary maintenance Pod using the same MCP image and configuration, mounting only `mail-index-proton-mcp-0` at `/var/lib/proton-mcp/index` with `subPath: data` and the generated ConfigMap at `/run/config`. Run as UID/GID 10001 with command `proton-mcp index-rebuild --config /run/config/config.toml`, `restartPolicy: Never`, and the same amd64 node selector. The command only removes the derived database and its SQLite sidecars; it does not need the key, Bridge or receipt volumes. Wait for successful completion, delete the maintenance Pod, then scale the StatefulSet to one. See [index recovery](search-index.md#recovery).
+See [index recovery](search-index.md#recovery) for offline maintenance.
 
 ### Uninstall without deleting state
 

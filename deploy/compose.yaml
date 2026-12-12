@@ -1,0 +1,86 @@
+# Direct route with default host ports. Copy config.example.toml to config.toml.
+# For tunnels or custom Docker settings see docs/deployment-compose.md.
+name: proton-mcp
+
+x-config: &config
+  type: bind
+  source: ./config.toml
+  target: /run/mcp-config.toml
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  bridge:
+    image: proton-bridge:local
+    build: ./bridge
+    platform: linux/amd64
+    command: ["--dashboard"]
+    group_add: ["10001"]
+    restart: unless-stopped
+    # MCP shares this network namespace. Keep IMAP and SMTP private.
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - *config
+      - bridge-home:/home/bridge
+      - dashboard-control:/run/bridge-control
+      - guided-mail:/run/guided-mail
+
+  proton-mcp:
+    <<: *hardened
+    image: proton-mcp:local
+    build: ..
+    network_mode: service:bridge
+    command: [serve, --config, /run/mcp-config.toml]
+    volumes:
+      - *config
+      - guided-keys:/etc/proton-mcp
+      - dashboard-token:/run/dashboard-token
+      - type: volume
+        source: guided-mail
+        target: /run/guided-mail
+        read_only: true
+        volume:
+          nocopy: true
+      - send-receipts:/var/lib/proton-mcp/sends
+      - mail-index:/var/lib/proton-mcp/index
+      - index-status:/run/index-status
+
+  dashboard:
+    <<: *hardened
+    image: proton-mcp:local
+    pull_policy: never
+    command: [dashboard, --config, /run/mcp-config.toml]
+    networks: [admin]
+    ports:
+      - "127.0.0.1:8766:8766"
+    volumes:
+      - *config
+      - type: volume
+        source: dashboard-control
+        target: /run/bridge-control
+        read_only: true
+        volume:
+          nocopy: true
+      - dashboard-token:/run/dashboard-token:ro
+      - index-status:/run/index-status:ro
+
+networks:
+  admin: {}
+
+volumes:
+  bridge-home: {}
+  dashboard-control: {}
+  guided-mail: {}
+  guided-keys: {}
+  dashboard-token: {}
+  mail-index: {}
+  index-status: {}
+  send-receipts: {}

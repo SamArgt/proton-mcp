@@ -10,7 +10,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | MCP client | Software that connects to the MCP endpoint and invokes tools. Codex acts as the MCP client. |
 | Codex plugin | The installable package named `proton`. It supplies the connection settings or registered connection for the selected route and can include workflow instructions. |
 | MCP server | The `proton-mcp` service runs the Rust binary in `serve` mode. It authorizes calls and exposes the mail tools. |
-| Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching Compose launcher and Kustomize manifests. Installed manually as a unit. |
+| Stack release | One published Proton MCP version containing the MCP and Bridge image digests, pinned upstream tunnel image and matching Compose files and Kustomize manifests. Installed manually as a unit. |
 | Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
@@ -51,7 +51,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | Send receipt | MCP-only persisted outcome and keyed request digest; pending attempts replay as unknown and are never automatically resent. |
 | `mail.read` | Baseline permission for the six read tools and attachment resources, also required for writes. OAuth carries it as a scope. |
 | Reference key | The persistent MCP server secret that authenticates references and cursors. It is separate from all login credentials. |
-| Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. A retained index backup requires its matching key. |
+| Index key | A generated 32-byte SQLCipher key stored separately from the search database, in the MCP key volume. |
 | Bridge volume | The persistent Docker volume or Kubernetes PVC holding Bridge's configuration, Linux keychain and encrypted mail cache. |
 
 ## Mail data and identifiers

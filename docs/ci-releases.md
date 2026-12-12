@@ -39,35 +39,15 @@ Publication runs as one serialized job:
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
 4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish the release and mark it latest only after every artifact is available.
 
-The bundle contains an explicit allowlist of Compose launcher/support files, the Kustomize base, optional tunnel/monitoring components, example/checker, telemetry Secret mount template, example configuration, release metadata and the image manifest. Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secret values, volumes and mailbox data are never packaged. It contains no local build contexts.
+The bundle contains an explicit allowlist of the Compose base and optional tunnel override, the Kustomize base, optional tunnel/monitoring components, example/checker, telemetry Secret mount template, example configuration, release metadata and the image manifest. Compose images and Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secret values, volumes and mailbox data are never packaged. It contains no local build contexts.
 
 Retries reuse the same commit's draft version. Completed releases and older queued commits are no-ops. Unpublished image tags/assets may be replaced while retrying a draft; published releases must remain unchanged. Failed changes remain included in the next release. Retain release history and tags; a force-push across published history requires investigation.
 
-Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable those permissions, GHCR package creation and repository Actions access. The manual updater supports public GitHub.com releases and anonymously pullable images; publish the repository and GHCR packages accordingly. The release workflow relies on required PR checks before merge.
+Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable those permissions, GHCR package creation and repository Actions access. The release workflow relies on required PR checks before merge.
 
 ## Install or upgrade a release
 
-With an existing operator configuration, run from the repository or extracted bundle root:
-
-```sh
-python3 deploy/compose/compose.py upgrade --release v0.2.0
-```
-
-Or explicitly select the latest completed stable release:
-
-```sh
-python3 deploy/compose/compose.py upgrade --latest
-```
-
-`v0.2.0` is an example; use a published stack release. The repository is taken from the installed bundle or the checkout's GitHub `origin`. If neither is available, add `--repository OWNER/REPO` to the first upgrade command. An extracted release bundle can also be used for a first installation: copy its `deploy/config.example.toml` to `deploy/config.toml`, configure it, then run the upgrade command. First use still requires account sign-in and, on the tunnel route, the tunnel secret setup.
-
-The upgrade is always manual. It downloads and verifies the selected bundle, validates deployment configuration and pulls all enabled images before stopping the current stack. It recreates the stack together because Bridge, MCP and tunnel share a network namespace. The dashboard uses the MCP image. Configuration, project name, named volumes, keys and receipts are retained.
-
-See [manual upgrades](deployment-compose.md#manual-upgrades) for overrides, local builds, backups and failure recovery. Neither Renovate nor the release workflow accesses a running deployment.
-
-## Kubernetes releases
-
-Use the [Kubernetes upgrade procedure](deployment-kubernetes.md#upgrades). Copy the local installation into a verified new bundle and use native diff/apply. There is no Kubernetes Python launcher or automatic upgrade process. The default installation uses one base and an optional tunnel component; authentication variants are generated only for checks.
+For first installation, follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deployment-kubernetes.md#quickstart) quickstart. For upgrades, rebuild local images or update the image references in [Compose](deployment-compose.md#upgrades) or [Kustomize](deployment-kubernetes.md#upgrades). The release’s `images.json` lists the matching tags and digests. Check the release notes for any required configuration changes.
 
 ## Dependency updates
 
@@ -79,7 +59,7 @@ Enable the hosted Renovate GitHub App for the repository. The [configuration](..
 | MCP Inspector | npm development dependency and lockfile. |
 | Rust compiler | Docker and CI pins, grouped with documentation versions. `Cargo.toml` defines the minimum compiler. |
 | Container base images | Pinned tags and digests in Dockerfiles. |
-| Tunnel image | `tunnel_image` in `deploy/release.json`; the launcher uses it as the source-checkout default and each release records it in the image manifest. |
+| Tunnel image | `tunnel_image` in `deploy/release.json`; keep the Compose tunnel file and Kustomize component in sync with this pin. Each release records it in the image manifest. |
 | GitHub Actions | Commit pins and version comments. |
 | Proton Mail Bridge | Release version and Debian package checksum. Review the matching gRPC schema checksum. |
 | actionlint | Release version and archive checksum. |
@@ -88,7 +68,7 @@ Package signatures, signing-key hashes and policy hashes remain independent veri
 
 ## Maintain and verify the automation
 
-Keep `STACK_PATHS` in [automation.py](../.github/scripts/automation.py) aligned with the release workflow’s `push.paths`. Synthetic Git tests cover shared versions, dependency-only releases, skipped changes, retries, queued older commits, deletions, renames and plugin version enforcement. Deployment tests exercise real synthetic bundles with mocked Docker operations, all six variants, overrides, safe extraction, incomplete releases, failed pulls and startup recovery.
+Keep `STACK_PATHS` in [automation.py](../.github/scripts/automation.py) aligned with the release workflow’s `push.paths`. Synthetic Git tests cover shared versions, dependency-only releases, skipped changes, retries, queued older commits, deletions, renames and plugin version enforcement. Deployment checks verify the archive allowlist, checksum, pinned images and rendered Compose and Kubernetes resources using synthetic release metadata.
 
 ```sh
 python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v

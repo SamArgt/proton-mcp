@@ -100,7 +100,7 @@ Both the helper and MCP enforce the same internal 4096-byte bound on credential 
 
 The Bridge volume keeps the session, keychain, private key and pinned account. Unexpected account or certificate changes require recovery from matching state.
 
-Container boundaries, image mapping and storage are defined in the deployment architecture for [Compose](deployment-compose.md#deployment-architecture) and [Kubernetes](deployment-kubernetes.md#deployment-architecture). Each guide also covers operations and backups.
+Container boundaries, image mapping and storage are defined in the deployment architecture for [Compose](deployment-compose.md#deployment-architecture) and [Kubernetes](deployment-kubernetes.md#deployment-architecture). Each guide also covers operations and persistent state.
 
 ## Verification
 

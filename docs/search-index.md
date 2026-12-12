@@ -48,7 +48,7 @@ With the example configuration, Compose stores index state in these named volume
 | Encryption key | `/etc/proton-mcp/index-key` | `guided-keys` | `proton-mcp_guided-keys` |
 | Sanitized dashboard status | `/run/index-status/status.json` | `index-status` | `proton-mcp_index-status` |
 
-The Docker volume prefix comes from `deployment.project_name`; keep that value unchanged when upgrading the same deployment. The application fixes these paths inside their dedicated mounts. These are Docker-managed files outside the repository and survive container recreation, image upgrades and `compose.py down` without `-v`.
+The Docker volume prefix is the Compose project name (`proton-mcp` by default). Keep it unchanged when upgrading. The application fixes these paths inside their dedicated mounts. These are Docker-managed files outside the repository and survive container recreation, image upgrades and `docker compose down` without `-v`.
 
 For the default project name, locate the Docker-managed database directory without reading mail or keys:
 
@@ -56,7 +56,7 @@ For the default project name, locate the Docker-managed database directory witho
 docker volume inspect proton-mcp_mail-index --format '{{ .Mountpoint }}'
 ```
 
-The reported path belongs to the Docker daemon's filesystem, which may be inside a VM. Adjacent `search.db.lock` and temporary rollback-journal files coordinate access and transactions. `search.db.generation` stores the applied rebuild generation as a bounded decimal integer, separately from the encrypted database; keep it with cache backups. Only MCP mounts the database and key; the dashboard mounts the separate status volume read-only. An ordinary SQLite client cannot read the encrypted database without SQLCipher and the matching key.
+The reported path belongs to the Docker daemon's filesystem, which may be inside a VM. Adjacent `search.db.lock` and temporary rollback-journal files coordinate access and transactions. `search.db.generation` stores the applied rebuild generation as a bounded decimal integer, separately from the encrypted database. Only MCP mounts the database and key; the dashboard mounts the separate status volume read-only. An ordinary SQLite client cannot read the encrypted database without SQLCipher and the matching key.
 
 The database contains these application objects:
 
@@ -159,7 +159,7 @@ flowchart LR
     Create -->|Failure: roll back| Stop
 ```
 
-A release upgrade reuses a matching cache. If its schema differs, increment the rebuild generation before starting MCP with the selected release, or use the offline rebuild command. Check startup failures with `python3 compose/compose.py logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
+A release upgrade reuses a matching cache. If its schema differs, increment the rebuild generation before starting MCP with the selected release, or use the offline rebuild command. Check startup failures with `docker compose logs --tail 100 proton-mcp`, and repeat searches to obtain fresh cursors. Changes to extraction limits or decoding behavior also require a rebuild to reprocess already indexed messages.
 
 ### Rebuild generation
 
@@ -187,7 +187,7 @@ A normal restart resumes indexed content and folder scan checkpoints. Indexed se
 For Compose, increment `rebuild_generation` in `[index]` in `deploy/config.toml`, then run from `deploy/`:
 
 ```sh
-python3 compose/compose.py up -d --no-deps --force-recreate proton-mcp
+docker compose up -d --no-deps --force-recreate proton-mcp
 ```
 
 This also recovers a cache that prevented MCP startup. Leave Bridge running. For Kubernetes, use the [configuration rollout procedure](deployment-kubernetes.md#rebuild-the-index).
@@ -195,9 +195,9 @@ This also recovers a cache that prevented MCP startup. Leave Bridge running. For
 Alternatively, the offline command remains available. For Docker, stop MCP first and run from `deploy/`:
 
 ```sh
-python3 compose/compose.py stop proton-mcp
-python3 compose/compose.py run --rm --no-deps proton-mcp index-rebuild --config /run/mcp-config.toml
-python3 compose/compose.py up -d proton-mcp
+docker compose stop proton-mcp
+docker compose run --rm --no-deps proton-mcp index-rebuild --config /run/mcp-config.toml
+docker compose up -d proton-mcp
 ```
 
 The rebuild command acquires the exclusive index lock and refuses to run while another writer holds it. It removes only the database, its `-journal`/`-wal`/`-shm` sidecars and the sanitized status file. It retains the lock file, applied generation and encryption key, and does not touch Proton mail, Bridge's cache, the MCP token or reference key. Do not remove the whole `guided-keys` volume: it also stores the reference key and any static MCP token.
@@ -207,8 +207,6 @@ The next MCP start creates the current schema and begins indexing from Bridge. T
 Without an explicit rebuild request, corruption detected during startup, key/account mismatches and unsupported schemas stop MCP and require operator recovery; the database is never silently replaced. Startup does not scan every data or FTS page, so corruption first encountered later can instead cause `index_unavailable` or a degraded worker status.
 
 To use only live mail tools during recovery, set `[index].enabled = false` and [recreate MCP and the dashboard](deployment-compose.md#enable-full-text-indexing); the existing index files remain in place. A different Proton account uses a new deployment with separate state.
-
-The index is optional to back up because Bridge can rebuild it. If retaining a backup, stop writes and preserve the matching database, generation marker and key together. Keep the configured generation consistent with the restored marker. Deleting the database is not a promise of forensic erasure from filesystem snapshots or backups.
 
 ## Verification
 

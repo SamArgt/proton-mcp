@@ -1,4 +1,4 @@
-//! Local probes and secret-file preparation for the Kubernetes tunnel sidecar.
+//! Local probes and secret-file preparation for the tunnel client.
 use std::{io::Write, net::SocketAddr, path::Path, time::Duration};
 
 use proton_mcp::{auth::AuthMode, config::Config};

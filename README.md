@@ -6,7 +6,7 @@ Deploy with **Docker Compose** or **Kubernetes and Kustomize**. Both use the sam
 
 ## Quickstart
 
-- [Docker Compose](docs/deployment-compose.md#quickstart): configure TOML and start with `python3 deploy/compose/compose.py up -d`.
+- [Docker Compose](docs/deployment-compose.md#quickstart): copy the example TOML, build or pull the images and run `docker compose up -d` from `deploy/`.
 - [Kubernetes](docs/deployment-kubernetes.md#quickstart): copy the installation example, run `kubectl apply -k`, then port-forward the dashboard Service.
 
 Open the dashboard to connect Proton, check status and copy the MCP token. [Codex setup](docs/codex-plugin.md)

@@ -14,49 +14,20 @@ auth_mode = "static-token"
 # allowed_origins = []
 
 [deployment]
-# Connection route: "direct" (default) or "tunnel". Internal listeners derive from it.
-# Kubernetes: also enable the matching tunnel component in kustomization.yaml.
+# Use compose.tunnel.yaml with the "tunnel" route. Docker settings belong in YAML.
 route = "direct"
-# Compose installation/volume prefix; keep stable for an existing installation.
-# project_name = "proton-mcp"
-# Compose host bindings; loopback only. Internal service ports remain fixed.
-# mcp_host = "127.0.0.1"
-# mcp_port = 8765
-# dashboard_host = "127.0.0.1"
-# dashboard_port = 8766
-# Compose image overrides. Default: installed release pins; source checkouts use
-# local MCP/Bridge tags and the repository's pinned upstream tunnel image.
-# Kubernetes images belong in kustomization.yaml instead.
-# mcp_image = "proton-mcp:local" # Example override.
-# bridge_image = "proton-bridge:local" # Example override.
-# tunnel_image = "registry.example.com/tunnel:custom" # Example override.
 # No default; required for route="tunnel". Example tunnel identifier:
 # tunnel_id = "tunnel_your_id"
-# Compose tunnel input directory, relative to this config (absolute also allowed).
-# Contains runtime-key and, for static-token tunneling, mcp-authorization.
-# tunnel_secrets_directory = "private/tunnel"
 # No default; required for tunnel + OAuth. Trusted HTTPS discovery origins,
 # separated by \n when more than one is needed. Example:
 # oauth_trusted_origins = "https://auth.example.com"
-# Compose only: external network shared with a trusted monitoring stack.
-# Default: none. This network also reaches the private dashboard. Example:
-# monitoring_network = "monitoring"
-# Compose host-agent metrics access. Loopback only; 0 means no published port.
-# Set nonzero, distinct ports when enabling observability.metrics below.
-# metrics_host = "127.0.0.1"
-# mcp_metrics_port = 0
-# dashboard_metrics_port = 0
-# Trace credential input directory: bearer-token and/or ca.pem when enabled below.
-# Relative to this file in Compose, or the working directory for a native process.
-# Kubernetes supplies these files through a Secret mount instead.
+# Native processes only: directory for trace credentials, relative to the working directory.
 # telemetry_secrets_directory = "private/telemetry"
 
 # [dashboard]
-# Exact operator browser origin; set for a private HTTPS proxy.
-# Default: derived from deployment.dashboard_host/dashboard_port; normally:
+# Exact operator browser origin. Set when changing ports or using a proxy.
 # origin = "http://127.0.0.1:8766"
-# Client-facing MCP URL; set for a proxy/custom endpoint.
-# Default: derived from deployment.mcp_host/mcp_port; normally:
+# Client-facing MCP URL. Set when changing ports or using a proxy.
 # mcp_url = "http://127.0.0.1:8765/mcp"
 
 # [oauth]
@@ -100,7 +71,7 @@ route = "direct"
 
 # [observability.metrics]
 # Private metrics on fixed internal ports 9464/9465; no monitoring backend bundled.
-# Kubernetes: also enable the monitoring component for its Service.
+# Compose leaves collector access and any credential mounts to the operator.
 # enabled = false
 
 # [observability.traces]

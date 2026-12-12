@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise shared monitoring with disposable Compose resources and synthetic mail."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -7,14 +8,8 @@ import socket
 import subprocess
 import tempfile
 import time
-import sys
-try:
-    import tomllib
-except ImportError:
-    os.execvp("uv", ["uv", "run", "--cache-dir", "/tmp/proton-mcp-uv-cache", "--python", "3.13", "python", *sys.argv])
 import urllib.request
 import uuid
-import compose
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,29 +41,39 @@ def until(check):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mcp-image", default="proton-mcp:local")
+    args = parser.parse_args()
     name = "proton-observability-" + uuid.uuid4().hex[:8]
     network, collector = name + "-monitoring", name + "-collector"
     with tempfile.TemporaryDirectory(prefix=name) as temporary:
         temp = Path(temporary)
         config_path = temp / "config.toml"
         mcp, dashboard, metrics, ui_metrics = [port() for _ in range(4)]
-        text = (ROOT / "deploy/config.example.toml").read_text()
-        for before, after in (
-            ('project_name = "proton-mcp"', f'project_name = "{name}"\nmonitoring_network = "{network}"\nmcp_metrics_port = {metrics}\ndashboard_metrics_port = {ui_metrics}'),
-            ("mcp_port = 8765", f"mcp_port = {mcp}"),
-            ("dashboard_port = 8766", f"dashboard_port = {dashboard}"),
-            ('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true'),
-            ('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true'),
-            ("collector.example.internal", collector),
-            ("export_timeout_ms = 3000", "export_timeout_ms = 200"),
-        ):
-            assert before in text
-            text = text.replace(before, after)
-        config_path.write_text(text)
-        document = compose.render(tomllib.loads(text), config_path)
-        compose_path = temp / "compose.json"
-        compose_path.write_text(compose.compose_json(document))
-        command = ["docker", "compose", "--env-file", os.devnull, "-f", str(compose_path)]
+        config_path.write_text(f"""auth_mode = "static-token"
+[dashboard]
+origin = "http://127.0.0.1:{dashboard}"
+mcp_url = "http://127.0.0.1:{mcp}/mcp"
+[observability.metrics]
+enabled = true
+[observability.traces]
+enabled = true
+endpoint = "http://{collector}:4318/v1/traces"
+""")
+        base = temp / "compose.yaml"
+        text = (ROOT / "deploy/compose.yaml").read_text().replace("proton-mcp:local", args.mcp_image)
+        base.write_text(text.replace("127.0.0.1:8765:", f"127.0.0.1:{mcp}:")
+                            .replace("127.0.0.1:8766:", f"127.0.0.1:{dashboard}:"))
+        # The disposable collector owns its own network and scrape ports.
+        scrape = temp / "scrape.json"
+        scrape.write_text(json.dumps({
+            "networks": {"probe": {"external": True, "name": network}},
+            "services": {
+                "bridge": {"networks": ["default", "probe"], "ports": [f"127.0.0.1:{metrics}:9464"]},
+                "dashboard": {"networks": ["probe"], "ports": [f"127.0.0.1:{ui_metrics}:9465"]},
+            },
+        }))
+        command = ["docker", "compose", "--env-file", os.devnull, "-p", name, "-f", str(base), "-f", str(scrape)]
         env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
         env["COMPOSE_DISABLE_ENV_FILE"] = "1"
 
@@ -80,7 +85,7 @@ def main():
             run("docker", "run", "-d", "--name", collector, "--platform", "linux/amd64", "--network", network,
                 "-v", str(ROOT / "deploy/kubernetes/tests/collector.py") + ":/tmp/collector.py:ro",
                 "--entrypoint", "python3", "proton-bridge:local", "-u", "/tmp/collector.py")
-            dc("up", "-d", "--no-build")
+            dc("up", "-d", "--no-build", "--pull", "never")
             until(lambda: 'state="waiting_for_mailbox"} 1' in get(metrics))
             until(lambda: 'component="helper",state="reachable"} 1' in get(ui_metrics))
             # Scrape from the separate monitoring network, not the application namespace.
@@ -88,12 +93,14 @@ def main():
             run("docker", "exec", collector, "python3", "-c", probe)
             print("Checked Compose private metrics, shared monitoring network and pre-login helper status.", flush=True)
             dc("down")
-            document["services"]["bridge"]["entrypoint"] = ["python3", "-u"]
-            document["services"]["bridge"]["command"] = ["/tmp/synthetic-bridge.py"]
-            document["services"]["bridge"]["volumes"].append({"type": "bind", "source": str(ROOT / "deploy/kubernetes/tests/bridge.py"),
-                "target": "/tmp/synthetic-bridge.py", "read_only": True})
-            compose_path.write_text(compose.compose_json(document))
-            dc("up", "-d", "--no-build")
+            synthetic = temp / "synthetic.json"
+            synthetic.write_text(json.dumps({"services": {"bridge": {
+                "entrypoint": ["python3", "-u"], "command": ["/tmp/synthetic-bridge.py"],
+                "environment": {"PYTHONPATH": "/opt/proton-dashboard"},
+                "volumes": [f"{ROOT}/deploy/kubernetes/tests/bridge.py:/tmp/synthetic-bridge.py:ro"],
+            }}}))
+            command.extend(["-f", str(synthetic)])
+            dc("up", "-d", "--no-build", "--pull", "never")
             until(lambda: 'state="serving"} 1' in get(metrics))
             token = dc("exec", "-T", "proton-mcp", "cat", "/etc/proton-mcp/mcp-token")
 

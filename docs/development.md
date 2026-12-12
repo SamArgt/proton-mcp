@@ -52,7 +52,7 @@ Follow the [deployment quickstart](deployment-compose.md#quickstart) using **dir
 Obtain the generated MCP token with **Copy** under **Connect an MCP client** in the dashboard. Alternatively, run the following from `deploy/` in your own terminal:
 
 ```sh
-python3 compose/compose.py exec -T proton-mcp cat /etc/proton-mcp/mcp-token
+docker compose exec -T proton-mcp cat /etc/proton-mcp/mcp-token
 ```
 
 From the repository root, create a private Inspector configuration:
