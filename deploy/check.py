@@ -191,8 +191,10 @@ def check_installation(root, images):
 def check_release():
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory).resolve()
-        package_release.package("0.2.0", "Example/proton-mcp", "c" * 40,
-                                "sha256:" + "a" * 64, "sha256:" + "b" * 64, output)
+        for sha in ("c" * 40, "d" * 64):
+            package_release.package("0.2.0", "Example/proton-mcp", sha,
+                                    "sha256:" + "a" * 64, "sha256:" + "b" * 64, output)
+            assert json.loads((output / "images.json").read_text())["source_sha"] == sha
         archive = output / package_release.ASSET
         checksum = (output / (archive.name + ".sha256")).read_text().split()[0]
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum

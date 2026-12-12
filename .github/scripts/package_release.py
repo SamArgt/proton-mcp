@@ -29,7 +29,7 @@ BUNDLE_FILES = (
 def package(version, repository, sha, mcp_digest, bridge_digest, output):
     if not (re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repository)
-            and re.fullmatch(r"[a-f0-9]{40}", sha)):
+            and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", sha)):
         raise ValueError("Invalid release metadata")
     for digest in (mcp_digest, bridge_digest):
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):

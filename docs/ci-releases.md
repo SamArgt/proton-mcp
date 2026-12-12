@@ -23,25 +23,42 @@ Changes inside `plugins/proton/` require a stable `major.minor.patch` version gr
 
 ## Stack releases
 
-[Release stack](../.github/workflows/release.yml) publishes one completed GitHub release, tagged `vMAJOR.MINOR.PATCH`, after relevant pushes to `main`. MCP, Bridge, tunnel pins and shipped deployment files all trigger a release. A manual workflow dispatch on `main` can retry publication.
+[Release stack](../.github/workflows/release.yml) runs only when a new stable `vMAJOR.MINOR.PATCH` tag is pushed. The tag selects both the commit and the stack version. The commit must be reachable from `main`. Ordinary merges and pushes to `main` do not publish anything.
+
+| How to release | Result |
+|---|---|
+| Merge a PR into `main` with the `autorelease` label | [Autorelease](../.github/workflows/autorelease.yml) tags the exact merged commit with the next patch version. For example, `v0.2.9` becomes `v0.2.10`. |
+| Push a tag manually | Choose any stable version, including the first release or a minor or major bump. Subsequent automatic releases increment the highest stable tag, including tags whose builds are pending. |
+
+To tag a reviewed commit manually, fetch the GitHub repository's history and substitute the intended version and commit below. Push one tag at a time.
+
+```sh
+git fetch origin main --tags
+git tag v0.3.0 origin/main
+git push origin refs/tags/v0.3.0
+```
+
+Create the `autorelease` label and install a private GitHub App on this repository alone with Contents read/write permission. Webhooks are unnecessary. Set the Actions variable `AUTORELEASE_APP_CLIENT_ID` and Actions secret `AUTORELEASE_APP_PRIVATE_KEY`. Only the tag creation step uses the App token. [GitHub suppresses push workflows for tags created by GITHUB_TOKEN](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). The privileged merge workflow runs trusted automation from `main` and never checks out the PR head. Restrict creation of release tags to trusted maintainers and the App, and protect tags against updates and deletion.
+
+The tag job skips unmerged PRs, unlabeled PRs, already tagged commits and merges already covered by a newer stable tag. Tag creation never moves an existing ref. If a simultaneous manual push takes the chosen version, review the tags and rerun the tag job.
 
 GitHub workflows explicitly build both images for `linux/amd64` and test them on amd64 runners. Both images use the same release version. Local source builds instead use the Docker engine architecture for MCP/dashboard and test fixtures, while Bridge remains amd64. Release image names:
 
 - `ghcr.io/<owner>/<repository>/proton-mcp:<version>` (MCP and dashboard)
 - `ghcr.io/<owner>/<repository>/proton-bridge:<version>`
 
-The tunnel keeps its upstream version and digest. [release.json](../deploy/release.json) owns that pin and the stack version floor. Relevant changes increment the stack patch version; raise the floor for a minor or major release. The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
+[release.json](../deploy/release.json) owns the upstream tunnel version and digest. The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
 
-Publication runs as one serialized job:
+Publication runs as one serialized job.
 
-1. Compare stack inputs with the last published stack tag and reserve the next version in a draft release.
-2. Check deployment/release automation, then build and verify both images using the MCP smoke check and offline Bridge checks.
+1. Validate the tag against the pushed commit and `main`. Create or resume a matching draft.
+2. Check deployment and release automation, then build and verify both images using the MCP smoke check and offline Bridge checks.
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
-4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish the release and mark it latest only after every artifact is available.
+4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish only after every artifact is available. An older retry preserves the newer latest release.
 
 The bundle contains an explicit allowlist of the Compose base and optional tunnel override, the Kustomize base, optional tunnel/monitoring components, example/checker, telemetry Secret mount template, example configuration, release metadata and the image manifest. Compose images and Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secret values, volumes and mailbox data are never packaged. It contains no local build contexts.
 
-Retries reuse the same commit's draft version. Completed releases and older queued commits are no-ops. Unpublished image tags/assets may be replaced while retrying a draft; published releases must remain unchanged. Failed changes remain included in the next release. Retain release history and tags; a force-push across published history requires investigation.
+Retry a failed release by rerunning its original tag workflow in Actions. The run can replace unpublished image tags and draft assets for that same commit. A conflicting draft fails validation. A completed release is a no-op. If a fix requires a code change, publish a new tag and retain the original one.
 
 Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable those permissions, GHCR package creation and repository Actions access. The release workflow relies on required PR checks before merge.
 
@@ -64,11 +81,11 @@ Enable the hosted Renovate GitHub App for the repository. The [configuration](..
 | Proton Mail Bridge | Release version and Debian package checksum. Review the matching gRPC schema checksum. |
 | actionlint | Release version and archive checksum. |
 
-Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Merging a Bridge or tunnel update publishes a new stack release; installing it remains manual. Bridge upgrades require a live cold restart, and tunnel upgrades require hosted-client verification. [Acceptance test](deployment-compose.md#cold-restart-test)
+Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Bridge and tunnel updates ship with the next tagged release. Installation remains manual. Bridge upgrades require a live cold restart, and tunnel upgrades require hosted-client verification. [Acceptance test](deployment-compose.md#cold-restart-test)
 
 ## Maintain and verify the automation
 
-Keep `STACK_PATHS` in [automation.py](../.github/scripts/automation.py) aligned with the release workflow’s `push.paths`. Synthetic Git tests cover shared versions, dependency-only releases, skipped changes, retries, queued older commits, deletions, renames and plugin version enforcement. Deployment checks verify the archive allowlist, checksum, pinned images and rendered Compose and Kubernetes resources using synthetic release metadata.
+Synthetic Git tests cover manual and automatic version selection, tag and commit validation, retries, renames and plugin version enforcement. Deployment checks verify both Git object ID lengths, the archive allowlist, checksum, pinned images and rendered Compose and Kubernetes resources.
 
 ```sh
 python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -77,7 +94,7 @@ python3 deploy/check.py
 actionlint
 ```
 
-The release concurrency group permits one running job and retains the latest pending run. The planner compares against the last published release, so a newer pending run includes changes from superseded runs. [Concurrency behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+Tag creation and publication use separate [concurrency queues](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency). The [actionlint configuration](../.github/actionlint.yaml) filters only the unsupported queue key diagnostic for these workflows until the pinned linter supports it.
 
 For Renovate rule changes, run `renovate-config-validator --strict .github/renovate.json` and review custom-manager extraction in a dry run, especially Bridge checksums and tunnel pins.
 

@@ -1,4 +1,3 @@
 {
-  "version": "0.2.0",
   "tunnel_image": "ghcr.io/openai/tunnel-client:v0.0.22@sha256:0a7c53089d4e098c0739ad2ea379130d447a4109d8b8f3124c9efbc8ab59dfb9"
 }

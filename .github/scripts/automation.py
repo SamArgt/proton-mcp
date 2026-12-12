@@ -16,13 +16,7 @@ IMAGE_PATHS = {
     "proton-bridge": ("deploy/bridge/Dockerfile", "deploy/bridge/.dockerignore",
                       "deploy/bridge/entrypoint.sh", "deploy/bridge/guided/", ".github/actions/build-image/"),
 }
-VERSION_FILE = "deploy/release.json"
-# Keep these aligned with release.yml push.paths.
-STACK_PATHS = tuple(dict.fromkeys(p for paths in IMAGE_PATHS.values() for p in paths)) + (
-    VERSION_FILE, "deploy/compose.yaml", "deploy/compose.tunnel.yaml",
-    "deploy/config.example.toml", "deploy/config.standalone.toml", "deploy/kubernetes/",
-    ".github/workflows/release.yml", ".github/scripts/automation.py", ".github/scripts/package_release.py",
-)
+RELEASE_CONFIG = "deploy/release.json"
 PLUGIN_MANIFEST = "plugins/proton/plugin.json"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
@@ -44,7 +38,7 @@ def changed_paths(base, head, *, pull_request=False):
 
 
 def classify(paths):
-    automation = any(p.startswith(".github/") or p == VERSION_FILE for p in paths)
+    automation = any(p.startswith(".github/") or p == RELEASE_CONFIG for p in paths)
     rust = automation or any(matches(p, ("src/", "tests/", "benches/", "examples/",
         "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/", "rust-toolchain.toml",
         "rust-toolchain", "rustfmt.toml", ".rustfmt.toml", "clippy.toml")) for p in paths)
@@ -67,18 +61,13 @@ def version(value):
     return tuple(map(int, value.split(".")))
 
 
-def release_floor(commit):
-    return version(json.loads(git("show", f"{commit}:{VERSION_FILE}"))["version"])
-
-
 def check_release_config():
-    config = json.loads(Path(VERSION_FILE).read_text())
-    if set(config) != {"version", "tunnel_image"}:
-        raise ValueError(f"{VERSION_FILE} must define version and tunnel_image")
-    version(config["version"])
+    config = json.loads(Path(RELEASE_CONFIG).read_text())
+    if set(config) != {"tunnel_image"}:
+        raise ValueError(f"{RELEASE_CONFIG} must define only tunnel_image")
     if not re.fullmatch(r"ghcr\.io/openai/tunnel-client:v[0-9.]+@sha256:[a-f0-9]{64}", config["tunnel_image"]):
         raise ValueError("Tunnel image must have an upstream version and SHA-256 digest")
-    print("Stack version floor and tunnel pin are valid.")
+    print("Tunnel pin is valid.")
 
 
 def ancestor(base, head):
@@ -88,47 +77,54 @@ def ancestor(base, head):
     return result.returncode == 0
 
 
-def release_plan(head, repository, releases):
-    head = git("rev-parse", f"{head}^{{commit}}")
-    floor = release_floor(head)
-    prefix = "v"
-    history = []
-    for release in releases:
-        tag = release["tag_name"]
-        if tag.startswith(prefix) and SEMVER.fullmatch(tag[len(prefix):]):
-            if release.get("prerelease"):
-                raise ValueError(f"Reserved stable tag is marked as a prerelease: {tag}")
-            history.append((version(tag[len(prefix):]), release))
-    history.sort(key=lambda item: item[0], reverse=True)
-    published = next((r for _, r in history if not r["draft"]), None)
-    previous = ""
-    if published:
-        previous = published["tag_name"]
-        published_head = git("rev-parse", f"{previous}^{{commit}}")
-        # A late/retried older run must not publish old code over a newer release.
-        if ancestor(head, published_head):
-            return {"changed": False}
-        if not ancestor(published_head, head):
-            raise ValueError("Published release is not an ancestor; inspect main's history")
-        paths = changed_paths(published_head, head)
-        if not any(matches(p, STACK_PATHS) for p in paths):
-            return {"changed": False}
+def main_commit(head):
+    sha = git("rev-parse", f"{head}^{{commit}}")
+    if not ancestor(sha, "refs/remotes/origin/main"):
+        raise ValueError("Release commit must be on main")
+    return sha
 
-    # A draft reserves a version before the build. Reruns of that commit reuse it.
-    published_version = version(previous[len(prefix):]) if previous else None
-    draft = next((r for v, r in history if r["draft"] and r["target_commitish"] == head
-                  and (published_version is None or v > published_version)), None)
-    if draft:
-        tag = draft["tag_name"]
-        value = tag[len(prefix):]
-    else:
-        highest = history[0][0] if history else None
-        chosen = floor if highest is None or floor > highest else (*highest[:2], highest[2] + 1)
-        value = ".".join(map(str, chosen))
-        tag = prefix + value
-    return {"changed": True, "version": value, "tag": tag,
-            "sha": head, "registry": f"ghcr.io/{repository.lower()}",
-            "previous": previous, "draft_exists": draft is not None}
+
+def stable_tag(tag):
+    return tag.startswith("v") and SEMVER.fullmatch(tag[1:])
+
+
+def next_tag(head):
+    sha = main_commit(head)
+    tags = [tag for tag in git("tag", "--list", "v*").splitlines() if stable_tag(tag)]
+    if not tags:
+        raise ValueError("Push the first stable release tag manually")
+    if any(stable_tag(tag) for tag in git("tag", "--points-at", sha).splitlines()):
+        return {"tag": ""}
+    major, minor, patch = max(version(tag[1:]) for tag in tags)
+    previous = git("rev-parse", f"refs/tags/v{major}.{minor}.{patch}^{{commit}}")
+    if ancestor(sha, previous):
+        return {"tag": ""}  # A newer merge already includes this change.
+    if not ancestor(previous, sha):
+        raise ValueError("Latest stable tag is outside the merged commit's history")
+    return {"tag": f"v{major}.{minor}.{patch + 1}"}
+
+
+def release_plan(tag, head, repository, releases):
+    if not stable_tag(tag):
+        raise ValueError("Expected a stable vMAJOR.MINOR.PATCH tag")
+    sha = main_commit(head)
+    if git("rev-parse", f"refs/tags/{tag}^{{commit}}") != sha:
+        raise ValueError("Tag does not match the push commit")
+    draft_exists = False
+    latest = True
+    for release in releases:
+        name = release["tag_name"]
+        if name == tag:
+            if not release["draft"]:
+                return {"publish": False}
+            if release["target_commitish"] != sha or release.get("prerelease"):
+                raise ValueError("Existing draft does not match this release")
+            draft_exists = True
+        elif stable_tag(name) and not release["draft"] and not release.get("prerelease"):
+            if version(name[1:]) > version(tag[1:]):
+                latest = False
+    return {"publish": True, "version": tag[1:], "tag": tag, "latest": latest,
+            "registry": f"ghcr.io/{repository.lower()}", "draft_exists": draft_exists}
 
 
 def check_plugin(base, head):
@@ -174,7 +170,10 @@ def main():
     plugin = commands.add_parser("plugin")
     plugin.add_argument("--base", required=True)
     plugin.add_argument("--head", required=True)
+    auto = commands.add_parser("next-tag")
+    auto.add_argument("--head", required=True)
     plan = commands.add_parser("plan")
+    plan.add_argument("--tag", required=True)
     plan.add_argument("--head", required=True)
     plan.add_argument("--repository", required=True)
     plan.add_argument("--releases", type=Path, required=True)
@@ -185,10 +184,12 @@ def main():
         emit(classify(changed_paths(args.base, args.head, pull_request=True)))
     elif args.command == "plugin":
         check_plugin(args.base, args.head)
+    elif args.command == "next-tag":
+        emit(next_tag(args.head))
     else:
         # gh api --paginate --slurp produces one array per page.
         releases = [release for page in json.loads(args.releases.read_text()) for release in page]
-        emit(release_plan(args.head, args.repository, releases))
+        emit(release_plan(args.tag, args.head, args.repository, releases))
 
 
 if __name__ == "__main__":

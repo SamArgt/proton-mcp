@@ -2,24 +2,18 @@
 
 import json
 import os
-import re
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from automation import (IMAGE_PATHS, STACK_PATHS, PLUGIN_MANIFEST, VERSION_FILE, changed_paths,
-                        check_plugin, check_release_config, classify, release_plan, version)
+from automation import (PLUGIN_MANIFEST, RELEASE_CONFIG, changed_paths,
+                        check_plugin, check_release_config, classify, next_tag, release_plan, version)
 
 SCRIPT = Path(__file__).with_name("automation.py").resolve()
 
 
 class SelectionTests(unittest.TestCase):
-    def test_release_trigger_covers_exactly_the_planner_inputs(self):
-        workflow = (SCRIPT.parents[1] / "workflows/release.yml").read_text()
-        paths = re.findall(r"^      - (.+)$", workflow.split("\npermissions:", 1)[0], re.M)
-        self.assertEqual(set(paths), {path + "**" if path.endswith("/") else path for path in STACK_PATHS})
-
     def test_docs_and_nonimage_configuration_do_not_build_images(self):
         for path in ("docs/deployment.md", "deploy/compose.yaml", "deploy/compose.tunnel.yaml", "deploy/config.example.toml",
                      "package.json", "package-lock.json"):
@@ -74,7 +68,7 @@ class GitTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.name", "Synthetic test")
         self.git("config", "user.email", "test@example.invalid")
-        self.write(VERSION_FILE, json.dumps({"version": "0.1.0", "tunnel_image": "ghcr.io/openai/tunnel-client:v1.0.0@sha256:" + "a" * 64}))
+        self.write(RELEASE_CONFIG, json.dumps({"tunnel_image": "ghcr.io/openai/tunnel-client:v1.0.0@sha256:" + "a" * 64}))
         self.write("src/main.rs", "// synthetic server\n")
         self.write("deploy/bridge/entrypoint.sh", "# synthetic wrapper\n")
         self.write(PLUGIN_MANIFEST, json.dumps({"name": "proton", "version": "0.1.0"}))
@@ -96,104 +90,75 @@ class GitTests(unittest.TestCase):
     def commit(self):
         self.git("add", ".")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic change")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         return self.git("rev-parse", "HEAD")
 
-    def release(self, value="0.1.0", sha=None, draft=False):
-        sha = sha or self.base
-        tag = f"v{value}"
-        if not draft:
-            self.git("tag", tag, sha)
-        return {"tag_name": tag, "draft": draft, "target_commitish": sha, "prerelease": False}
+    def plan(self, tag, *releases, head="HEAD"):
+        return release_plan(tag, head, "Example/Proton-MCP", releases)
 
-    def plan(self, releases=(), head="HEAD"):
-        return release_plan(head, "Example/Proton-MCP", releases)
-
-    def test_first_release_has_one_version_and_registry(self):
-        plan = self.plan()
-        self.assertEqual(plan["version"], "0.1.0")
-        self.assertEqual(plan["tag"], "v0.1.0")
+    def test_initial_manual_tag_and_explicit_version(self):
+        with self.assertRaisesRegex(ValueError, "first stable"):
+            next_tag(self.base)
+        self.git("tag", "-a", "v2.0.0", "-m", "Release")
+        plan = self.plan("v2.0.0")
+        self.assertTrue(plan["publish"] and plan["latest"])
+        self.assertEqual(plan["version"], "2.0.0")
         self.assertEqual(plan["registry"], "ghcr.io/example/proton-mcp")
+        self.assertFalse(next_tag(self.base)["tag"])
 
-    def test_docs_only_commit_does_not_release(self):
-        release = self.release()
-        self.write("docs/deployment.md", "Only documentation.")
+    def test_manual_minor_resets_patch_and_ignores_prereleases(self):
+        for tag in ("v0.9.9", "v0.10.0", "v1.0.0-rc.1", "plugin-v2.0.0"):
+            self.git("tag", tag)
+        self.write("docs/deployment.md", "Documentation only.")
+        merge = self.commit()
+        self.write("later", "Later unrelated merge")
         self.commit()
-        self.assertFalse(self.plan([release])["changed"])
+        self.assertEqual(next_tag(merge)["tag"], "v0.10.1")
+        self.git("tag", "v0.10.1", merge)
+        self.assertFalse(next_tag(merge)["tag"])
+        self.assertTrue(self.plan("v0.10.1", head=merge)["publish"])
+        self.assertEqual(next_tag("HEAD")["tag"], "v0.10.2")
 
-    def test_failed_release_is_recovered_from_last_published_stack(self):
-        release = self.release()
-        self.write("src/main.rs", "// changed server")
+    def test_late_merge_and_mismatched_sha(self):
+        self.write("later", "Newer merge")
         self.commit()
-        self.write("docs/deployment.md", "Later merge.")
-        self.commit()
-        self.assertEqual(self.plan([release])["version"], "0.1.1")
+        self.git("tag", "v0.2.0")
+        self.assertFalse(next_tag(self.base)["tag"])
+        with self.assertRaisesRegex(ValueError, "push commit"):
+            self.plan("v0.2.0", head=self.base)
 
-    def test_test_only_changes_do_not_publish(self):
-        release = self.release()
-        self.write("deploy/bridge/check.py", "# test only")
-        self.commit()
-        self.assertFalse(self.plan([release])["changed"])
+    def test_only_stable_tag_versions_can_publish(self):
+        for tag in ("v0.2.0-rc.1", "0.2.0", "v0.2.00", "v1.2.3.4", "v1.2.x"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.plan(tag)
 
-    def test_each_component_and_deployment_input_releases_the_stack(self):
-        release = self.release()
-        for path in ("src/main.rs", "deploy/bridge/Dockerfile", "deploy/compose.yaml", "deploy/compose.tunnel.yaml",
-                     "deploy/config.example.toml",
-                     ".github/actions/build-image/action.yml", ".github/scripts/package_release.py"):
-            with self.subTest(path=path):
-                self.git("reset", "--hard", self.base)
-                self.write(path, "changed input")
-                self.commit()
-                self.assertEqual(self.plan([release])["version"], "0.1.1")
+    def test_reject_unmerged_commits_for_both_paths(self):
+        self.write("branch", "Unmerged work")
+        head = self.commit()
+        self.git("tag", "v0.2.0")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        with self.assertRaisesRegex(ValueError, "on main"):
+            self.plan("v0.2.0")
+        with self.assertRaisesRegex(ValueError, "on main"):
+            next_tag(head)
 
-    def test_tunnel_only_update_releases_the_stack(self):
-        release = self.release()
-        config = json.loads(Path(VERSION_FILE).read_text())
-        config["tunnel_image"] = config["tunnel_image"].replace("v1.0.0", "v1.0.1")
-        self.write(VERSION_FILE, json.dumps(config))
-        self.commit()
-        self.assertEqual(self.plan([release])["version"], "0.1.1")
+    def test_draft_retry_checks_target_and_never_republishes(self):
+        self.git("tag", "v0.2.0")
+        draft = {"tag_name": "v0.2.0", "draft": True, "target_commitish": self.base}
+        self.assertTrue(self.plan("v0.2.0", draft)["draft_exists"])
+        with self.assertRaisesRegex(ValueError, "draft"):
+            self.plan("v0.2.0", dict(draft, target_commitish="other"))
+        self.assertFalse(self.plan("v0.2.0", dict(draft, draft=False))["publish"])
 
-    def test_deletion_is_a_relevant_image_change(self):
-        release = self.release()
-        Path("src/main.rs").unlink()
-        self.commit()
-        self.assertEqual(self.plan([release])["version"], "0.1.1")
+    def test_older_retry_keeps_latest_release(self):
+        self.git("tag", "v1.9.0")
+        newer = {"tag_name": "v1.10.0", "draft": False}
+        self.assertFalse(self.plan("v1.9.0", newer)["latest"])
 
     def test_rename_detects_both_paths(self):
         Path("src/main.rs").rename("outside.rs")
         head = self.commit()
         self.assertEqual(set(changed_paths(self.base, head)), {"src/main.rs", "outside.rs"})
-
-    def test_release_floor_selects_major_or_minor_version(self):
-        release = self.release()
-        config = json.loads(Path(VERSION_FILE).read_text())
-        config["version"] = "1.0.0"
-        self.write(VERSION_FILE, json.dumps(config))
-        self.commit()
-        self.assertEqual(self.plan([release])["version"], "1.0.0")
-
-    def test_draft_retry_reuses_reserved_version(self):
-        release = self.release()
-        self.write("src/main.rs", "// changed")
-        head = self.commit()
-        draft = self.release(value="0.1.1", sha=head, draft=True)
-        plan = self.plan([release, draft])
-        self.assertTrue(plan["draft_exists"])
-        self.assertEqual(plan["version"], "0.1.1")
-
-    def test_another_commit_cannot_reuse_a_draft_version(self):
-        release = self.release()
-        draft = self.release(value="0.1.1", draft=True)
-        self.write("src/main.rs", "// changed")
-        self.commit()
-        self.assertEqual(self.plan([release, draft])["version"], "0.1.2")
-
-    def test_published_retry_and_older_queued_run_are_noops(self):
-        self.write("src/main.rs", "// changed")
-        head = self.commit()
-        release = self.release(value="0.1.1", sha=head)
-        self.assertFalse(self.plan([release])["changed"])
-        self.assertFalse(self.plan([release], head=self.base)["changed"])
 
     def test_plugin_payload_requires_bump(self):
         self.write("plugins/proton/mcp.json", '{"changed":true}')
@@ -234,17 +199,9 @@ class GitTests(unittest.TestCase):
         check_plugin(old, self.commit())
 
     def test_invalid_release_config_fails_validation(self):
-        self.write(VERSION_FILE, '{"proton-mcp":"0.1.0"}')
+        self.write(RELEASE_CONFIG, '{"proton-mcp":"0.1.0"}')
         with self.assertRaises(ValueError):
             check_release_config()
-
-    def test_unrelated_published_history_is_rejected(self):
-        release = self.release()
-        self.git("checkout", "--orphan", "different-history")
-        self.write("src/main.rs", "// independent root commit")
-        head = self.commit()
-        with self.assertRaisesRegex(ValueError, "not an ancestor"):
-            self.plan(releases=[release], head=head)
 
     def test_cli_writes_workflow_booleans_and_matrix(self):
         self.write("src/main.rs", "// server change")
@@ -259,11 +216,12 @@ class GitTests(unittest.TestCase):
         self.assertEqual(json.loads(values["images"]), {"include": [{"component": "proton-mcp"}]})
 
     def test_cli_reads_paginated_release_history(self):
-        release = self.release()
+        release = {"tag_name": "v0.1.0", "draft": False}
         self.write("src/main.rs", "// server change")
         head = self.commit()
-        self.write("releases.json", json.dumps([[release], []]))
-        result = subprocess.run([os.sys.executable, str(SCRIPT), "plan",
+        self.git("tag", "v0.1.1")
+        self.write("releases.json", json.dumps([[], [release]]))
+        result = subprocess.run([os.sys.executable, str(SCRIPT), "plan", "--tag", "v0.1.1",
                                  "--head", head, "--repository", "Example/Proton-MCP",
                                  "--releases", "releases.json"],
                                 check=True, capture_output=True, text=True)

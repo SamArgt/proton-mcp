@@ -1,41 +1,19 @@
 name: Release stack
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - Cargo.toml
-      - Cargo.lock
-      - src/**
-      - deploy/bridge/Dockerfile
-      - deploy/bridge/.dockerignore
-      - deploy/bridge/entrypoint.sh
-      - deploy/bridge/guided/**
-      - deploy/release.json
-      - deploy/compose.yaml
-      - deploy/compose.tunnel.yaml
-      - deploy/config.example.toml
-      - deploy/config.standalone.toml
-      - deploy/kubernetes/**
-      - .github/workflows/release.yml
-      - .github/actions/build-image/**
-      - .github/scripts/automation.py
-      - .github/scripts/package_release.py
+    tags: ['v*.*.*']
 
 permissions:
   contents: read
 
-# One version reservation and publication sequence for the complete stack.
 concurrency:
   group: release-stack
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:
@@ -53,47 +31,47 @@ jobs:
       - name: Plan the stack release
         id: plan
         run: |
-          python3 .github/scripts/automation.py plan --head "$GITHUB_SHA" \
+          python3 .github/scripts/automation.py plan --tag "$GITHUB_REF_NAME" --head "$GITHUB_SHA" \
             --repository "$GITHUB_REPOSITORY" --releases "$RUNNER_TEMP/releases.json"
-      - name: Reserve the version with a draft release
-        if: steps.plan.outputs.changed == 'true' && steps.plan.outputs.draft_exists != 'true'
+      - name: Create the draft for the existing tag
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.draft_exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft \
+          gh release create "$RELEASE_TAG" --verify-tag --target "$GITHUB_SHA" --draft \
             --title "Proton MCP $RELEASE_TAG" --notes 'Stack build and verification are pending.'
       - uses: ./.github/actions/setup-kubernetes
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
       - name: Check deployment and release automation
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         run: |
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python3 .github/scripts/automation.py validate
           python3 deploy/check.py
       - name: Build and verify MCP
         id: mcp
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: ./.github/actions/build-image
         with:
           component: proton-mcp
           version: ${{ steps.plan.outputs.version }}
       - name: Build and verify Bridge
         id: bridge
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: ./.github/actions/build-image
         with:
           component: proton-bridge
           version: ${{ steps.plan.outputs.version }}
       - name: Log in to GHCR
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push both tested images and package the deployment
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         env:
           REGISTRY: ${{ steps.plan.outputs.registry }}
           VERSION: ${{ steps.plan.outputs.version }}
@@ -110,15 +88,16 @@ jobs:
             --sha "$GITHUB_SHA" --mcp-digest "$MCP_DIGEST" --bridge-digest "$BRIDGE_DIGEST" \
             --output "$RUNNER_TEMP/stack-release"
       - name: Publish the complete release
-        if: steps.plan.outputs.changed == 'true'
+        if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          LATEST: ${{ steps.plan.outputs.latest }}
         run: |
           gh release upload "$RELEASE_TAG" --clobber \
             "$RUNNER_TEMP/stack-release/proton-mcp-deploy.tar.gz" \
             "$RUNNER_TEMP/stack-release/proton-mcp-deploy.tar.gz.sha256" \
             "$RUNNER_TEMP/stack-release/images.json"
-          gh release edit "$RELEASE_TAG" --draft=false --latest \
+          gh release edit "$RELEASE_TAG" --draft=false --latest="$LATEST" \
             --notes-file "$RUNNER_TEMP/stack-release/release-notes.md"
           cat "$RUNNER_TEMP/stack-release/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
