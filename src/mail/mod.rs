@@ -17,6 +17,28 @@ use tokio::sync::Semaphore;
 
 pub use bridge::MailAdapter;
 
+/// One completely loaded Bridge credential/certificate generation.
+pub(crate) struct BridgeMaterial {
+    certificate: Vec<u8>,
+    credential: Vec<u8>,
+}
+impl BridgeMaterial {
+    pub(crate) fn load(config: &BridgeConfig, limits: &MailLimits) -> Result<Self, String> {
+        Ok(Self {
+            certificate: crate::config::read_bounded(
+                &config.certificate_file,
+                limits.certificate_bytes,
+                "bridge.certificate_file",
+            )?,
+            credential: crate::config::read_bounded(
+                &config.credential_file,
+                limits.credential_file_bytes,
+                "bridge.credential_file",
+            )?,
+        })
+    }
+}
+
 /// Operator-tunable mail resource limits. Defaults are documented in config.toml.
 #[derive(Debug, Clone)]
 pub struct MailLimits {

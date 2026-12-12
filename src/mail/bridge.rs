@@ -72,6 +72,18 @@ impl MailAdapter {
         settings: MailLimits,
     ) -> Result<Self, String> {
         settings.validate()?;
+        let material = BridgeMaterial::load(&config, &settings)?;
+        Self::from_material(config, owner, reference_key, settings, material)
+    }
+
+    pub(crate) fn from_material(
+        config: BridgeConfig,
+        owner: String,
+        reference_key: Vec<u8>,
+        settings: MailLimits,
+        material: BridgeMaterial,
+    ) -> Result<Self, String> {
+        settings.validate()?;
         let address: SocketAddr = config
             .address
             .parse()
@@ -81,17 +93,11 @@ impl MailAdapter {
         }
         ServerName::try_from(config.tls_server_name.clone())
             .map_err(|_| "invalid bridge.tls_server_name")?;
-        let pem = crate::config::read_bounded(
-            &config.certificate_file,
-            settings.certificate_bytes,
-            "bridge.certificate_file",
+        let verifier = super::tls::BridgeCertificate::from_pem(
+            &material.certificate,
+            settings.certificate_count,
         )?;
-        let verifier = super::tls::BridgeCertificate::from_pem(&pem, settings.certificate_count)?;
-        let credential_bytes = crate::config::read_bounded(
-            &config.credential_file,
-            settings.credential_file_bytes,
-            "bridge.credential_file",
-        )?;
+        let credential_bytes = material.credential;
         let credential: Credential = toml::from_str(
             std::str::from_utf8(&credential_bytes).map_err(|_| "invalid bridge.credential_file")?,
         )

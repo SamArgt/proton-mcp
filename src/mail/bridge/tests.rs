@@ -1292,9 +1292,12 @@ async fn indexer_yields_to_writes_and_does_not_restore_invalidated_content() {
     index.invalidate(vec!["INBOX".into()]).await.unwrap();
     drop(held);
     assert_eq!(worker.await.unwrap(), Err(MailError::IndexUnavailable));
-    assert_eq!(
-        index.known("INBOX".into(), 7, 1, 4).await,
-        Err(MailError::IndexUnavailable)
+    assert!(
+        index
+            .known("INBOX".into(), 7, 1, 4)
+            .await
+            .unwrap()
+            .is_empty()
     );
     assert_eq!(fixture.state.fetch_started.load(Ordering::SeqCst), 1);
 }

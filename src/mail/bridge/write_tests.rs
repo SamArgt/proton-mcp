@@ -123,6 +123,7 @@ impl TestPeer {
                 "owner".into(),
                 vec![7; 32],
             )
+            .await
             .unwrap();
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -896,11 +897,121 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
         let star = index
             .page(snapshots[1], "Starred".into(), 7, "filter".into(), 0, 10)
             .await;
-        if starred {
-            assert!(matches!(star, Err(MailError::CursorExpired)));
-        } else {
-            assert_eq!(star.unwrap().coverage.indexed, 1);
-        }
+        assert_eq!(star.unwrap().coverage.indexed, 1);
         peer.task.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn stalled_smtp_allows_receipt_replays_and_independent_submissions() {
+    let mut config = permissions();
+    config.permissions.send = true;
+    let mut peer = TestPeer::new(vec![], true, config).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(peer.adapter.writes.as_mut().unwrap())
+        .unwrap()
+        .config
+        .smtp_address = listener.local_addr().unwrap().to_string();
+    let input = |key: &str| SendInput {
+        idempotency_key: key.into(),
+        content: content(),
+    };
+    let completed = "synthetic-completed-key";
+    {
+        let w = peer.adapter.writes.as_ref().unwrap();
+        let digest = crate::mail::receipts::digest(
+            &w.key,
+            &w.owner,
+            &w.config.sender,
+            &serde_json::to_vec(&content()).unwrap(),
+        );
+        w.receipts
+            .as_ref()
+            .unwrap()
+            .run(move |store| {
+                store.begin(completed, &digest)?;
+                store.finish(completed, SendOutcome::Accepted)
+            })
+            .await
+            .unwrap();
+    }
+    let submit = || {
+        let adapter = peer.adapter.clone();
+        tokio::spawn(async move {
+            adapter
+                .send(SendInput {
+                    idempotency_key: "synthetic-stalled-key".into(),
+                    content: content(),
+                })
+                .await
+        })
+    };
+    // Both requests start together; exactly one may reserve the key and connect.
+    let mut first = submit();
+    let mut second = submit();
+    let (_socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (first_finished, duplicate) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            result = &mut first => (true, result.unwrap().unwrap()),
+            result = &mut second => (false, result.unwrap().unwrap()),
+        }
+    })
+    .await
+    .unwrap();
+    assert!(duplicate.replayed);
+    assert_eq!(duplicate.outcome, SendOutcome::Unknown);
+    let slow = if first_finished { second } else { first };
+    let replay = tokio::time::timeout(
+        Duration::from_millis(200),
+        peer.adapter.send(input(completed)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(replay.outcome, SendOutcome::Accepted);
+    assert!(replay.replayed);
+    let pending = peer
+        .adapter
+        .send(input("synthetic-stalled-key"))
+        .await
+        .unwrap();
+    assert_eq!(pending.outcome, SendOutcome::Unknown);
+    assert!(pending.replayed);
+    let mut conflicting = input("synthetic-stalled-key");
+    conflicting.content.subject = "Different synthetic content".into();
+    assert_eq!(
+        peer.adapter.send(conflicting).await.unwrap_err(),
+        MailError::ReceiptConflict
+    );
+    let other = tokio::spawn({
+        let adapter = peer.adapter.clone();
+        async move {
+            adapter
+                .send(SendInput {
+                    idempotency_key: "synthetic-second-key".into(),
+                    content: content(),
+                })
+                .await
+        }
+    });
+    let (_other_socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    slow.abort();
+    other.abort();
+    let _ = slow.await;
+    let _ = other.await;
+    assert_eq!(
+        peer.adapter
+            .send(input("synthetic-stalled-key"))
+            .await
+            .unwrap()
+            .outcome,
+        SendOutcome::Unknown
+    );
+    peer.task.abort();
 }

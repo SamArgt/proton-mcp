@@ -63,7 +63,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Smtp<T> {
 }
 impl MailAdapter {
     pub async fn send(&self, input: SendInput) -> Result<SendResult, MailError> {
-        let w = self.writes.as_deref().ok_or(MailError::PermissionDenied)?;
+        let w = self.writes.as_ref().ok_or(MailError::PermissionDenied)?;
         if !w.config.permissions.send {
             return Err(MailError::PermissionDenied);
         }
@@ -83,26 +83,42 @@ impl MailAdapter {
             &serde_json::to_vec(&input.content).map_err(|_| MailError::InvalidArguments)?,
         );
         let transaction = async {
-            let mut store = obs::wait(
-                "receipt_lock",
-                w.receipts
-                    .as_ref()
-                    .ok_or(MailError::ReceiptUnavailable)?
-                    .lock(),
-            )
-            .await;
-            // Replays bypass rate limits, but never perform network work.
-            if let Some(outcome) = store.lookup(&input.idempotency_key, &digest)? {
+            let store = w.receipts.as_ref().ok_or(MailError::ReceiptUnavailable)?;
+            // Completed and pending replays never wait for SMTP capacity.
+            let key = input.idempotency_key.clone();
+            let request_digest = digest.clone();
+            if let Some(outcome) = store
+                .run(move |store| store.lookup(&key, &request_digest))
+                .await?
+            {
                 return Ok(SendResult {
                     outcome,
                     replayed: true,
                 });
             }
-            w.rate(true)?;
             let _permit = obs::stage("mail_permit", self.limits.semaphore.acquire())
                 .await
                 .map_err(|_| MailError::Unavailable)?;
-            store.begin(&input.idempotency_key, &digest)?;
+            let key = input.idempotency_key.clone();
+            let request_digest = digest.clone();
+            let writes = w.clone();
+            // Recheck and reserve atomically: a concurrent same-key request may
+            // have reserved the receipt while this request waited for capacity.
+            if let Some(outcome) = store
+                .run(move |store| {
+                    if let Some(outcome) = store.lookup(&key, &request_digest)? {
+                        return Ok(Some(outcome));
+                    }
+                    writes.rate(true)?;
+                    store.begin(&key, &request_digest)
+                })
+                .await?
+            {
+                return Ok(SendResult {
+                    outcome,
+                    replayed: true,
+                });
+            }
             let message_id = receipts::digest(
                 &w.key,
                 &w.owner,
@@ -111,8 +127,11 @@ impl MailAdapter {
             );
             let raw = compose::encode(&input.content, &w.config.sender, &message_id, false);
             let outcome = self.smtp_send(&input, &raw).await;
+            let key = input.idempotency_key.clone();
+            let recorded = outcome.clone();
             if store
-                .finish(&input.idempotency_key, outcome.clone())
+                .run(move |store| store.finish(&key, recorded))
+                .await
                 .is_err()
             {
                 return Ok(SendResult {

@@ -85,44 +85,75 @@ struct Mailbox {
     owner_hash: String,
 }
 
-pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathBuf), String> {
-    let generation = loop {
-        match fs::read_link(root.join("current")) {
-            Ok(name)
-                if name.components().count() == 1
-                    && name
-                        .to_str()
-                        .is_some_and(|s| s.starts_with("mail-") && s.len() < 80) =>
-            {
-                break name;
-            }
-            Ok(_) => return Err("invalid guided mailbox generation".into()),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                tokio::time::sleep(Duration::from_millis(config.guided.poll_interval_ms)).await
-            }
-            Err(_) => return Err("cannot access guided mailbox generation".into()),
+/// Retry a whole immutable generation when publication races any file read.
+/// Errors in a stable generation remain fatal rather than spinning on bad state.
+fn read_snapshot<T>(
+    root: &Path,
+    read: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<Option<(PathBuf, T)>, String> {
+    let generation = match fs::read_link(root.join("current")) {
+        Ok(name)
+            if name.components().count() == 1
+                && name
+                    .to_str()
+                    .is_some_and(|s| s.starts_with("mail-") && s.len() < 80) =>
+        {
+            name
         }
+        Ok(_) => return Err("invalid guided mailbox generation".into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cannot access guided mailbox generation".into()),
     };
-    let dir = root.join(&generation);
-    let mut bytes = Vec::new();
-    File::open(dir.join("mailbox.json"))
-        .and_then(|file| {
-            file.take(config.guided.mailbox_file_bytes as u64 + 1)
-                .read_to_end(&mut bytes)
+    let result = read(&root.join(&generation));
+    match fs::read_link(root.join("current")) {
+        Ok(current) if current != generation => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("cannot access guided mailbox generation".into()),
+        Ok(_) => result.map(|value| Some((generation, value))),
+    }
+}
+
+pub(crate) async fn activate(
+    config: &mut Config,
+    root: &Path,
+) -> Result<(String, PathBuf, crate::mail::BridgeMaterial), String> {
+    let (generation, (mailbox, bridge, material)) = loop {
+        let root = root.to_owned();
+        let mut bridge = config.bridge.clone();
+        let mail_limits = config.mail.clone();
+        let mailbox_limit = config.guided.mailbox_file_bytes;
+        let loaded = tokio::task::spawn_blocking(move || {
+            read_snapshot(&root, |dir| {
+                let bytes = crate::config::read_bounded(
+                    &dir.join("mailbox.json"),
+                    mailbox_limit,
+                    "guided mailbox",
+                )?;
+                let mailbox: Mailbox =
+                    serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
+                if mailbox.smtp_port == 0
+                    || !crate::mail::write::valid_sender(&mailbox.sender)
+                    || mailbox.port == 0
+                    || mailbox.owner_hash.len() != 64
+                    || !mailbox.owner_hash.bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err("invalid guided mailbox identity or port".into());
+                }
+                bridge.address = format!("127.0.0.1:{}", mailbox.port);
+                bridge.tls_server_name = "127.0.0.1".into();
+                bridge.certificate_file = dir.join("cert.pem");
+                bridge.credential_file = dir.join("credential.toml");
+                let material = crate::mail::BridgeMaterial::load(&bridge, &mail_limits)?;
+                Ok((mailbox, bridge, material))
+            })
         })
-        .map_err(|_| "cannot read guided mailbox")?;
-    if bytes.len() > config.guided.mailbox_file_bytes {
-        return Err("guided mailbox exceeds size limit".into());
-    }
-    let mailbox: Mailbox = serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
-    if mailbox.smtp_port == 0
-        || !crate::mail::write::valid_sender(&mailbox.sender)
-        || mailbox.port == 0
-        || mailbox.owner_hash.len() != 64
-        || !mailbox.owner_hash.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Err("invalid guided mailbox identity or port".into());
-    }
+        .await
+        .map_err(|_| "cannot load guided mailbox")??;
+        if let Some(loaded) = loaded {
+            break loaded;
+        }
+        tokio::time::sleep(Duration::from_millis(config.guided.poll_interval_ms)).await;
+    };
     // A replacement Bridge volume must never make old references valid for a different account.
     let mut hash = Sha256::new();
     hash.update(config.mailbox_owner.as_bytes());
@@ -130,11 +161,8 @@ pub async fn activate(config: &mut Config, root: &Path) -> Result<(String, PathB
     hash.update(mailbox.owner_hash.as_bytes());
     config.write.smtp_address = format!("127.0.0.1:{}", mailbox.smtp_port);
     config.write.sender = mailbox.sender;
-    config.bridge.address = format!("127.0.0.1:{}", mailbox.port);
-    config.bridge.tls_server_name = "127.0.0.1".into();
-    config.bridge.certificate_file = dir.join("cert.pem");
-    config.bridge.credential_file = dir.join("credential.toml");
-    Ok((format!("{:x}", hash.finalize()), generation))
+    config.bridge = bridge;
+    Ok((format!("{:x}", hash.finalize()), generation, material))
 }
 
 /// End this MCP process when Bridge publishes a replacement. Compose starts it
@@ -204,6 +232,12 @@ mod tests {
         assert_eq!(fs::metadata(key).unwrap().permissions().mode() & 0o077, 0);
         let gen_dir = temp.path().join("mail-test");
         fs::create_dir(&gen_dir).unwrap();
+        fs::write(gen_dir.join("cert.pem"), b"synthetic certificate").unwrap();
+        fs::write(
+            gen_dir.join("credential.toml"),
+            b"username='synthetic'\npassword='synthetic'\n",
+        )
+        .unwrap();
         symlink("mail-test", temp.path().join("current")).unwrap();
         let mut owners = Vec::new();
         for digit in ["a", "b"] {
@@ -214,7 +248,7 @@ mod tests {
             .unwrap();
             let mut config: Config =
                 toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
-            let (owner, generation) = activate(&mut config, temp.path()).await.unwrap();
+            let (owner, generation, _) = activate(&mut config, temp.path()).await.unwrap();
             owners.push(owner);
             assert_eq!(generation, Path::new("mail-test"));
             assert_eq!(config.bridge.address, "127.0.0.1:2143");
@@ -229,5 +263,48 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rotation_retries_the_complete_snapshot_and_loaded_material_survives_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        for name in ["mail-old", "mail-new"] {
+            let dir = temp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("mailbox.json"), serde_json::json!({"port":1143,"smtp_port":1025,"sender":"synthetic@example.invalid","owner_hash":"a".repeat(64)}).to_string()).unwrap();
+            fs::write(dir.join("cert.pem"), cert.cert.pem()).unwrap();
+            fs::write(
+                dir.join("credential.toml"),
+                "username='synthetic'\npassword='synthetic-password'\n",
+            )
+            .unwrap();
+        }
+        symlink("mail-old", temp.path().join("current")).unwrap();
+        let raced = read_snapshot(temp.path(), |dir| {
+            let _metadata = fs::read(dir.join("mailbox.json")).unwrap();
+            symlink("mail-new", temp.path().join("next")).unwrap();
+            fs::rename(temp.path().join("next"), temp.path().join("current")).unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            fs::read(dir.join("credential.toml")).map_err(|_| "removed during rotation".into())
+        })
+        .unwrap();
+        assert!(raced.is_none());
+        let mut config: Config =
+            toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+        let (owner, generation, material) = activate(&mut config, temp.path()).await.unwrap();
+        assert_eq!(generation, Path::new("mail-new"));
+        fs::remove_dir_all(temp.path().join(&generation)).unwrap();
+        // Construction validates the captured certificate and credentials; it
+        // must never reopen the removed generation after activation.
+        crate::mail::MailAdapter::from_material(
+            config.bridge,
+            owner,
+            vec![7; 32],
+            config.mail,
+            material,
+        )
+        .unwrap();
+        assert!(read_snapshot(temp.path(), |_| Err::<(), _>("stable failure".into())).is_err());
     }
 }

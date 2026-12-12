@@ -89,6 +89,13 @@ Standalone MCP processes do not publish a dashboard token copy; the account dash
 
 The helper writes an immutable snapshot of the shared IMAP/SMTP credential, both STARTTLS ports, sending address and public certificate, then atomically selects it. MCP reads through a read-only mount.
 
+MCP loads the metadata, certificate and credential into memory as one generation,
+then rechecks the selected snapshot. If publication changes during any read, MCP
+discards the partial load and retries the complete new generation. Stable malformed
+or unreadable snapshots still fail startup. Adapter construction uses the captured
+bytes, so cleanup of an old generation cannot race a later credential/certificate
+file open. Loading runs off the async runtime; shutdown can cancel the wait.
+
 Both the helper and MCP enforce the same internal 4096-byte bound on credential fields. The helper rejects implicit-TLS mode for either protocol. A credential, sending-address or port change triggers an MCP restart under Compose.
 
 The Bridge volume keeps the session, keychain, private key and pinned account. Unexpected account or certificate changes require recovery from matching state.

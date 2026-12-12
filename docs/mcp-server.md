@@ -18,6 +18,7 @@
 | `src/index.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/schema.rs` and `src/index/schema.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
+| `src/mail/receipts.rs` | Durable send outcomes, exclusive process ownership and serialized blocking persistence independent of SMTP. |
 | `src/mail/refs.rs` | Authenticate owner-bound typed references and search cursors. |
 | `src/mail/bridge.rs` | Execute read-only IMAP operations against Bridge; `bridge/writing.rs` owns explicit writes and `bridge/smtp.rs` owns pinned SMTP. |
 | `src/mail/bridge/indexing.rs` | Synchronize index content through bounded IMAP reads and validate indexed search candidates against Bridge. |

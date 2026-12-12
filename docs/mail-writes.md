@@ -53,7 +53,7 @@ is no expunge fallback. Bridge imports new drafts as read, so updating an unread
 draft is rejected. Marking it read requires the separate tool and its independent
 approval; a draft workflow must never do that implicitly.
 
-Server writes are serialized locally. Revision checks detect changes and missing
+IMAP writes are serialized locally. Independent SMTP submissions share the bounded mail-session capacity and can run concurrently. Revision checks detect changes and missing
 UIDs but do not provide cross-client compare-and-swap or a multi-command IMAP
 transaction. Another client can still act between checks. New drafts are read;
 no write tool other than `mail_set_read_state` sets or clears an existing
@@ -111,6 +111,15 @@ network submission. Replaying a completed key returns its outcome; replaying a
 pending key returns unknown; changing content under an existing key returns
 `idempotency_conflict`. A crash cannot turn a pending receipt into permission to
 resend. This reduces duplicate sends; it does not promise exactly-once delivery.
+
+Receipt lookup/reservation and completion use short, serialized storage operations on
+blocking workers. Neither the receipt lock nor its storage permit spans SMTP or
+mail-capacity waits. Concurrent requests for the same key reserve it atomically;
+a pending replay returns unknown immediately, while unrelated submissions and
+completed replays can proceed. Filesystem work already started may finish after
+request cancellation, retaining the process lock until it completes. SMTP starts
+only after the pending receipt has been durably saved. Cancellation cannot turn
+an unfinished reservation into permission to resend.
 
 The send-receipt directory is private to MCP (0700; files 0600) with an exclusive
 process lock. Compose mounts the separate `send-receipts` volume only in MCP.

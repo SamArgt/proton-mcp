@@ -234,6 +234,7 @@ struct OAuth {
     client: Client,
     jwks_url: Url,
     keys: Mutex<KeyCache>,
+    refresh: Mutex<()>,
 }
 
 struct KeyCache {
@@ -662,6 +663,7 @@ impl OAuth {
             config,
             client,
             jwks_url,
+            refresh: Mutex::new(()),
             keys: Mutex::new(KeyCache {
                 keys,
                 loaded_at: now,
@@ -699,30 +701,36 @@ impl OAuth {
             return Err(Rejection::Unauthorized);
         }
         let algorithm = format!("{:?}", header.alg);
-        let mut cache = self.keys.lock().await;
         let matches_key = |key: &&TrustedKey| {
             (header.kid.is_none() || key.kid.as_deref() == header.kid.as_deref())
                 && key.algorithm.as_ref().is_none_or(|alg| alg == &algorithm)
         };
-        let stale = cache.loaded_at.elapsed() >= Duration::from_secs(self.limits.key_ttl_secs);
-        let unknown = !cache.keys.iter().any(|key| matches_key(&key));
-        if (stale || unknown)
-            && cache.attempted_at.elapsed()
-                >= Duration::from_secs(self.limits.refresh_interval_secs)
-        {
-            cache.attempted_at = Instant::now();
-            match crate::observability::stage(
-                "oauth_key_refresh",
-                fetch_keys(&self.client, &self.jwks_url, &self.limits),
-            )
-            .await
+        let needs_refresh = |cache: &KeyCache| {
+            cache.loaded_at.elapsed() >= Duration::from_secs(self.limits.key_ttl_secs)
+                || !cache.keys.iter().any(|key| matches_key(&key))
+        };
+        let mut cache = self.keys.lock().await;
+        if needs_refresh(&cache) {
+            // Refreshes are single-flight, but fresh known keys never wait for network I/O.
+            drop(cache);
+            let _refresh = self.refresh.lock().await;
+            cache = self.keys.lock().await;
+            if needs_refresh(&cache)
+                && cache.attempted_at.elapsed()
+                    >= Duration::from_secs(self.limits.refresh_interval_secs)
             {
-                Ok(keys) => {
+                cache.attempted_at = Instant::now();
+                drop(cache);
+                let fetched = crate::observability::stage(
+                    "oauth_key_refresh",
+                    fetch_keys(&self.client, &self.jwks_url, &self.limits),
+                )
+                .await;
+                cache = self.keys.lock().await;
+                if let Ok(keys) = fetched {
                     cache.keys = keys;
                     cache.loaded_at = Instant::now();
                 }
-                Err(()) if stale => return Err(Rejection::Unauthorized),
-                Err(()) => (),
             }
         }
         if cache.loaded_at.elapsed() >= Duration::from_secs(self.limits.key_ttl_secs) {
@@ -785,6 +793,7 @@ mod tests {
             config: config(),
             client: Client::new(),
             jwks_url: Url::parse("https://issuer.example.test/keys").unwrap(),
+            refresh: Mutex::new(()),
             keys: Mutex::new(KeyCache {
                 keys: parse_keys(&serde_json::from_str(TEST_JWKS).unwrap()).unwrap(),
                 loaded_at: now,
@@ -1509,5 +1518,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
+    }
+    #[tokio::test]
+    async fn slow_unknown_key_refresh_does_not_block_valid_cached_keys() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut provider = oauth();
+        provider.jwks_url =
+            Url::parse(&format!("https://{}/keys", listener.local_addr().unwrap())).unwrap();
+        provider.keys.lock().await.attempted_at = Instant::now() - Duration::from_secs(61);
+        let provider = Arc::new(provider);
+        let valid = sign(&claims());
+        assert_eq!(provider.verify(&valid).await, Ok(()));
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("unknown-review-key".into());
+        let unknown = encode(
+            &header,
+            &claims(),
+            &EncodingKey::from_rsa_pem(TEST_KEY).unwrap(),
+        )
+        .unwrap();
+        let refresh = tokio::spawn({
+            let provider = provider.clone();
+            async move { provider.verify(&unknown).await }
+        });
+        let (_socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(150), provider.verify(&valid))
+                .await
+                .unwrap(),
+            Ok(())
+        );
+        refresh.abort();
+        let _ = refresh.await;
+        assert_eq!(provider.verify(&valid).await, Ok(()));
     }
 }

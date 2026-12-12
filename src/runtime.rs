@@ -52,23 +52,29 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         "waiting_for_mailbox",
         config.guided_mailbox.is_some() as i64,
     );
-    let (reference_owner, generation) = if let Some(root) = guided_mailbox {
-        let (owner, name) = tokio::select! {
+    let (reference_owner, generation, material) = if let Some(root) = guided_mailbox {
+        let (owner, name, material) = tokio::select! {
             result = guided::activate(&mut config, &root) => result?,
             _ = shutdown_signal() => return Ok(()),
         };
-        (owner, Some((root, name)))
+        (owner, Some((root, name)), material)
     } else {
-        (config.mailbox_owner.clone(), None)
+        (
+            config.mailbox_owner.clone(),
+            None,
+            crate::mail::BridgeMaterial::load(&config.bridge, &config.mail)?,
+        )
     };
     crate::observability::metrics().value("service", "waiting_for_mailbox", 0);
-    let mut mail = MailAdapter::new_configured(
+    let mut mail = MailAdapter::from_material(
         config.bridge,
         reference_owner.clone(),
         reference_key.clone(),
         config.mail,
+        material,
     )?
-    .with_writes(config.write, reference_owner.clone(), reference_key)?;
+    .with_writes(config.write, reference_owner.clone(), reference_key)
+    .await?;
     if config.index.enabled {
         let index = Index::open(config.index.clone(), reference_owner).await?;
         mail = mail.with_index(index);

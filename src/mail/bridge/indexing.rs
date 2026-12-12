@@ -62,6 +62,8 @@ impl MailAdapter {
     }
 
     pub(crate) async fn index_cycle(&self, index: &Arc<Index>) -> Result<(), MailError> {
+        let worker = index.worker_view();
+        let index = &worker;
         let names = self
             .index_read(async {
                 let folders = self.list_folders().await?;
@@ -141,7 +143,7 @@ impl MailAdapter {
             self.index_read(index.finish_range(folder.clone(), generation, low, next, uids))
                 .await?;
             next = low.saturating_sub(1);
-            index.publish_status(false).await?;
+            let _ = index.publish_status(false).await;
         }
         Ok(())
     }
@@ -190,8 +192,8 @@ impl MailAdapter {
                 })
                 .await;
             // Commit separately so even a timed-out extraction can be recorded.
-            // Each SQL update verifies the folder still exists: a write between
-            // extraction and commit must not let stale work repopulate its cache.
+            // Each SQL operation checks the worker revision: a write between
+            // extraction and commit must not let stale work advance the cache.
             let succeeded = match document {
                 Ok(document) => {
                     self.index_read(index.put(folder.to_owned(), generation, document))
@@ -216,7 +218,7 @@ impl MailAdapter {
             } else {
                 consecutive_failures + 1
             };
-            index.publish_status(consecutive_failures > 0).await?;
+            let _ = index.publish_status(consecutive_failures > 0).await;
             if consecutive_failures >= index.config.max_consecutive_failures {
                 return Err(MailError::Unavailable);
             }

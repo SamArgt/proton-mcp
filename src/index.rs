@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -138,13 +138,17 @@ impl Drop for IndexLock {
     }
 }
 
+#[derive(Clone)]
 pub struct Index {
     pub config: IndexConfig,
     cursor_nonce: String,
     db: Arc<Mutex<Connection>>,
     _lock: Arc<IndexLock>,
     queue: Arc<Semaphore>,
-    last_status: Mutex<Option<(Instant, bool)>>,
+    last_status: Arc<Mutex<Option<(Instant, bool)>>>,
+    status_gate: Arc<Semaphore>,
+    revision: Arc<AtomicU64>,
+    worker_revision: Option<u64>,
     storage_full: Arc<AtomicBool>,
 }
 #[derive(Debug)]
@@ -203,10 +207,21 @@ impl Index {
             cursor_nonce,
             db: Arc::new(Mutex::new(db)),
             _lock: Arc::new(lock),
-            last_status: Mutex::new(None),
+            last_status: Arc::new(Mutex::new(None)),
+            status_gate: Arc::new(Semaphore::new(1)),
+            revision: Arc::new(AtomicU64::new(0)),
+            worker_revision: None,
             storage_full: Arc::new(AtomicBool::new(false)),
         }))
     }
+    /// A worker pass must not commit work captured before a local mailbox write.
+    /// A new pass reuses all committed content and checkpoints.
+    pub(crate) fn worker_view(&self) -> Arc<Self> {
+        let mut worker = self.clone();
+        worker.worker_revision = Some(self.revision.load(Ordering::Acquire));
+        Arc::new(worker)
+    }
+
     /// Keep a restored or rebuilt database's reused session IDs from reviving old cursors.
     pub(crate) fn cursor_nonce(&self) -> &str {
         &self.cursor_nonce
@@ -223,6 +238,9 @@ impl Index {
         let lock = self._lock.clone();
         let config = self.config.clone();
         let storage_full = self.storage_full.clone();
+        let revision = self.revision.clone();
+        let worker_revision = self.worker_revision;
+        let status_writer = self.clone();
         let timeout = Duration::from_secs(config.operation_timeout_seconds);
         let deadline = Instant::now() + timeout;
         let cancelled = CancellationToken::new();
@@ -244,7 +262,8 @@ impl Index {
                 let mut wait = obs::Operation::stage("index_database_lock");
                 let mut connection = db.lock().map_err(unavailable)?;
                 wait.finish("ok"); drop(wait);
-                if cancelled.is_cancelled() || Instant::now() >= deadline {
+                if cancelled.is_cancelled() || Instant::now() >= deadline
+                    || worker_revision.is_some_and(|expected| revision.load(Ordering::Acquire) != expected) {
                     return Err(MailError::IndexUnavailable);
                 }
                 connection
@@ -254,20 +273,22 @@ impl Index {
                     )
                     .map_err(unavailable)?;
                 let result = f(&mut connection, &config);
-                if matches!(&result, Err(MailError::IndexStorageFull)) {
+                let failed_status = if matches!(&result, Err(MailError::IndexStorageFull)) {
                     if !storage_full.swap(true, Ordering::Relaxed) {
                         tracing::warn!(max_database_bytes = config.max_database_bytes,
                             "Search index storage full: increase index.max_database_bytes or free disk space, then restart MCP; no rebuild required");
                     }
-                    // Report failures from searches as well as the background worker.
-                    // This is best effort when the filesystem itself is full.
-                    if let Ok(status) = coverage(&connection, &config, None, true) {
-                        let _ = write_status(&config, &status);
-                    }
+                    coverage(&connection, &config, None, true).ok()
+                } else { None };
+                connection.progress_handler(0, None::<fn() -> bool>).map_err(unavailable)?;
+                drop(connection);
+                // Best-effort error reporting never waits behind the status filesystem
+                // and never runs filesystem publication under the database mutex.
+                if let Some(status) = failed_status
+                    && let Ok(permit) = status_writer.status_gate.clone().try_acquire_owned()
+                {
+                    status_writer.persist_status(status, true, permit);
                 }
-                connection
-                    .progress_handler(0, None::<fn() -> bool>)
-                    .map_err(unavailable)?;
                 result
             }))),
         )
@@ -508,17 +529,22 @@ impl Index {
         .await
     }
     pub(crate) async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
+        let revision = self.revision.clone();
         self.run(move |db, _| {
             let tx = db.transaction().map_err(sql_error)?;
             for folder in folders {
-                tx.execute("DELETE FROM sessions WHERE folder=?", [&folder])
-                    .map_err(sql_error)?;
-                tx.execute("DELETE FROM documents WHERE folder=?", [&folder])
-                    .map_err(sql_error)?;
-                tx.execute("DELETE FROM folders WHERE name=?", [&folder])
-                    .map_err(sql_error)?;
+                // Membership is checked live for every search candidate. Keep
+                // text, snapshots and backfill progress; arrivals and bounded
+                // reconciliation discover additions and remove absent UIDs.
+                tx.execute(
+                    "UPDATE folders SET last_synced=NULL WHERE name=?",
+                    [&folder],
+                )
+                .map_err(sql_error)?;
             }
-            tx.commit().map_err(sql_error)
+            tx.commit().map_err(sql_error)?;
+            revision.fetch_add(1, Ordering::Release);
+            Ok(())
         })
         .await
     }
@@ -680,37 +706,72 @@ impl Index {
         .await
     }
     pub async fn publish_status(&self, degraded: bool) -> Result<(), MailError> {
-        let storage_full = self.storage_full.clone();
-        let degraded = degraded || storage_full.load(Ordering::Relaxed);
-        {
-            let mut last = self.last_status.lock().map_err(unavailable)?;
+        let timeout = Duration::from_secs(self.config.operation_timeout_seconds);
+        tokio::time::timeout(timeout, async {
+            // Status serialization is independent of database access. Only the
+            // short coverage query below acquires the database mutex.
+            let permit = self
+                .status_gate
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(unavailable)?;
+            let degraded = degraded || self.storage_full.load(Ordering::Relaxed);
             if !degraded
-                && last.is_some_and(|(at, previous_degraded)| {
-                    !previous_degraded
-                        && at.elapsed() < Duration::from_secs(self.config.status_interval_seconds)
-                })
+                && self
+                    .last_status
+                    .lock()
+                    .map_err(unavailable)?
+                    .is_some_and(|(at, previous)| {
+                        !previous
+                            && at.elapsed()
+                                < Duration::from_secs(self.config.status_interval_seconds)
+                    })
             {
                 return Ok(());
             }
-            *last = Some((Instant::now(), degraded));
-        }
-        let result = self
-            .run(move |db, c| {
-                let mut status = coverage(db, c, None, storage_full.load(Ordering::Relaxed))?;
-                if degraded && !status.storage.full {
-                    status.state = "degraded".into();
-                }
-                write_status(c, &status)
-            })
-            .await;
-        if result.is_err() {
-            *self.last_status.lock().map_err(unavailable)? = None;
-        }
-        result
+            let storage_full = self.storage_full.clone();
+            let status = self
+                .run(move |db, c| coverage(db, c, None, storage_full.load(Ordering::Relaxed)))
+                .await?;
+            self.persist_status(status, degraded, permit)
+                .await
+                .map_err(unavailable)?
+        })
+        .await
+        .map_err(unavailable)?
+    }
+
+    fn persist_status(
+        &self,
+        mut status: IndexStatus,
+        degraded: bool,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> tokio::task::JoinHandle<Result<(), MailError>> {
+        let config = self.config.clone();
+        let last = self.last_status.clone();
+        let full = self.storage_full.clone();
+        let lock = self._lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            // Prevent an offline rebuild/new instance racing a cancelled publisher.
+            let _lock = lock;
+            if full.load(Ordering::Relaxed) {
+                status.storage.full = true;
+                status.state = "storage_full".into();
+            } else if degraded {
+                status.state = "degraded".into();
+            }
+            let result = write_status(&config, &status);
+            *last.lock().map_err(unavailable)? = result
+                .as_ref()
+                .ok()
+                .map(|_| (Instant::now(), degraded || status.storage.full));
+            result
+        })
     }
 }
-// A worker can yield to writes between messages. Missing or replaced folders
-// invalidate its pending work, including blocking SQL queued before cancellation.
+// Folder generation checks complement the worker revision checked under the DB mutex.
 fn require_folder(db: &Connection, folder: &str, generation: u32) -> Result<(), MailError> {
     let present: bool = db
         .query_row(

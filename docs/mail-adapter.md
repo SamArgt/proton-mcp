@@ -89,11 +89,14 @@ A shared asynchronous lock serializes local IMAP writes against indexed searches
 and each bounded background operation. The worker releases it between message
 fetches and database updates, so a queued write need not wait for a whole indexing
 cycle. Lock waits, semaphore waits and network work share the mail deadline.
-Invalidated folders reject stale background results and checkpoint updates.
+A process-local worker revision changes before a content/location mutation. Every
+worker database operation checks its captured revision under the database mutex;
+a write therefore rejects stale extraction results and checkpoint updates even
+when their async caller was cancelled. A later pass reuses committed progress.
 
-Before a content or location mutation, affected folders' cached documents,
-checkpoints and candidate snapshots are invalidated; other folders' snapshots
-remain usable. The worker repopulates affected folders, temporarily reducing their
-search coverage. Read-state changes retain cached text because searches check
-Seen live; star changes invalidate only the Starred view. Live searches and reads
-still validate current Bridge state. Writes work without an index.
+Affected folders are marked for reconciliation without deleting their documents,
+checkpoints or candidate snapshots. Every candidate is still checked live, so a
+removed UID cannot appear in results; new occurrences enter through the arrival
+scan, and bounded reconciliation removes cached rows for absent UIDs. Read-state
+changes retain cached text because searches check Seen live; star changes mark
+only the Starred view for reconciliation. Writes work without an index.

@@ -665,63 +665,121 @@ async fn cancelled_queued_work_cannot_recreate_a_folder() {
 }
 
 #[tokio::test]
-async fn writes_invalidate_only_affected_content_and_snapshots() {
+async fn writes_preserve_content_snapshots_and_checkpoints_but_reject_stale_workers() {
     let root = tempfile::tempdir().unwrap();
     let index = Index::open(configuration(root.path()), "owner".into())
         .await
         .unwrap();
     for folder in ["Drafts", "INBOX"] {
-        index.prepare_folder(folder.into(), 7, 1, 1).await.unwrap();
         index
-            .put(folder.into(), 7, document(1, "synthetic marker"))
+            .prepare_folder(folder.into(), 7, 1000, 2)
+            .await
+            .unwrap();
+        index
+            .put(folder.into(), 7, document(999, "synthetic marker"))
+            .await
+            .unwrap();
+        index
+            .finish_range(folder.into(), 7, 500, 1000, vec![999])
             .await
             .unwrap();
     }
-    let snapshot = index
-        .snapshot("INBOX".into(), 7, "filter".into(), "marker".into())
-        .await
-        .unwrap();
     let drafts = index
         .snapshot("Drafts".into(), 7, "filter".into(), "marker".into())
         .await
         .unwrap();
+    let stale = index.worker_view();
     index.invalidate(vec!["Drafts".into()]).await.unwrap();
     let page = index
-        .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+        .page(drafts, "Drafts".into(), 7, "filter".into(), 0, 10)
         .await
         .unwrap();
-    assert_eq!(page.items.len(), 1);
-    assert!(matches!(
+    assert_eq!(page.items[0].uid, 999);
+    assert_eq!(
         index
-            .page(drafts, "Drafts".into(), 7, "filter".into(), 0, 10)
-            .await,
-        Err(MailError::CursorExpired)
-    ));
-    // Work fetched before invalidation cannot restore documents or checkpoints.
-    assert!(matches!(
-        index
-            .put("Drafts".into(), 7, document(1, "stale content"))
-            .await,
+            .prepare_folder("Drafts".into(), 7, 1001, 3)
+            .await
+            .unwrap(),
+        499
+    );
+    assert_eq!(
+        index.fresh_boundary("Drafts".into(), 7).await.unwrap(),
+        1000
+    );
+    assert_eq!(
+        index.known("INBOX".into(), 7, 1, 1000).await.unwrap(),
+        vec![999]
+    );
+    assert_eq!(
+        stale.put("Drafts".into(), 7, document(998, "stale")).await,
         Err(MailError::IndexUnavailable)
-    ));
-    assert!(matches!(
-        index.failed("Drafts".into(), 7, 1).await,
+    );
+    assert_eq!(
+        stale.failed("Drafts".into(), 7, 998).await,
         Err(MailError::IndexUnavailable)
-    ));
-    assert!(matches!(
-        index.finish_range("Drafts".into(), 7, 1, 1, vec![1]).await,
+    );
+    assert_eq!(
+        stale.finish_range("Drafts".into(), 7, 1, 499, vec![]).await,
         Err(MailError::IndexUnavailable)
-    ));
-    let remaining = index
-        .run(|db, _| {
-            db.query_row(
-                "SELECT count(*) FROM documents WHERE folder='Drafts'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(unavailable)
-        })
+    );
+    let fresh = index.worker_view();
+    fresh
+        .put("Drafts".into(), 7, document(1001, "arrival"))
         .await
         .unwrap();
-    assert_eq!(remaining, 0);
+    fresh
+        .finish_fresh_range("Drafts".into(), 7, 1001, 1001, vec![1001])
+        .await
+        .unwrap();
+    assert_eq!(
+        index
+            .prepare_folder("Drafts".into(), 7, 1001, 3)
+            .await
+            .unwrap(),
+        499
+    );
+    assert_eq!(
+        index.fresh_boundary("Drafts".into(), 7).await.unwrap(),
+        1001
+    );
+    // Reconciliation removes absent UIDs without discarding unrelated text.
+    fresh
+        .finish_range("Drafts".into(), 7, 500, 1000, vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        index.known("Drafts".into(), 7, 1, 1001).await.unwrap(),
+        vec![1001]
+    );
+}
+
+#[tokio::test]
+async fn status_writer_waits_and_failures_do_not_block_database_work() {
+    let root = tempfile::tempdir().unwrap();
+    let config = configuration(root.path());
+    let index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    index.prepare_folder("INBOX".into(), 7, 1, 1).await.unwrap();
+    let held = index.status_gate.clone().acquire_owned().await.unwrap();
+    let publish = tokio::spawn({
+        let index = index.clone();
+        async move { index.publish_status(false).await }
+    });
+    tokio::task::yield_now().await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        index.put("INBOX".into(), 7, document(1, "marker")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!publish.is_finished());
+    drop(held);
+    publish.await.unwrap().unwrap();
+    std::fs::remove_file(&config.status_file).unwrap();
+    std::fs::create_dir(&config.status_file).unwrap();
+    assert_eq!(
+        index.publish_status(true).await,
+        Err(MailError::IndexUnavailable)
+    );
+    assert_eq!(index.known("INBOX".into(), 7, 1, 1).await.unwrap(), vec![1]);
 }

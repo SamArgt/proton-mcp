@@ -83,9 +83,25 @@ Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decode
 
 Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
 
+Local writes mark affected folders for reconciliation without dropping cached
+text, historical/arrival checkpoints or existing search snapshots. Before the
+mutation, a process-local revision invalidates the current worker pass; its
+remaining database operations reject stale work, including queued blocking
+operations. The next cycle resumes committed progress. Candidate validation
+against Bridge excludes removed occurrences while bounded reconciliation catches
+up; new UIDs are prioritized by the separate arrival scan. No database schema
+change or cache rebuild is required for this coordination.
+
 Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed`, `last_synced_at` and `storage`. The `storage` object contains `database_bytes` (allocated main-database bytes, including reusable pages), `max_database_bytes` (the configured limit) and `full` (a storage-full error has occurred in this process). Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
 
-Successful writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
+Status publication has its own serialized blocking writer. Coverage is captured
+under the database mutex, then filesystem creation, sync and rename run after
+releasing it. Status-storage waits and failures do not hold up database operations;
+publication errors do not abort indexing batches. A cancelled publisher retains
+the exclusive process lock until its filesystem work finishes, so an offline
+rebuild cannot race a late status write.
+
+Successful status writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
 
 A successful empty search or absent `next_cursor` describes the indexed search snapshot only. Pending, failed or truncated mail may still contain matching text. A stale dashboard status is displayed as unknown rather than healthy.
 
@@ -202,14 +218,16 @@ Synthetic database and IMAP tests cover encryption/account binding, atomic schem
 
 ## Writes and development schema policy
 
-Authorized content and location writes invalidate affected folder documents,
-checkpoints and candidate snapshots before mutation while excluding concurrent
-index operations and indexed searches. Unrelated snapshots remain usable.
-Read-state changes preserve the cache because Seen is checked live; star changes
-invalidate only the Starred view. Background results and checkpoints cannot be
-stored for a folder invalidated since they were fetched. The existing worker
-refreshes affected folders; coverage can be incomplete until it catches up.
-Indexed search includes lock waits in its mail deadline. These write tools use the current schema. Durable send receipts are separate and
+Authorized content and location writes mark affected folders for reconciliation
+before mutation while excluding concurrent index operations and indexed searches.
+They preserve cached documents, historical/arrival checkpoints and candidate
+snapshots. A worker revision prevents older extraction results or checkpoint
+updates from committing after a write. Read-state changes preserve the cache
+because Seen is checked live; star changes mark the Starred view for reconciliation.
+The next worker pass resumes retained progress, prioritizes new UIDs and removes
+absent occurrences through bounded reconciliation. Searches always validate
+candidates against Bridge and include lock waits in their mail deadline.
+These write tools use the current schema. Durable send receipts are separate and
 must survive an index rebuild.
 
 Schema edits may update the development schema directly with an explicit cache

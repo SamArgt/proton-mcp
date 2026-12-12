@@ -174,6 +174,47 @@ impl Receipts {
         self.persist()
     }
 }
+/// Filesystem work is serialized off the async runtime. The permit and store
+/// remain owned by the blocking task if its caller times out or is cancelled.
+pub(super) struct ReceiptStore {
+    state: std::sync::Arc<std::sync::Mutex<Receipts>>,
+    gate: std::sync::Arc<tokio::sync::Semaphore>,
+}
+impl ReceiptStore {
+    pub async fn open(directory: PathBuf, owner: String, cap: usize) -> Result<Self, String> {
+        let state = tokio::task::spawn_blocking(move || Receipts::open(directory, owner, cap))
+            .await
+            .map_err(|_| "send receipt initialization failed")??;
+        Ok(Self {
+            state: std::sync::Arc::new(std::sync::Mutex::new(state)),
+            gate: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        })
+    }
+
+    pub async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Receipts) -> Result<T, MailError> + Send + 'static,
+    ) -> Result<T, MailError> {
+        let permit = crate::observability::wait("receipt_lock", self.gate.clone().acquire_owned())
+            .await
+            .map_err(|_| MailError::ReceiptUnavailable)?;
+        let state = self.state.clone();
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            span.in_scope(|| {
+                let _permit = permit;
+                let mut store = state.lock().map_err(|_| MailError::ReceiptUnavailable)?;
+                let result = operation(&mut store);
+                drop(store);
+                drop(state);
+                result
+            })
+        })
+        .await
+        .map_err(|_| MailError::ReceiptUnavailable)?
+    }
+}
+
 pub(super) fn digest(key: &[u8], owner: &str, sender: &str, content: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
     mac.update(b"proton-mcp-send-v1\0");
@@ -216,5 +257,47 @@ mod tests {
         );
         drop(r);
         assert!(Receipts::open(dir.path().join("receipts"), "other-owner".into(), 2).is_err());
+    }
+
+    #[tokio::test]
+    async fn blocking_persistence_cancellation_keeps_exclusive_ownership_and_pending_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("receipts");
+        let store = std::sync::Arc::new(
+            ReceiptStore::open(path.clone(), "owner".into(), 10)
+                .await
+                .unwrap(),
+        );
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let held = tokio::spawn({
+            let store = store.clone();
+            async move {
+                store
+                    .run(move |receipts| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        receipts.begin("synthetic-key", "digest")?;
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        // This is a current-thread runtime: reaching this point while the disk
+        // worker is blocked proves it did not occupy the async executor.
+        entered_rx.await.unwrap();
+        held.abort();
+        assert!(held.await.unwrap_err().is_cancelled());
+        assert!(Receipts::open(path.clone(), "owner".into(), 10).is_err());
+        let gate = store.gate.clone();
+        drop(store);
+        assert!(Receipts::open(path.clone(), "owner".into(), 10).is_err());
+        release_tx.send(()).unwrap();
+        let _idle = gate.acquire().await.unwrap();
+        let reopened = Receipts::open(path, "owner".into(), 10).unwrap();
+        assert_eq!(
+            reopened.lookup("synthetic-key", "digest").unwrap(),
+            Some(SendOutcome::Unknown)
+        );
     }
 }

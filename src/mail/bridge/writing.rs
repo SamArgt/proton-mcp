@@ -2,7 +2,7 @@
 use super::*;
 use crate::mail::{
     compose,
-    receipts::{self, Receipts},
+    receipts::{self, ReceiptStore},
     write::*,
 };
 use async_imap::{
@@ -10,13 +10,13 @@ use async_imap::{
     types::Flag,
 };
 use std::time::Instant;
-use tokio::{io::AsyncWriteExt, sync::Mutex};
+use tokio::io::AsyncWriteExt;
 
 pub(super) struct Writes {
     pub config: WriteConfig,
     pub owner: String,
     pub key: Vec<u8>,
-    pub receipts: Option<Mutex<Receipts>>,
+    pub receipts: Option<ReceiptStore>,
     rate: std::sync::Mutex<(Instant, usize, usize)>,
 }
 impl Writes {
@@ -65,7 +65,7 @@ fn quote(value: &str) -> Result<String, MailError> {
     ))
 }
 impl MailAdapter {
-    pub fn with_writes(
+    pub async fn with_writes(
         mut self,
         config: WriteConfig,
         owner: String,
@@ -81,11 +81,14 @@ impl MailAdapter {
             return Err("write.message_bytes is too large for mail.wire_bytes".into());
         }
         let receipts = if config.permissions.send {
-            Some(Mutex::new(Receipts::open(
-                config.receipt_directory.clone(),
-                owner.clone(),
-                config.max_receipts,
-            )?))
+            Some(
+                ReceiptStore::open(
+                    config.receipt_directory.clone(),
+                    owner.clone(),
+                    config.max_receipts,
+                )
+                .await?,
+            )
         } else {
             None
         };
