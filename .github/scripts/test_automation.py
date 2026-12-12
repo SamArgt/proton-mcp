@@ -104,7 +104,7 @@ class GitTests(unittest.TestCase):
         self.assertTrue(plan["publish"] and plan["latest"])
         self.assertEqual(plan["version"], "2.0.0")
         self.assertEqual(plan["registry"], "ghcr.io/example/proton-mcp")
-        self.assertFalse(next_tag(self.base)["tag"])
+        self.assertEqual(next_tag(self.base), {"tag": "v2.0.0", "create": False})
 
     def test_manual_minor_resets_patch_and_ignores_prereleases(self):
         for tag in ("v0.9.9", "v0.10.0", "v1.0.0-rc.1", "plugin-v2.0.0"):
@@ -113,18 +113,32 @@ class GitTests(unittest.TestCase):
         merge = self.commit()
         self.write("later", "Later unrelated merge")
         self.commit()
-        self.assertEqual(next_tag(merge)["tag"], "v0.10.1")
+        self.assertEqual(next_tag(merge), {"tag": "v0.10.1", "create": True})
         self.git("tag", "v0.10.1", merge)
-        self.assertFalse(next_tag(merge)["tag"])
+        self.assertEqual(next_tag(merge), {"tag": "v0.10.1", "create": False})
         self.assertTrue(self.plan("v0.10.1", head=merge)["publish"])
         self.assertEqual(next_tag("HEAD")["tag"], "v0.10.2")
+
+    def test_dispatch_retry_recovers_original_tag_after_newer_release(self):
+        self.git("tag", "v0.2.0")
+        self.write("change", "First merge")
+        merge = self.commit()
+        tag = next_tag(merge)["tag"]
+        self.git("tag", tag, merge)
+        self.write("change", "Next merge")
+        self.git("tag", "v0.2.2", self.commit())
+        self.assertEqual(next_tag(merge), {"tag": "v0.2.1", "create": False})
+        self.assertTrue(self.plan(tag, head=merge)["publish"])
+        self.git("tag", "v0.3.0", merge)
+        with self.assertRaisesRegex(ValueError, "Multiple stable tags"):
+            next_tag(merge)
 
     def test_late_merge_and_mismatched_sha(self):
         self.write("later", "Newer merge")
         self.commit()
         self.git("tag", "v0.2.0")
         self.assertFalse(next_tag(self.base)["tag"])
-        with self.assertRaisesRegex(ValueError, "push commit"):
+        with self.assertRaisesRegex(ValueError, "workflow commit"):
             self.plan("v0.2.0", head=self.base)
 
     def test_only_stable_tag_versions_can_publish(self):

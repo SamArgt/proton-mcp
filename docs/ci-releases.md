@@ -23,7 +23,7 @@ Changes inside `plugins/proton/` require a stable `major.minor.patch` version gr
 
 ## Stack releases
 
-[Release stack](../.github/workflows/release.yml) runs only when a new stable `vMAJOR.MINOR.PATCH` tag is pushed. The tag selects both the commit and the stack version. The commit must be reachable from `main`. Ordinary merges and pushes to `main` do not publish anything.
+[Release stack](../.github/workflows/release.yml) publishes from a stable `vMAJOR.MINOR.PATCH` tag. The tag selects both the commit and the stack version. The commit must be reachable from `main`. Ordinary merges and pushes to `main` do not publish anything.
 
 | How to release | Result |
 |---|---|
@@ -38,9 +38,11 @@ git tag v0.3.0 origin/main
 git push origin refs/tags/v0.3.0
 ```
 
-Create the `autorelease` label and install a private GitHub App on this repository alone with Contents read/write permission. Webhooks are unnecessary. Set the Actions variable `AUTORELEASE_APP_CLIENT_ID` and Actions secret `AUTORELEASE_APP_PRIVATE_KEY`. Only the tag creation step uses the App token. [GitHub suppresses push workflows for tags created by GITHUB_TOKEN](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). The privileged merge workflow runs trusted automation from `main` and never checks out the PR head. Restrict creation of release tags to trusted maintainers and the App, and protect tags against updates and deletion.
+Create the `autorelease` label. The merge job uses the built-in `GITHUB_TOKEN` with `contents: write` to create the tag and `actions: write` to dispatch Release stack on that tag. [GitHub suppresses push workflows for tags created by this token but allows explicit dispatch](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). Manual tag pushes trigger Release stack directly. Branch dispatches skip publication. No separate credentials are needed.
 
-The tag job skips unmerged PRs, unlabeled PRs, already tagged commits and merges already covered by a newer stable tag. Tag creation never moves an existing ref. If a simultaneous manual push takes the chosen version, review the tags and rerun the tag job.
+The privileged merge job runs trusted automation from `main` and never checks out the PR head. It skips unmerged PRs, unlabeled PRs and merges covered by a newer tag. Tag creation never moves an existing ref. Restrict tag creation to trusted maintainers and the automation, and protect release tags against updates and deletion.
+
+If tag creation succeeds but dispatch fails, rerun Autorelease. It reuses the stable tag on the exact merge commit, even if a newer version now exists. On the first attempt an existing tag is left alone. If several stable tags point to that commit, choose the intended one explicitly with `gh workflow run release.yml --ref v0.3.0`, substituting the correct tag.
 
 GitHub workflows explicitly build both images for `linux/amd64` and test them on amd64 runners. Both images use the same release version. Local source builds instead use the Docker engine architecture for MCP/dashboard and test fixtures, while Bridge remains amd64. Release image names:
 
@@ -51,7 +53,7 @@ GitHub workflows explicitly build both images for `linux/amd64` and test them on
 
 Publication runs as one serialized job.
 
-1. Validate the tag against the pushed commit and `main`. Create or resume a matching draft.
+1. Validate the tag against the workflow commit and `main`. Create or resume a matching draft.
 2. Check deployment and release automation, then build and verify both images using the MCP smoke check and offline Bridge checks.
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
 4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish only after every artifact is available. An older retry preserves the newer latest release.

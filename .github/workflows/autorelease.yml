@@ -5,14 +5,16 @@ on:
     branches: [main]
     types: [closed]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   tag:
     if: github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'autorelease')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
     concurrency:
       group: autorelease-tag
       queue: max
@@ -28,18 +30,17 @@ jobs:
         env:
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: python3 .github/scripts/automation.py next-tag --head "$MERGE_SHA"
-      # A tag created with GITHUB_TOKEN would not trigger the release workflow.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        if: steps.plan.outputs.tag != ''
-        id: app
-        with:
-          client-id: ${{ vars.AUTORELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AUTORELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
       - name: Create the tag on the merged commit
-        if: steps.plan.outputs.tag != ''
+        if: steps.plan.outputs.create == 'true'
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.plan.outputs.tag }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$MERGE_SHA"
+      # GITHUB_TOKEN suppresses push workflows. A rerun can resume after ref creation.
+      - name: Start the release on the tag
+        if: steps.plan.outputs.tag != '' && (steps.plan.outputs.create == 'true' || github.run_attempt != '1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" -f ref="$TAG"

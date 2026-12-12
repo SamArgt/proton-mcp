@@ -1,6 +1,7 @@
 name: Release stack
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*.*.*']
 
@@ -13,7 +14,10 @@ concurrency:
 
 jobs:
   release:
-    if: github.event.created && !github.event.deleted && !github.event.forced
+    if: >-
+      github.ref_type == 'tag' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.created && !github.event.deleted && !github.event.forced))
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:

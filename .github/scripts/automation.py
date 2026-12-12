@@ -93,15 +93,19 @@ def next_tag(head):
     tags = [tag for tag in git("tag", "--list", "v*").splitlines() if stable_tag(tag)]
     if not tags:
         raise ValueError("Push the first stable release tag manually")
-    if any(stable_tag(tag) for tag in git("tag", "--points-at", sha).splitlines()):
-        return {"tag": ""}
+    # Recover a missed dispatch even if another tag was pushed in the meantime.
+    existing = [tag for tag in git("tag", "--points-at", sha).splitlines() if stable_tag(tag)]
+    if len(existing) > 1:
+        raise ValueError("Multiple stable tags on this commit. Dispatch the intended tag explicitly.")
+    if existing:
+        return {"tag": existing[0], "create": False}
     major, minor, patch = max(version(tag[1:]) for tag in tags)
     previous = git("rev-parse", f"refs/tags/v{major}.{minor}.{patch}^{{commit}}")
     if ancestor(sha, previous):
-        return {"tag": ""}  # A newer merge already includes this change.
+        return {"tag": "", "create": False}  # A newer merge already includes this change.
     if not ancestor(previous, sha):
         raise ValueError("Latest stable tag is outside the merged commit's history")
-    return {"tag": f"v{major}.{minor}.{patch + 1}"}
+    return {"tag": f"v{major}.{minor}.{patch + 1}", "create": True}
 
 
 def release_plan(tag, head, repository, releases):
@@ -109,7 +113,7 @@ def release_plan(tag, head, repository, releases):
         raise ValueError("Expected a stable vMAJOR.MINOR.PATCH tag")
     sha = main_commit(head)
     if git("rev-parse", f"refs/tags/{tag}^{{commit}}") != sha:
-        raise ValueError("Tag does not match the push commit")
+        raise ValueError("Tag does not match the workflow commit")
     draft_exists = False
     latest = True
     for release in releases:
