@@ -1,5 +1,22 @@
 # CI and image releases
 
+```mermaid
+flowchart TD
+    PR["Pull request targeting main"] --> CI["Run checks selected by changed files"]
+    CI --> Gate{"CI required passed?"}
+    Gate -->|No| Fix["Resolve failed or cancelled checks"]
+    Gate -->|Yes| Merge["Merge into main"]
+    Merge --> Label{"autorelease label present?"}
+    Label -->|No| Stop["No automatic release"]
+    Label -->|Yes| Auto["Autorelease creates the next patch tag on the merge commit"]
+    Auto -->|workflow_dispatch on the tag| Release["Release stack validates the tag and commit"]
+    Manual["Maintainer pushes a new vMAJOR.MINOR.PATCH tag"] -->|Tag push| Release
+    Release --> Build["Build and verify MCP and Bridge"]
+    Build --> Push["Push both images to GHCR"]
+    Push --> Bundle["Package the deployment with pinned image digests"]
+    Bundle --> Publish["Publish the GitHub release and assets"]
+```
+
 ## Pull-request checks
 
 [CI](../.github/workflows/ci.yml) runs for pull requests targeting `main`. Change detection includes deletions and both sides of renames. A new commit cancels that PR’s superseded run.
