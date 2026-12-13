@@ -21,6 +21,12 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 
 Prefer the plain-text part of a multipart alternative. For HTML-only mail, extract readable text without loading external content. Enforce limits on fetched and decoded bytes and set `truncated` when the returned text is partial. An attachment's metadata should never require a full-message fetch. `EXAMINE` and `BODY.PEEK` preserve the unread flag. [IMAP specification](https://www.rfc-editor.org/rfc/rfc9051.html)
 
+## Bridge BODYSTRUCTURE compatibility
+
+MCP uses the standard `imap-proto` parser. Some Bridge versions return an empty disposition parameter list such as `("inline" ())` or [Go-style escapes](https://github.com/ProtonMail/gluon/blob/7e800978ab4a/imap/params.go#L88-L101) in metadata. The [IMAP grammar](https://www.rfc-editor.org/rfc/rfc3501.html#section-9) requires `NIL` or one or more parameter pairs. A backslash in a quoted string can escape only a double quote or another backslash.
+
+When a response cannot be parsed or lacks a usable structure, extraction fails. MCP does not guess which parts are safe to index. See [diagnosing failed entries](search-index.md#diagnosing-failed-entries) for warning codes and retry behavior.
+
 ## Resource limits
 
 Each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.

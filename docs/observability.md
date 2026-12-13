@@ -77,7 +77,7 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`; histogram
 | `stage_outcomes_total`, `stage_duration_seconds` | Authorization/key refresh, mail permits, write/index/receipt locks, IMAP connect/greeting/STARTTLS/TLS/login/operation, SMTP stages and final reply, index database work, helper requests and PDF extraction. Times include relevant waits. |
 | `result_items` | Sizes of returned message, folder and attachment lists; successful empty results remain success. |
 | `data_bytes` | Fetched/decoded attachment bytes, preview bytes and decoded mail text. |
-| `events_total` | Deadline expiry, attachment limits/decoding/truncation, PDF timeout, index queue rejection, receipt persistence/capacity, send outcomes/replays and trace export/drops. |
+| `events_total` | Deadline expiry, attachment limits/decoding/truncation, PDF timeout, index queue rejection, [failed extraction attempts](search-index.md#diagnosing-failed-entries) (`operation="index_extraction_failure"`, `workload="index"`, fixed reason in `outcome`), receipt persistence/capacity, send outcomes/replays and trace export/drops. |
 | `status{component="service"}` | `serving` and MCP `waiting_for_mailbox`, booleans. |
 | `status{component="index"}` | Message counts `indexed`, `pending`, `failed`, `truncated`; `database_bytes`, `database_limit_bytes`; boolean `storage_full`; Unix-second update, last-sync and last-successful-cycle timestamps. |
 | `status{component="index_state"}` | One-hot `indexing`, `ready`, `partial`, `degraded`, `storage_full`. |

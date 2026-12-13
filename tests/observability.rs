@@ -32,6 +32,15 @@ fn synthetic_service_process() {
     config.guided_mailbox = fixture["guided_mailbox"].as_str().map(Into::into);
     config.dashboard_token_file = None;
     config.reference_key_file = fixture["reference_key_file"].as_str().unwrap().into();
+    if fixture["index"]["enabled"] == true {
+        let root = config.reference_key_file.parent().unwrap();
+        config.index.enabled = true;
+        config.index.max_consecutive_failures = 7;
+        config.mail.deadline_seconds = 1;
+        config.index.database_file = root.join("index.db");
+        config.index.key_file = root.join("index.key");
+        config.index.status_file = root.join("status.json");
+    }
     config.static_token.as_mut().unwrap().token_file = fixture["static_token"]["token_file"]
         .as_str()
         .unwrap()
@@ -313,6 +322,48 @@ async fn bridge() -> (
                     let tag = line.split_whitespace().next().unwrap();
                     let response = if line.contains(" LIST ") {
                         format!("* LIST () \"/\" \"{SECRET}\"\r\n{tag} OK LIST\r\n")
+                    } else if line.contains(" EXAMINE ") {
+                        format!(
+                            "* 7 EXISTS\r\n* OK [UIDVALIDITY 7] generation\r\n* OK [UIDNEXT 8] next\r\n{tag} OK done\r\n"
+                        )
+                    } else if line.contains(" UID SEARCH ") {
+                        format!("* SEARCH 1 2 3 4 5 6 7\r\n{tag} OK done\r\n")
+                    } else if line.contains(" UID FETCH ") {
+                        // Exercise wire and parser errors carrying private data, a
+                        // timeout, two missing structures and a missing body.
+                        let uid = line.split_whitespace().nth(3).unwrap();
+                        if uid == "7" {
+                            let invalid = SECRET.repeat(2048);
+                            let _ = stream
+                                .get_mut()
+                                .write_all(format!("{invalid}\r\n").as_bytes())
+                                .await;
+                            continue;
+                        }
+                        if uid == "4" {
+                            continue;
+                        }
+                        let header = format!("Subject: {SECRET}\r\n\r\n");
+                        let fields = if line.contains("BODYSTRUCTURE") {
+                            let structure = match uid {
+                                // Empty disposition parameters and a Go-style escape.
+                                "6" => {
+                                    r#" BODYSTRUCTURE (("text" "plain" NIL NIL NIL "7BIT" 8 1)("image" "png" NIL NIL NIL "base64" 8 NIL ("inline" ()) NIL NIL) "mixed")"#
+                                }
+                                "5" => {
+                                    r#" BODYSTRUCTURE (("text" "plain" NIL NIL NIL "7BIT" 8 1)("image" "png" NIL NIL "a\tb" "base64" 8) "mixed")"#
+                                }
+                                "1" => r#" BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1)"#,
+                                _ => "",
+                            };
+                            format!(
+                                "{structure} BODY[HEADER]<0> {{{}}}\r\n{header}",
+                                header.len()
+                            )
+                        } else {
+                            format!(" BODY[1.MIME]<0> {{{}}}\r\n{header}", header.len())
+                        };
+                        format!("* 1 FETCH (UID {uid}{fields})\r\n{tag} OK done\r\n")
                     } else {
                         format!("{tag} OK done\r\n")
                     };
@@ -329,6 +380,79 @@ async fn bridge() -> (
         }
     });
     (pem, port, task, connections)
+}
+
+#[tokio::test]
+async fn index_failures_are_aggregated_and_private_even_when_a_batch_stops_early() {
+    let (pem, bridge_port, peer, _) = bridge().await;
+    let mut process = Process::configured(&pem, bridge_port, port(), true, 128, |config, dir| {
+        config["index"]["enabled"] = true.into();
+        let root = dir.join("mailbox");
+        let generation = root.join("mail-test");
+        std::fs::create_dir_all(&generation).unwrap();
+        for file in ["cert.pem", "credential.toml"] {
+            std::fs::copy(dir.join(file), generation.join(file)).unwrap();
+        }
+        std::fs::write(
+            generation.join("mailbox.json"),
+            json!({
+                "port":bridge_port, "smtp_port":1025, "sender":"test@example.invalid",
+                "owner_hash":"a".repeat(64)
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("mail-test", root.join("current")).unwrap();
+    });
+    process.ready().await;
+    let metrics = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let metrics = process.metrics().await;
+            if metrics.lines().any(|l| {
+                l.starts_with("proton_mcp_operations_total{")
+                    && l.contains("operation=\"index_cycle\"")
+                    && l.contains("outcome=\"mail_unavailable\"")
+            }) {
+                break metrics;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    process.stop().await;
+    peer.abort();
+    let stdout = std::fs::read_to_string(process.dir.path().join("stdout")).unwrap();
+    assert!(!metrics.contains(SECRET) && !stdout.contains(SECRET));
+    let rows: Vec<Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["event"] == "index_extraction_failure")
+        .collect();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    for (reason, count) in [
+        ("structure_missing", 2),
+        ("body_missing", 1),
+        ("deadline", 1),
+        ("wire_line_limit", 1),
+        ("header_response", 2),
+    ] {
+        let row = rows.iter().find(|row| row["outcome"] == reason).unwrap();
+        assert_eq!(row["result_count"], count);
+        assert_eq!(row["workload"], "index");
+        if reason == "header_response" {
+            assert!(row["message"].as_str().unwrap().contains("BODYSTRUCTURE"));
+        }
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line.starts_with("proton_mcp_events_total{")
+                    && line.contains("operation=\"index_extraction_failure\"")
+                    && line.contains("workload=\"index\"")
+                    && line.contains(&format!("outcome=\"{reason}\""))
+                    && line.ends_with(&format!("}} {count}")))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
