@@ -66,6 +66,7 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         )
     };
     crate::observability::metrics().value("service", "waiting_for_mailbox", 0);
+    let event_directory = config.write.receipt_directory.join("events");
     let mut mail = MailAdapter::from_material(
         config.bridge,
         reference_owner.clone(),
@@ -76,12 +77,27 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     .with_writes(config.write, reference_owner.clone(), reference_key)
     .await?;
     if config.index.enabled {
-        let index = Index::open(config.index.clone(), reference_owner).await?;
+        let index = Index::open(config.index.clone(), reference_owner.clone()).await?;
         mail = mail.with_index(index);
     }
     let shutdown = CancellationToken::new();
+    let mail = Arc::new(mail);
+    let events = if config.events_enabled {
+        Some(
+            crate::events::Events::open(
+                mail.clone(),
+                reference_owner,
+                auth.event_principal()?,
+                event_directory,
+                config.reference_key_file.with_file_name("events-key"),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let app = server::router_with_limits(
-        ProtonMcp::new(Arc::new(mail.clone()), config.mailbox_owner),
+        ProtonMcp::new(mail.clone(), config.mailbox_owner).with_events(events.clone()),
         auth,
         config.allowed_hosts,
         config.allowed_origins,
@@ -91,8 +107,9 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(listen_addr)
         .await
         .map_err(|_| "cannot bind listen_addr")?;
+    let event_worker = events.map(|events| tokio::spawn(events.run(shutdown.clone())));
     let worker = config.index.enabled.then(|| {
-        let worker_mail = mail.clone();
+        let worker_mail = (*mail).clone();
         let worker_shutdown = shutdown.clone();
         tokio::spawn(async move { worker_mail.run_indexer(worker_shutdown).await })
     });
@@ -116,6 +133,11 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         .await
         .map_err(|_| "HTTP server stopped unexpectedly".to_owned());
     shutdown.cancel();
+    if let Some(worker) = event_worker {
+        worker
+            .await
+            .map_err(|_| "event worker stopped unexpectedly".to_owned())?;
+    }
     if let Some(worker) = worker {
         let _ = worker.await;
     }

@@ -36,8 +36,8 @@ struct TestAttachment {
     headers: String,
     body: String,
 }
-struct Fixture {
-    adapter: MailAdapter,
+pub(crate) struct Fixture {
+    pub(crate) adapter: MailAdapter,
     state: Arc<State>,
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
@@ -48,7 +48,7 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         params.key_usages = vec![
@@ -119,7 +119,11 @@ impl Fixture {
             task,
         }
     }
-    fn commands(&self) -> Vec<String> {
+    pub(crate) fn set_boundary(&self, generation: u32, next: u32) {
+        self.state.generation.store(generation, Ordering::SeqCst);
+        self.state.next_uid.store(next, Ordering::SeqCst);
+    }
+    pub(crate) fn commands(&self) -> Vec<String> {
         self.state.commands.lock().unwrap().clone()
     }
     fn set_attachment(&self, mime: &str, encoding: &str, body: &str) {

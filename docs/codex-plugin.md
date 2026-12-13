@@ -89,6 +89,10 @@ ChatGPT on the web needs a reachable HTTPS endpoint or a Secure MCP Tunnel. A la
 
 For OAuth, use the registration method supported by your authorization server. Enter the registered application's credentials if using a pre-registered client, or choose CIMD or dynamic client registration when supported. Never paste the dashboard MCP token into OAuth fields. See [OpenAI's custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server) and [connection testing](https://developers.openai.com/plugins/deploy/connect-chatgpt).
 
+## Monitor mail with a dot
+
+Enable [MCP Events](mcp-events.md), refresh the custom MCP plugin and confirm `mail.received` is listed. Ask your dot to watch a folder or label and specify what deserves an update. Ask it to confirm the saved rule. No-auth on the MCP server cannot accept subscriptions. A static-token tunnel still authenticates the private hop.
+
 ## Secure MCP Tunnel
 
 Use this route to keep MCP private. The tunnel client polls OpenAI outbound. The deployment selects one route at a time.

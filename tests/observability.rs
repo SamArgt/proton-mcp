@@ -32,6 +32,10 @@ fn synthetic_service_process() {
     config.guided_mailbox = fixture["guided_mailbox"].as_str().map(Into::into);
     config.dashboard_token_file = None;
     config.reference_key_file = fixture["reference_key_file"].as_str().unwrap().into();
+    if fixture["events_enabled"] == true {
+        config.events_enabled = true;
+        config.write.receipt_directory = config.reference_key_file.with_file_name("sends");
+    }
     if fixture["index"]["enabled"] == true {
         let root = config.reference_key_file.parent().unwrap();
         config.index.enabled = true;
@@ -485,7 +489,16 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
         .unwrap();
     });
     let (pem, bridge_port, peer, connections) = bridge().await;
-    let mut process = Process::start(&pem, bridge_port, collector_port, false, 2048);
+    let mut process = Process::configured(
+        &pem,
+        bridge_port,
+        collector_port,
+        false,
+        2048,
+        |config, _| {
+            config["events_enabled"] = true.into();
+        },
+    );
     process.ready().await;
     for _ in 0..100 {
         if process.metrics().await.contains("state=\"serving\"} 1") {
@@ -504,6 +517,12 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
             .0,
         401
     );
+    let (_, rejected) = process.call("events/subscribe",json!({
+        "name":"mail.received","arguments":{"subject":SECRET,"sender":SECRET},
+        "delivery":{"mode":"webhook","url":format!("https://127.0.0.1/{SECRET}"),"secret":SECRET}
+    }),true).await;
+    assert_eq!(rejected["error"]["code"], -32602);
+    assert!(!rejected.to_string().contains(SECRET));
     assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
     let (_, folders) = process
         .call(
@@ -558,6 +577,7 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
     for expected in [
         "operation=\"unknown_tool\"",
         "operation=\"resource_read\"",
+        "operation=\"events_subscribe\"",
         "outcome=\"permission_denied\"",
         "operation=\"imap_tls\"",
     ] {

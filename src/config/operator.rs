@@ -14,6 +14,8 @@ pub(super) struct Settings {
     #[serde(default)]
     index: Index,
     #[serde(default)]
+    events: Events,
+    #[serde(default)]
     write: Write,
     #[serde(default)]
     observability: Observability,
@@ -49,6 +51,12 @@ impl Default for Deployment {
 struct Dashboard {
     origin: Option<String>,
     mcp_url: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Events {
+    enabled: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -175,6 +183,7 @@ impl Config {
             dashboard.mcp_url = url;
         }
         let mut config = Self {
+            events_enabled: settings.events.enabled,
             kubernetes,
             auth_mode: settings.auth_mode,
             listen_addr: if d.route == "tunnel" {

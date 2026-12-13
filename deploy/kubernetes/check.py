@@ -39,6 +39,7 @@ def verify(objects, route, mode, monitored=False):
     assert configmap["metadata"]["name"].startswith("proton-mcp-config-")
     config = tomllib.loads(configmap["data"]["config.toml"])
     assert config["auth_mode"] == mode and config["deployment"]["route"] == route
+    assert config["events"]["enabled"] == (mode != "none" and monitored)
     assert config["observability"]["metrics"]["enabled"] is monitored
     assert "listen_addr" not in config and "bridge" not in config
     statefulset, = [o for o in objects if o["kind"] == "StatefulSet"]
@@ -113,6 +114,7 @@ def check():
         for route in ("direct", "tunnel"):
             for mode, monitored in itertools.product(("oauth", "static-token", "none"), (False, True)):
                 config = original.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
+                config += f'\n[events]\nenabled = {str(mode != "none" and monitored).lower()}\n'
                 config += '\n[oauth]\nissuer = "https://auth.example.com"\nsubject = "synthetic-owner"\nresource = "https://proton.example.com/mcp"\n'
                 config += f'\n[observability.metrics]\nenabled = {str(monitored).lower()}\n'
                 config += f'\n[observability.traces]\nenabled = {str(monitored).lower()}\nendpoint = "https://collector.example.internal/v1/traces"\nbearer_token = true\ncustom_ca = true\n'

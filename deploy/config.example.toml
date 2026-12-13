@@ -42,6 +42,11 @@ route = "direct"
 # Override only for different proxy/tunnel discovery routing. Derived example:
 # metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
 
+# [events]
+# Managed mailbox + static-token or OAuth only. Send matching mail metadata
+# to verified HTTPS callbacks. See docs/mcp-events.md before enabling.
+# enabled = false
+
 # [index]
 # Persist an encrypted full-text search cache; requires a managed Bridge deployment.
 # enabled = false

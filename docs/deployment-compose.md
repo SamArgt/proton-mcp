@@ -126,7 +126,7 @@ namespace.
 Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
 The application fixes this path for managed deployments. Standalone deployments
 store receipts under their configured state directory.
-Retain it across restarts and index rebuilds. It stores pending/completed outcomes
+Retain it across restarts and index rebuilds. Send receipts store pending/completed outcomes
 without mail content. If full, new sends stop; no receipts are silently evicted.
 An explicit reset loses duplicate protection. Never reset it as part of ordinary
 Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
@@ -201,7 +201,9 @@ The server rejects unknown settings. Internal timeouts, buffer sizes, parser lim
 
 ## Persistent state
 
-Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), and duplicate-send protection (`send-receipts`).
+Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), duplicate-send protection and optional event state (`send-receipts`).
+
+[MCP Events](mcp-events.md) uses outbound HTTPS and stores encrypted subscriptions and pending metadata under `send-receipts/events`. Keep the separate `events-key` in `guided-keys`. Both routes use the same mounts.
 
 Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#enable-full-text-indexing) in `mail-index` without touching the other volumes.
 

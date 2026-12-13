@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 pub use bridge::MailAdapter;
+#[cfg(test)]
+pub(crate) use bridge::tests::Fixture as TestMailbox;
 
 /// One completely loaded Bridge credential/certificate generation.
 pub(crate) struct BridgeMaterial {

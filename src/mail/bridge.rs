@@ -1,5 +1,6 @@
 use crate::observability as obs;
 use tracing::Instrument;
+mod events;
 mod smtp;
 mod writing;
 use std::{
@@ -714,7 +715,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BudgetStream<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod indexing;
 

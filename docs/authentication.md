@@ -33,6 +33,12 @@ from server authorization. Read/unread and sending each require their own native
 prompt policy. Tool annotations and plugin instructions are not proof that a
 host obtained approval; an authorized raw client can perform the granted writes.
 
+## Event subscriptions
+
+When [MCP Events](mcp-events.md) is enabled, authenticated `mail.read` callers can register verified public HTTPS callbacks for matching mail metadata. No mail write grants are required. No-auth cannot enable events. Restrict access to the intended mailbox owner.
+
+The static credential and OAuth policy are loaded at startup. On restart a changed static token, issuer, subject or resource invalidates previous subscriptions. OAuth renewal requires a valid token with `mail.read`. Delivery ends by the verified token expiration or subscription deadline, whichever comes first. The server stores neither bearer token. Offline JWT validation cannot detect every external revocation immediately.
+
 ## No-auth mode
 
 Set `auth_mode = "none"` explicitly in `config.toml`. Each request uses the configured mailbox owner and a fixed `mail.read` permission. The MCP server does not establish an individual caller identity or trust an identity asserted in a header. Every caller able to reach the listener can read this mailbox. Use a controlled local route, a private access-controlled proxy, or an appropriately restricted tunnel connection. On the tunnel route, workspace/plugin access and local access to the shared namespace determine who may invoke tools. Discovery and tool calls require no bearer token. OAuth discovery routes are disabled.

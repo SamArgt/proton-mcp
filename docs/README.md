@@ -7,6 +7,8 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Architecture](architecture.md) | Deployment-agnostic components, connection routes, access boundaries and state ownership. |
 | [Shared glossary](glossary.md) | Canonical names for components, credentials, folders, references and cursors. |
 | [MCP server](mcp-server.md) | Rust modules, request lifecycle, deadlines and error boundaries. |
+| [MCP Events](mcp-events.md) | Enable a dot to monitor selected folders, manage filters and receive signed webhooks. |
+| [Event database schema](events-schema.md) | Subscription identity, checkpoints, encryption, delivery retries and recovery. |
 | [Observability](observability.md) | Private metrics, JSON logs, shared OTLP export, deployment wiring and signal/privacy contracts. |
 | [Development tools](development.md) | Install MCP Inspector and inspect the local server through its browser UI or CLI. |
 | [Authentication](authentication.md) | Bridge login, no-auth, static-token and OAuth modes, owner binding and discovery. |

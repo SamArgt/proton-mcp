@@ -14,6 +14,9 @@ Use these terms in the design, source code and operational documentation. Backti
 | Account dashboard | Private web UI for sign-in, status and MCP client setup. The `dashboard` service runs the same Rust image as the MCP server with the `dashboard` command. |
 | Bridge login helper | Process inside the `bridge` container that manages the Bridge desktop gRPC session, accepts dashboard actions over a Unix socket and publishes the mailbox settings for MCP. |
 | Streamable HTTP | The MCP transport used to carry tool discovery, calls and results over HTTP. Remote clients reach it over HTTPS. |
+| MCP Events | Optional subscription methods on the MCP endpoint. `mail.received` reports a newly observed message in a monitored folder. |
+| Subscription | A time-limited rule binding a principal, event, filters and verified callback URL. |
+| Webhook | Signed outbound HTTPS request delivering one event to a verified callback. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
 | Search index | Optional encrypted SQLite FTS5 cache of decoded headers and message body text, owned by MCP and rebuilt from Bridge. |
 | Index coverage | Counts of indexed, pending, truncated and failed messages, together with synchronization timestamps. |

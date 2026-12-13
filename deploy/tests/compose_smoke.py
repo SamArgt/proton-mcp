@@ -54,6 +54,8 @@ def main():
 [dashboard]
 origin = "http://127.0.0.1:{dashboard}"
 mcp_url = "http://127.0.0.1:{mcp}/mcp"
+[events]
+enabled = true
 [observability.metrics]
 enabled = true
 [observability.traces]
@@ -104,14 +106,28 @@ endpoint = "http://{collector}:4318/v1/traces"
             until(lambda: 'state="serving"} 1' in get(metrics))
             token = dc("exec", "-T", "proton-mcp", "cat", "/etc/proton-mcp/mcp-token")
 
-            def call():
+            def call(events=False):
                 request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "mail_list_folders", "arguments": {}}}
+                if events:
+                    request = {"jsonrpc": "2.0", "id": 2, "method": "events/list", "params": {}}
                 headers = {"Host": "localhost", "Authorization": "Bearer " + token, "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"}
                 with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{mcp}/mcp", data=json.dumps(request).encode(), headers=headers), timeout=5) as response:
                     result = json.load(response)
-                assert not result["result"].get("isError", False) and result["result"]["structuredContent"]["folders"][0]["name"] == "INBOX"
+                if events:
+                    assert result["result"]["events"][0]["name"] == "mail.received"
+                else:
+                    assert not result["result"].get("isError", False) and result["result"]["structuredContent"]["folders"][0]["name"] == "INBOX"
 
+            call(events=True)
+            event_files = ("exec", "-T", "proton-mcp", "sha256sum", "/etc/proton-mcp/events-key",
+                           "/var/lib/proton-mcp/sends/events/events.db")
+            before = dc(*event_files)
+            dc("restart", "proton-mcp")
+            until(lambda: 'state="serving"} 1' in get(metrics))
+            call(events=True)
+            assert before == dc(*event_files)
+            print("Checked MCP Events discovery and persistent encrypted storage after restart.", flush=True)
             call()
             until(lambda: "trace_received" in run("docker", "logs", collector))
             run("docker", "stop", collector)

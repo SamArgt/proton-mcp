@@ -13,6 +13,7 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 | Operation | IMAP work | Data crossing into the MCP server |
 |---|---|---|
 | List folders | `LIST` and filter nonselectable entries. | Folder names and flags. |
+| [Monitor arrivals](mcp-events.md) | `EXAMINE`, bounded UID searches and shared `BODY.PEEK` header fetches for active filters. | UIDVALIDITY, UIDNEXT, matched headers and internal dates. |
 | Search without `query` | Open the folder with `EXAMINE`, read UIDVALIDITY, and issue UID searches over bounded UID ranges with encoded filter values. Fetch matching envelopes in batches. | Headers and internal dates for the returned page. |
 | Search with `query` | Take candidates from the encrypted index snapshot. Use `EXAMINE` and UID searches to check the folder generation, existence and structured filters, then fetch matching headers. | Live headers and internal dates for the returned page; bounded body previews come from the index. |
 | Read | `EXAMINE`, verify the message reference, inspect `BODYSTRUCTURE`, choose the appropriate text part and issue bounded `UID FETCH` with `BODY.PEEK`. | Envelope, MIME headers and selected text bytes. |

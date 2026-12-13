@@ -111,6 +111,8 @@ def check_installation(root, images):
         for mode in ("static-token", "oauth", "none"):
             text = fixture.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
             text = text.replace('route = "direct"', f'route = "{route}"')
+            if mode != "none":
+                text += '\n[events]\nenabled = true\n'
             (root / "config.toml").write_text(text)
             config = tomllib.loads(text)
             assert config["auth_mode"] == mode and config["deployment"]["route"] == route

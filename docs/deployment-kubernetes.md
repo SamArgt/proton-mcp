@@ -221,11 +221,11 @@ Keep the namespace and StatefulSet name unchanged. Kubernetes reuses the PVCs wh
 | PVC name in the default installation | Contents | Initial request |
 |---|---|---|
 | `bridge-home-proton-mcp-0` | Proton session, keychain, cache and account/certificate binding | 10Gi |
-| `guided-keys-proton-mcp-0` | Reference key, MCP token and index encryption key | 1Gi |
-| `send-receipts-proton-mcp-0` | Durable pending/completed send outcomes | 1Gi |
+| `guided-keys-proton-mcp-0` | Reference key, MCP token and separate index and event encryption keys | 1Gi |
+| `send-receipts-proton-mcp-0` | Durable send outcomes and optional encrypted [event database](events-schema.md) | 1Gi |
 | `mail-index-proton-mcp-0` | Rebuildable encrypted search cache | 2Gi |
 
-Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys and [send receipts](mail-writes.md#sending-and-durable-receipts).
+Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys, [send receipts](mail-writes.md#sending-and-durable-receipts) and subscriptions. For [MCP Events](mcp-events.md), allow Pod DNS and outbound HTTPS to the callback destinations.
 
 ### Rebuild the index
 

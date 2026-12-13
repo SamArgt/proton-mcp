@@ -17,6 +17,7 @@ flowchart LR
     Helper["Bridge login helper"]
     Bridge["Proton Mail Bridge"]
     Client -->|Mail tools and attachments| MCP
+    MCP -->|Optional signed event| Callback["Verified HTTPS callback"]
     Browser -->|Private admin route| UI
     MCP -->|Mail access| Bridge
     UI -->|Sign-in and status| Helper
@@ -30,6 +31,7 @@ Detailed views: [connection routes](#connection-routes), [dashboard and mailbox 
 |---|---|
 | Account dashboard | Private operator UI for sign-in, service status and client setup. |
 | MCP server | Authorizes client requests and exposes mail tools and attachment resources. |
+| Event workers | Inside MCP, check subscribed folders and send queued metadata to verified callbacks. |
 | Bridge login helper | Manages the Bridge account and publishes mailbox connection settings. |
 | Proton Mail Bridge | Owns the Proton session, mail decryption and synchronization. |
 | Tunnel client | Forwards hosted requests to MCP when the tunnel route is selected. |
@@ -80,6 +82,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Attachment bytes and previews | Bounded MCP memory and, for PDF text extraction, a short-lived Poppler process. Delivered through authenticated tools/resources; no persistent attachment cache or index content. |
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
 | Send receipts | MCP-only persistent state holds bounded atomic outcomes and keyed digests, independently of the rebuildable index. |
+| [Event state](events-schema.md) | MCP owns encrypted subscriptions, checkpoints and pending deliveries on the durable receipts volume. The separate key stays in `guided-keys`. |
 | Index progress | MCP writes sanitized counts, timestamps and database capacity status to `index-status`; the dashboard has read-only access. |
 | Applied rebuild generation | MCP stores a nonsecret counter beside the cache in `mail-index`; an explicit higher `index.rebuild_generation` resets only derived search data on startup. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
@@ -87,6 +90,10 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged.
 
 Indexed search snapshots expire on restart, so clients must repeat those searches. See [Compose volumes](deployment-compose.md#persistent-state) and [Kubernetes PVCs](deployment-kubernetes.md#persistent-state) for persistent state.
+
+## MCP Events
+
+[Event subscriptions](mcp-events.md) travel over the authenticated MCP route. While subscriptions are active, MCP scans Bridge with read-only IMAP independently of indexing. A separate worker delivers each match over outbound HTTPS. The tunnel handles incoming MCP requests only.
 
 ## Full-text index
 

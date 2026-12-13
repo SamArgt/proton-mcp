@@ -18,6 +18,7 @@ mod operator;
 #[derive(Deserialize)]
 #[serde(try_from = "operator::Settings")]
 pub struct Config {
+    pub events_enabled: bool,
     pub kubernetes: bool,
     pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
@@ -128,6 +129,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.events_enabled
+            && (self.auth_mode == AuthMode::None || self.guided_mailbox.is_none())
+        {
+            return Err("events.enabled requires a managed deployment with static-token or OAuth authentication".into());
+        }
         self.observability.validate()?;
         if self.observability.metrics.enabled {
             for metrics in [
@@ -301,6 +307,9 @@ impl Config {
             self.write.receipt_directory.join("lock"),
         ];
         paths.extend(receipts.iter());
+        let events = self.write.receipt_directory.join("events");
+        let event_key = self.reference_key_file.with_file_name("events-key");
+        paths.push(&event_key);
         if let Some(token) = &self.static_token {
             paths.push(&token.token_file);
         }
@@ -308,6 +317,9 @@ impl Config {
             paths.push(copy);
         }
         for (position, path) in paths.iter().enumerate() {
+            if normalized_path(path)?.starts_with(normalized_path(&events)?) {
+                return Err("event storage must use a separate directory".into());
+            }
             for other in &paths[..position] {
                 if normalized_path(path)? == normalized_path(other)? {
                     return Err("index data, status, encryption key, reference key and tokens must use separate files".into());
@@ -370,6 +382,26 @@ mod tests {
 
     fn example() -> Config {
         toml::from_str(include_str!("../tests/fixtures/operator-config.toml")).unwrap()
+    }
+
+    #[test]
+    fn events_are_opt_in_and_require_a_managed_authenticated_mailbox() {
+        assert!(!example().events_enabled);
+        for mode in ["static-token", "none"] {
+            let source = format!("auth_mode='{mode}'\n[events]\nenabled=true");
+            let config = toml::from_str::<Config>(&source);
+            if mode == "none" {
+                assert!(config.is_err());
+                continue;
+            }
+            let mut config = config.unwrap();
+            assert!(config.events_enabled);
+            config.guided_mailbox = None;
+            assert!(config.validate().is_err());
+        }
+        assert!(
+            toml::from_str::<Config>("auth_mode='static-token'\n[events]\ninterval=1").is_err()
+        );
     }
 
     #[test]
@@ -485,6 +517,11 @@ mod tests {
                     )
                     .replace("route = \"direct\"", &format!("route = \"{route}\""));
                 let c: Config = toml::from_str(&source).unwrap();
+                let enabled = format!("{source}\n[events]\nenabled = true");
+                assert_eq!(
+                    toml::from_str::<Config>(&enabled).is_ok_and(|config| config.events_enabled),
+                    mode != "none"
+                );
                 assert_eq!(c.listen_addr.ip().is_loopback(), route == "tunnel");
                 assert_eq!(c.listen_addr.port(), 8765);
                 assert_eq!(

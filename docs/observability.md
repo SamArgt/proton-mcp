@@ -69,7 +69,7 @@ curl http://127.0.0.1:9465/metrics
 
 ## Signal catalog
 
-Every metric starts with `proton_mcp_`. Counter suffixes are `_total`; histogram series have `_bucket`, `_sum` and `_count`. Operation labels are registered tool names, normalized HTTP routes or fixed backend stages. `workload` is `foreground` or `index`; `outcome` is a bounded semantic code. Never aggregate different `status` states together: their units differ.
+Every metric starts with `proton_mcp_`. Counter suffixes are `_total`. Histogram series have `_bucket`, `_sum` and `_count`. Operation labels are registered tool names, event methods, normalized HTTP routes or fixed backend stages. Workloads are `foreground`, `events` and `index`. Each outcome is a bounded semantic code. Keep status states separate because their units differ.
 
 | Metric | Meaning |
 |---|---|
@@ -79,6 +79,8 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`; histogram
 | `data_bytes` | Fetched/decoded attachment bytes, preview bytes and decoded mail text. |
 | `events_total` | Deadline expiry, attachment limits/decoding/truncation, PDF timeout, index queue rejection, [failed extraction attempts](search-index.md#diagnosing-failed-entries) (`operation="index_extraction_failure"`, `workload="index"`, fixed reason in `outcome`), receipt persistence/capacity, send outcomes/replays and trace export/drops. |
 | `status{component="service"}` | `serving` and MCP `waiting_for_mailbox`, booleans. |
+| `status{component="events"}` | Cached subscription, monitored folder and pending delivery counts under `subscriptions`, `folders` and `pending`. |
+| `events_total` for [MCP Events](mcp-events.md) | `mail_scan` failures, `mail_received` queued, `event_store` errors or full queue, expired subscriptions, failed callback verification and `webhook_delivery` outcomes `accepted`, `retry`, `gone` or `failed`. Acceptance confirms HTTP receipt only. |
 | `status{component="index"}` | Message counts `indexed`, `pending`, `failed`, `truncated`; `database_bytes`, `database_limit_bytes`; boolean `storage_full`; Unix-second update, last-sync and last-successful-cycle timestamps. |
 | `status{component="index_state"}` | One-hot `indexing`, `ready`, `partial`, `degraded`, `storage_full`. |
 | `status{component="helper"}` | Boolean `reachable`, Unix-second `observed_timestamp_seconds`. |
