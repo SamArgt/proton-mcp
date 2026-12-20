@@ -14,8 +14,8 @@ RUN --mount=type=cache,id=proton-mcp-cargo-${TARGETPLATFORM},target=/var/cache/c
     && CARGO_HOME=/var/cache/cargo cargo build --release --locked \
     && install -D target/release/proton-mcp /out/proton-mcp
 
-# PR runners start with empty cache mounts. Export dependencies as a layer
-# so the BuildKit GitHub Actions cache can restore them on another runner.
+# PR and release runners start with empty cache mounts. Export compiled
+# dependencies as a layer so another runner can restore them.
 FROM toolchain AS chef
 WORKDIR /build
 RUN cargo install cargo-chef --locked --version 0.1.78

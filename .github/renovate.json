@@ -39,6 +39,15 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Track cargo-chef in the MCP builder",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["cargo install cargo-chef --locked --version (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "cargo-chef",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "cargo"
+    },
+    {
+      "customType": "regex",
       "description": "Pin isolated test services and the TCP proxy by multi-platform digest",
       "managerFilePatterns": ["/^integration/prepare\\.py$/"],
       "matchStrings": ["(?<depName>stalwartlabs/stalwart|nginx|quay.io/keycloak/keycloak):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],

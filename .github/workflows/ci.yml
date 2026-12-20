@@ -130,7 +130,6 @@ jobs:
       - uses: ./.github/actions/build-image
         with:
           component: proton-mcp
-          target: ci
       - uses: ./.github/actions/build-image
         with:
           component: proton-bridge

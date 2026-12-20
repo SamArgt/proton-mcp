@@ -132,6 +132,14 @@ class GitTests(unittest.TestCase):
         self.assertEqual(plan["registry"], "ghcr.io/example/proton-mcp")
         self.assertEqual(next_tag(self.base), {"tag": "v2.0.0", "create": False})
 
+    def test_release_cache_is_shared_across_tags_and_separate_from_images(self):
+        self.git("tag", "v1.0.0")
+        self.write("change", "Next release")
+        self.git("tag", "v1.0.1", self.commit())
+        for tag in ("v1.0.0", "v1.0.1"):
+            plan = self.plan(tag, head=tag)
+            self.assertEqual(plan["mcp_cache"], "ghcr.io/example/proton-mcp/buildcache-mcp:latest")
+
     def test_manual_minor_resets_patch_and_ignores_prereleases(self):
         for tag in ("v0.9.9", "v0.10.0", "v1.0.0-rc.1", "plugin-v2.0.0"):
             self.git("tag", tag)

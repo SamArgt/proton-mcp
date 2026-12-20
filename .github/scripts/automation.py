@@ -149,8 +149,10 @@ def release_plan(tag, head, repository, releases):
         elif stable_tag(name) and not release["draft"] and not release.get("prerelease"):
             if version(name[1:]) > version(tag[1:]):
                 latest = False
+    registry = f"ghcr.io/{repository.lower()}"
     return {"publish": True, "version": tag[1:], "tag": tag, "latest": latest,
-            "registry": f"ghcr.io/{repository.lower()}", "draft_exists": draft_exists}
+            "registry": registry, "draft_exists": draft_exists,
+            "mcp_cache": f"{registry}/buildcache-mcp:latest"}
 
 
 def check_plugin(base, head):

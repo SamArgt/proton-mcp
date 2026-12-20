@@ -53,12 +53,20 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python3 .github/scripts/automation.py validate
           python3 deploy/check.py
+      - name: Log in to GHCR
+        if: steps.plan.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and verify MCP
         id: mcp
         if: steps.plan.outputs.publish == 'true'
         uses: ./.github/actions/build-image
         with:
           component: proton-mcp
+          release-cache: ${{ steps.plan.outputs.mcp_cache }}
           version: ${{ steps.plan.outputs.version }}
       - name: Build and verify Bridge
         id: bridge
@@ -67,13 +75,6 @@ jobs:
         with:
           component: proton-bridge
           version: ${{ steps.plan.outputs.version }}
-      - name: Log in to GHCR
-        if: steps.plan.outputs.publish == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push both tested images and package the deployment
         if: steps.plan.outputs.publish == 'true'
         env:

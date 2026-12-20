@@ -4,8 +4,8 @@ inputs:
   component:
     description: proton-mcp or proton-bridge
     required: true
-  target:
-    description: Optional Docker build target for PR checks
+  release-cache:
+    description: Optional GHCR cache reference for tagged MCP releases
     default: ''
   version:
     description: Image release version, independent of the application version
@@ -21,18 +21,35 @@ runs:
       shell: bash
       env:
         COMPONENT: ${{ inputs.component }}
+        RELEASE_CACHE: ${{ inputs.release-cache }}
       run: |
+        cache="type=gha,scope=$COMPONENT"
         case "$COMPONENT" in
-          proton-mcp) echo 'path=.' >> "$GITHUB_OUTPUT" ;;
+          proton-mcp)
+            echo 'path=.' >> "$GITHUB_OUTPUT"
+            echo 'target=ci' >> "$GITHUB_OUTPUT"
+            if [[ -n "$RELEASE_CACHE" ]]; then
+              if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+                echo 'Release cache requires a tag' >&2
+                exit 1
+              fi
+              cache="type=registry,ref=$RELEASE_CACHE"
+            fi
+            ;;
           proton-bridge) echo 'path=deploy/bridge' >> "$GITHUB_OUTPUT" ;;
           *) echo 'Unknown image component' >&2; exit 1 ;;
         esac
+        echo "cache=$cache" >> "$GITHUB_OUTPUT"
+        if [[ "$cache" == type=registry,* ]]; then
+          cache+=",ignore-error=true"
+        fi
+        echo "export=$cache,mode=max" >> "$GITHUB_OUTPUT"
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - id: build
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: ${{ steps.context.outputs.path }}
-        target: ${{ inputs.target }}
+        target: ${{ steps.context.outputs.target }}
         platforms: linux/amd64
         load: true
         tags: ${{ inputs.component }}:ci
@@ -40,8 +57,8 @@ runs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.version=${{ inputs.version }}
-        cache-from: type=gha,scope=${{ inputs.component }}
-        cache-to: type=gha,mode=max,scope=${{ inputs.component }}
+        cache-from: ${{ steps.context.outputs.cache }}
+        cache-to: ${{ steps.context.outputs.export }}
     - name: Check server startup interface
       if: inputs.component == 'proton-mcp'
       shell: bash
