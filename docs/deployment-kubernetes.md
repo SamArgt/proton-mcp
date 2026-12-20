@@ -79,7 +79,7 @@ flowchart TB
 | `dashboard` | `proton-mcp` | `proton-mcp dashboard` |
 | `proton-mcp` | `proton-mcp` | `proton-mcp serve` |
 | `bridge` | `proton-bridge` | Bridge and the login helper, supervised by `tini`. |
-| `tunnel-client` | `ghcr.io/openai/tunnel-client` | Official tunnel client after local MCP readiness, when enabled. |
+| `tunnel-client` | `ghcr.io/openai/tunnel-client` | Official tunnel client after the local MCP listener starts, when enabled. |
 
 The governing `proton-mcp-headless` Service, omitted from the diagram, supplies StatefulSet identity. It is not a client access route. Bridge's IMAP/SMTP listeners have no Service. In tunnel mode MCP binds Pod loopback and has no client-facing Service; [direct Pod port-forwarding](#enable-the-tunnel) remains available with the configured MCP authentication.
 
@@ -133,9 +133,9 @@ kubectl -n proton-mcp rollout status statefulset/proton-mcp
 
 The additional `proton-mcp-headless` Service supplies StatefulSet identity. It is not the client access route. Bridge IMAP/SMTP ports are never exposed by Services.
 
-The dashboard Service sets `publishNotReadyAddresses: true` so an unready MCP container does not prevent sign-in. The optional [monitoring component](observability.md#kubernetes) also bypasses Pod readiness for private metrics. Dashboard health checks do not depend on Bridge or MCP; MCP has a readiness probe but no login-dependent liveness/startup probe. Port-forwards end when the Pod is replaced; reconnect afterward.
+The dashboard Service sets `publishNotReadyAddresses: true` so an unready MCP container does not prevent sign-in. The optional [monitoring component](observability.md#kubernetes) also bypasses Pod readiness for private metrics. Dashboard health checks do not depend on Bridge or MCP; MCP uses [cached mailbox readiness](mcp-server.md#service-health-and-worker-supervision) for its readiness probe. A Bridge outage can remove the Pod from ready Service endpoints without triggering a restart. There is no login-dependent liveness/startup probe. Port-forwards end when the Pod is replaced; reconnect afterward.
 
-No Ingress, NodePort or LoadBalancer is supplied. To expose the dashboard yourself, point a private Ingress at `proton-mcp-dashboard:8766`, configure TLS and access controls, and set `dashboard.origin` to the exact browser origin. The dashboard has no separate login and trusts its operator route: MCP OAuth/static-token settings do not protect it. The ClusterIP is reachable inside the cluster; use your network policies where required.
+No Ingress, NodePort or LoadBalancer is supplied. To expose the dashboard yourself, point a private Ingress at `proton-mcp-dashboard:8766`, configure TLS and access controls, and set `dashboard.origin` to the exact browser origin. The dashboard has no separate login and trusts its operator route: MCP OAuth/static-token settings do not protect it. The operator is responsible for restricting dashboard access inside the cluster, including direct access to the Pod and ClusterIP. Apply network policies appropriate to your cluster.
 
 For remote direct MCP, route `/mcp` to `proton-mcp:8765`, set `dashboard.mcp_url` and add the public hostname to `allowed_hosts`. OAuth also needs its discovery path routed. Browser MCP clients need explicit scheme and port in `allowed_origins`. No-auth permits everyone with network access to read the mailbox; restrict its route to intended callers.
 

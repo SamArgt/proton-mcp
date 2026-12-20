@@ -49,7 +49,7 @@ pub enum Target {
 
 pub async fn healthcheck(config: &Config, target: Target) -> Result<(), String> {
     let (listen, path, host) = match target {
-        Target::Mcp => (config.listen_addr, "/healthz", "localhost".to_owned()),
+        Target::Mcp => (config.listen_addr, "/readyz", "localhost".to_owned()),
         Target::Dashboard => {
             let origin = url::Url::parse(&config.dashboard.origin)
                 .map_err(|_| "invalid dashboard origin")?;
@@ -367,7 +367,7 @@ mod tests {
         c.dashboard.listen_addr = c.listen_addr;
         c.dashboard.origin = "https://operator.example.com".into();
         let router = Router::new()
-            .route("/healthz", get(|| async { "ok" }))
+            .route("/readyz", get(|| async { "ok" }))
             .route(
                 "/",
                 get(|headers: HeaderMap| async move {

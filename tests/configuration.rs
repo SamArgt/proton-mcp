@@ -73,6 +73,15 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(ready);
+        assert_eq!(
+            client
+                .get(format!("http://{address}/readyz"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            503
+        );
         let token = std::fs::read_to_string(root.join("keys/mcp-token")).unwrap();
         let key = std::fs::read(root.join("keys/reference-key")).unwrap();
         assert!(token.len() >= 32 && key.len() >= 32);

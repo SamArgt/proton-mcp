@@ -20,8 +20,11 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 tokio::task_local! { pub static BACKGROUND: bool; }
 tokio::task_local! { pub(crate) static EVENTS: (); }
+tokio::task_local! { pub(crate) static READINESS: (); }
 pub fn workload() -> &'static str {
-    if EVENTS.try_with(|_| ()).is_ok() {
+    if READINESS.try_with(|_| ()).is_ok() {
+        "readiness"
+    } else if EVENTS.try_with(|_| ()).is_ok() {
         "events"
     } else if BACKGROUND.try_with(|v| *v).unwrap_or(false) {
         "index"
@@ -343,6 +346,7 @@ pub async fn http(mut request: Request, next: Next) -> Response {
     let path = match request.uri().path() {
         "/mcp" | "/mcp/" => "http_mcp",
         "/healthz" => "http_health",
+        "/readyz" => "http_ready",
         "/" => "http_dashboard",
         "/api/status" => "http_status",
         "/api/index" => "http_index",

@@ -235,6 +235,19 @@ def main():
                     raise AssertionError("collector outage was not reported")
                 assert b'operation="mail_list_folders"' in data
             print("Checked OTLP export and mail availability during collector outage.", flush=True)
+            # Hold a direct Pod forward while the Service loses its ready endpoint.
+            bridge_exec = [*kube, "exec", "proton-mcp-0", "-c", "bridge", "--"]
+            offline = "/home/bridge/data/offline"
+            with forward(kube, "pod/proton-mcp-0", 8765) as address:
+                assert http(address, "/readyz")[0] == 200
+                run(*bridge_exec, "touch", offline)
+                run(*kube, "wait", "--for=condition=Ready=false", "pod/proton-mcp-0", "--timeout=75s")
+                assert http(address, "/healthz")[0] == 200
+                assert http(address, "/readyz")[0] == 503
+                run(*bridge_exec, "mv", offline, offline + ".resolved")
+                run(*kube, "wait", "--for=condition=Ready", "pod/proton-mcp-0", "--timeout=45s")
+                assert http(address, "/readyz")[0] == 200
+            print("Checked mailbox outage and readiness recovery with HTTP still live.", flush=True)
             # PVC identity and contents must survive Pod recreation and configuration rollout.
             pvcs = json.loads(run(*kube, "get", "pvc", "-o", "json"))
             ids = {p["metadata"]["name"]: p["metadata"]["uid"] for p in pvcs["items"]}

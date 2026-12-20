@@ -500,11 +500,24 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
         },
     );
     process.ready().await;
-    for _ in 0..100 {
-        if process.metrics().await.contains("state=\"serving\"} 1") {
-            break;
+    // A scheduled check runs independently of HTTP traffic. Once it succeeds,
+    // probes and rejected requests must leave the IMAP connection count unchanged.
+    let ready_url = format!("http://127.0.0.1:{}/readyz", process.port);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !process
+            .metrics()
+            .await
+            .contains("state=\"mailbox_ready\"} 1")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    })
+    .await
+    .unwrap();
+    let baseline = connections.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(baseline, 1);
+    for _ in 0..3 {
+        assert_eq!(reqwest::get(&ready_url).await.unwrap().status(), 200);
     }
     assert_eq!(
         process
@@ -523,7 +536,10 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
     }),true).await;
     assert_eq!(rejected["error"]["code"], -32602);
     assert!(!rejected.to_string().contains(SECRET));
-    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::Relaxed),
+        baseline
+    );
     let (_, folders) = process
         .call(
             "tools/call",
