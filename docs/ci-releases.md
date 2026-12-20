@@ -44,7 +44,7 @@ The Kubernetes job builds and verifies both images once for the selected deploym
 
 The PR Rust job disables debug symbols for Clippy and tests. It compiles tests with `cargo test --locked --no-run` and saves the cache before running them, so a failed test can still leave a reusable build. The cache key tracks the OS, compiler and Cargo manifests.
 
-For PRs, the MCP Docker target `ci` uses cargo-chef to cache compiled release dependencies in a BuildKit layer. Source edits that leave the recipe unchanged reuse this layer. Default local and published builds keep the original Cargo cache mounts. Both paths use the same release profile and runtime image.
+For PRs and releases, the MCP Docker target `ci` uses cargo-chef to cache compiled release dependencies in a BuildKit layer. Source edits that leave the recipe unchanged reuse this layer. Default local builds use Cargo cache mounts. Both paths use the same release profile and runtime image.
 
 ## Plugin version gate
 
@@ -80,6 +80,8 @@ GitHub workflows explicitly build both images for `linux/amd64` and test them on
 
 [release.json](../deploy/release.json) owns the upstream tunnel version and digest. The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
 
+The release job logs in to GHCR before building MCP. It imports and updates `ghcr.io/<owner>/<repository>/buildcache-mcp:latest` across release tags. The first release populates the cache. BuildKit exports intermediate layers with `mode=max`, so restrict cache writes to trusted release automation and treat its contents as source code. Cache export failures do not block publication. PR builds and Bridge builds use GitHub Actions caches only.
+
 Publication runs as one serialized job.
 
 1. Validate the tag against the workflow commit and `main`. Create or resume a matching draft.
@@ -104,6 +106,7 @@ Enable the hosted Renovate GitHub App for the repository. The [configuration](..
 | Dependency | Update source |
 |---|---|
 | Rust crates | Cargo manifest and lockfile. |
+| cargo-chef | Custom manager for the pinned install command in the root Dockerfile. |
 | MCP Inspector | npm development dependency and lockfile. |
 | Rust compiler | Docker and CI pins, grouped with documentation versions. `Cargo.toml` defines the minimum compiler. |
 | Container base images | Pinned tags and digests in Dockerfiles. |
