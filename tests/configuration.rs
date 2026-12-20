@@ -73,6 +73,8 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(ready);
+        assert!(!root.join("sends/state.db").exists());
+        assert!(!root.join("keys/state-key").exists());
         assert_eq!(
             client
                 .get(format!("http://{address}/readyz"))

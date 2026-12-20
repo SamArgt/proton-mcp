@@ -101,7 +101,7 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `outcome_unknown` | A write may have taken effect. | Inspect mailbox state; for sends preserve the original key and never resubmit with a new one. |
 | `rate_limited` | A configured write/send rate was exceeded. | Wait before a new operation. |
 | `idempotency_conflict` | A send key was reused with different content. | Preserve the original request; do not bypass an uncertain send with a new key. |
-| `receipt_unavailable` | Durable receipts are unavailable or full. | Operator recovery is needed; no new send was started. |
+| `receipt_unavailable` | MCP could not read or reserve a durable send receipt. | Operator recovery is needed; no new send was started. |
 | `invalid_arguments` | Input violates the tool contract, such as a page size above 50. | Correct the input. |
 | `invalid_reference` | A reference or cursor is malformed, fails authentication, belongs to another mailbox owner, or disagrees with the current search. | Discard it and start again from a folder listing or search. |
 | `stale_reference` | The folder generation changed after a reference or cursor was issued. | Run a new search and use its message reference. |

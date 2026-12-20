@@ -65,11 +65,12 @@ fn quote(value: &str) -> Result<String, MailError> {
     ))
 }
 impl MailAdapter {
-    pub async fn with_writes(
+    pub(crate) fn with_writes(
         mut self,
         config: WriteConfig,
         owner: String,
         key: Vec<u8>,
+        state: Option<crate::storage::State>,
     ) -> Result<Self, String> {
         config.validate()?;
         if config.permissions.any() && !address(&config.sender) {
@@ -81,14 +82,9 @@ impl MailAdapter {
             return Err("write.message_bytes is too large for mail.wire_bytes".into());
         }
         let receipts = if config.permissions.send {
-            Some(
-                ReceiptStore::open(
-                    config.receipt_directory.clone(),
-                    owner.clone(),
-                    config.max_receipts,
-                )
-                .await?,
-            )
+            Some(ReceiptStore(
+                state.ok_or("sending requires persistent state")?,
+            ))
         } else {
             None
         };

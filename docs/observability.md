@@ -74,10 +74,10 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`. Histogram
 | Metric | Meaning |
 |---|---|
 | `operations_total`, `operation_duration_seconds`, `operations_in_flight` | HTTP response-head handling, tool calls, attachment resource reads and index cycles. Tool success/errors are separate from HTTP status. Dropped read futures count as `cancelled`; writes retain `outcome_unknown`. |
-| `stage_outcomes_total`, `stage_duration_seconds` | Authorization/key refresh, mail permits, write/index/receipt locks, IMAP connect/greeting/STARTTLS/TLS/login/operation, SMTP stages and final reply, index database work, helper requests and PDF extraction. Times include relevant waits. |
+| `stage_outcomes_total`, `stage_duration_seconds` | Authorization/key refresh, mail permits, write, index, receipt and event locks, IMAP connect/greeting/STARTTLS/TLS/login/operation, SMTP stages and final reply, index database work, helper requests and PDF extraction. Times include relevant waits. |
 | `result_items` | Sizes of returned message, folder and attachment lists; successful empty results remain success. |
 | `data_bytes` | Fetched/decoded attachment bytes, preview bytes and decoded mail text. |
-| `events_total` | Deadline expiry, attachment limits/decoding/truncation, PDF timeout, index queue rejection, [failed extraction attempts](search-index.md#diagnosing-failed-entries) (`operation="index_extraction_failure"`, `workload="index"`, fixed reason in `outcome`), receipt persistence/capacity, send outcomes/replays and trace export/drops. |
+| `events_total` | Deadline expiry, attachment limits/decoding/truncation, PDF timeout, index queue rejection, [failed extraction attempts](search-index.md#diagnosing-failed-entries) (`operation="index_extraction_failure"`, `workload="index"`, fixed reason in `outcome`), receipt persistence attempts and errors, send outcomes/replays and trace export/drops. |
 | `status{component="service"}` | `serving`, MCP `waiting_for_mailbox` and `mailbox_ready` (last completed [readiness check](mcp-server.md#service-health-and-worker-supervision)), booleans. |
 | `status{component="events"}` | Cached subscription, monitored folder and pending delivery counts under `subscriptions`, `folders` and `pending`. |
 | `events_total` for [MCP Events](mcp-events.md) | `mail_scan` failures, `mail_received` queued, `event_store` errors or full queue, expired subscriptions, failed callback verification and `webhook_delivery` outcomes `accepted`, `retry`, `gone` or `failed`. Acceptance confirms HTTP receipt only. |
@@ -85,7 +85,7 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`. Histogram
 | `status{component="index_state"}` | One-hot `indexing`, `ready`, `partial`, `degraded`, `storage_full`. |
 | `status{component="helper"}` | Boolean `reachable`, Unix-second `observed_timestamp_seconds`. |
 | `status{component="bridge_account" / "bridge_sync" / "bridge_provision"}` | One-hot sanitized helper states; sync also has `updated_timestamp_seconds`. Gate these on helper reachability/freshness; values retain the last successful observation. |
-| `status{component="receipts"}` | Cached `count` and configured `limit`; receipts remain private persistent state. |
+| `status{component="receipts"}` | Cached `count` of reserved send keys, including pending and rejected attempts. Initialized on state open and incremented after each new reservation. |
 | `status{component="telemetry"}` | Cumulative `log_records_dropped` and Unix-second `last_export_failure_timestamp_seconds`. |
 
 Scraping reads in-memory counters and cached snapshots only. It never opens IMAP/SMTP, queries SQLite, reads receipts or calls the helper. The dashboard polls the existing helper socket at its internal poll interval when metrics are enabled. Absent series mean no observation yet; timestamps use zero when no successful value exists. Index background stages have metrics but no per-message trace spans; one cycle span bounds trace volume.

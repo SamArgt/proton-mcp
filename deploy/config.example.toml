@@ -58,8 +58,6 @@ max_database_bytes = 1073741824
 rebuild_generation = 0
 
 [write]
-# Maximum durable send receipts; reaching this blocks new sends, without eviction.
-max_receipts = 10000
 # Ordinary write and send limits per process, in fixed one-minute windows.
 writes_per_minute = 60
 sends_per_minute = 10

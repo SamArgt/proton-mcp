@@ -2,138 +2,18 @@ use super::{
     Filters, LIMIT, Scan, Target, Watch, busy, now, obs, unavailable,
     webhook::{self, Outcome},
 };
+use crate::storage::State;
 use rmcp::ErrorData;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::sync::Mutex;
+use std::collections::BTreeMap;
 
-const SCHEMA: &str = include_str!("schema.sql");
 const MAX_PENDING: i64 = 4096;
-const INIT_ERROR: &str =
-    "cannot open encrypted event store (check ownership, schema, account and key)";
 type Result<T> = std::result::Result<T, ErrorData>;
 
 pub(super) struct Store {
-    db: Arc<Mutex<Database>>,
+    db: State,
     principal: String,
-}
-struct Database {
-    db: Connection,
-    _lock: File,
-}
-
-fn private(path: &Path, directory: bool) -> std::io::Result<()> {
-    let m = fs::symlink_metadata(path)?;
-    if m.uid() != unsafe { libc::geteuid() }
-        || m.mode() & 0o077 != 0
-        || (if directory {
-            !m.is_dir()
-        } else {
-            !m.is_file() || m.nlink() != 1
-        })
-    {
-        return Err(std::io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
-
-fn definitions(db: &Connection) -> rusqlite::Result<Vec<String>> {
-    db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL ORDER BY name")?
-        .query_map([],|row| row.get(0))?.collect()
-}
-
-fn open_db(
-    dir: &Path,
-    key: &Path,
-    owner: &str,
-    principal: &str,
-) -> std::result::Result<Database, Box<dyn std::error::Error>> {
-    let parent = dir.parent().ok_or(INIT_ERROR)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
-    private(parent, true)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    private(dir, true)?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join("lock"))?;
-    lock.try_lock()?;
-    let path = dir.join("events.db");
-    if path.try_exists()? {
-        private(&path, false)?;
-        private(key, false)?;
-    } else {
-        crate::guided::ensure_key(key)?;
-        private(key, false)?;
-        File::options()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)?;
-    }
-    let bytes = crate::config::read_bounded(key, 64, "events key")?;
-    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Err(INIT_ERROR.into());
-    }
-    let mut db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(2))?;
-    db.pragma_update(None, "key", format!("x'{}'", std::str::from_utf8(&bytes)?))?;
-    let cipher: String = db.pragma_query_value(None, "cipher_version", |r| r.get(0))?;
-    if cipher.is_empty() {
-        return Err(INIT_ERROR.into());
-    }
-    db.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;
-        PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA max_page_count=32768;",
-    )?;
-    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let actual = definitions(&db)?;
-    if version == 0 && actual.is_empty() {
-        let tx = db.transaction()?;
-        tx.execute_batch(SCHEMA)?;
-        tx.execute("INSERT INTO account_binding VALUES (1,?)", [owner])?;
-        tx.pragma_update(None, "user_version", 1)?;
-        tx.commit()?;
-    } else {
-        let expected = Connection::open_in_memory()?;
-        expected.execute_batch(SCHEMA)?;
-        if version != 1
-            || actual != definitions(&expected)?
-            || !db.query_row(
-                "SELECT owner=? FROM account_binding WHERE singleton=1",
-                [owner],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(INIT_ERROR.into());
-        }
-    }
-    // A changed auth mode, subject, resource or static credential ends the old grant.
-    db.execute("DELETE FROM subscriptions WHERE principal<>?", [principal])?;
-    // A restart must not send old queued metadata before the first successful
-    // EXAMINE. This table is connection-local and only contains internal keys.
-    db.execute_batch(
-        "CREATE TEMP TABLE live (subscription INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL)",
-    )?;
-    Ok(Database { db, _lock: lock })
 }
 
 pub(super) struct Pending {
@@ -145,32 +25,26 @@ pub(super) struct Pending {
 }
 
 impl Store {
-    pub(super) async fn open(
-        dir: PathBuf,
-        key: PathBuf,
-        owner: String,
-        principal: String,
-    ) -> std::result::Result<Self, String> {
+    pub(super) async fn open(db: State, principal: String) -> std::result::Result<Self, String> {
         let binding = principal.clone();
-        let db = tokio::task::spawn_blocking(move || {
-            open_db(&dir, &key, &owner, &binding).map_err(|_| INIT_ERROR)
-        })
-        .await
-        .map_err(|_| INIT_ERROR)??;
-        Ok(Self {
-            db: Arc::new(Mutex::new(db)),
-            principal,
-        })
+        let error = "cannot initialize event subscriptions";
+        db.run("event_lock", move |db| {
+            // Previous grants end on credential change. Send receipts are account-bound.
+            db.execute("DELETE FROM subscriptions WHERE principal<>?", [binding])?;
+            // Require a successful scan after restart before delivering old queued metadata.
+            db.execute_batch(
+                "CREATE TEMP TABLE live (subscription INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL)",
+            )
+        }).await.map_err(|_| error)?.map_err(|_| error)?;
+        Ok(Self { db, principal })
     }
 
-    // Only one blocking job at a time, including after cancellation of its caller.
     pub(super) async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
-        let mut guard = self.db.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<T> {
-            let tx = guard.db.transaction()?;
+        self.db.run("event_lock", move |db| -> rusqlite::Result<T> {
+            let tx = db.transaction()?;
             let at = now();
             let expired = tx.execute("DELETE FROM subscriptions WHERE expires<=?", [at])?;
             tx.execute("DELETE FROM live WHERE until_ms<=? OR subscription NOT IN (SELECT seq FROM subscriptions)", [at])?;

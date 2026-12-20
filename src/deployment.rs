@@ -36,7 +36,7 @@ pub fn prepare_server_volumes(config: &Config) -> Result<(), String> {
         ] {
             private_directory(file.parent().ok_or("missing volume directory")?)?;
         }
-        private_directory(&config.write.receipt_directory)?;
+        private_directory(&config.state_directory)?;
     }
     Ok(())
 }
@@ -155,7 +155,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
         }
     }
     for directory in [
-        Some(&config.write.receipt_directory),
+        Some(&config.state_directory),
         config.guided_mailbox.as_ref(),
     ]
     .into_iter()
@@ -278,7 +278,7 @@ mod tests {
         c.index.database_file = root.join("index/search.db");
         c.index.status_file = root.join("status/status.json");
         c.dashboard_token_file = Some(root.join("dashboard/mcp-token"));
-        c.write.receipt_directory = root.join("receipts");
+        c.state_directory = root.join("receipts");
         c.guided_mailbox = Some(root.join("mailbox"));
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();
         c.deployment.insert("route".into(), "tunnel".into());

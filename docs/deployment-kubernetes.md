@@ -196,6 +196,8 @@ Enable indexing with `[index].enabled = true`, then apply the local Kustomizatio
 
 ## Upgrades
 
+Before rolling out the new images, review the [state database upgrade steps](state-schema.md#upgrading). Back up the `send-receipts` and `guided-keys` PVCs together with the StatefulSet scaled to zero. Retain the namespace and PVC names.
+
 Set the new MCP and Bridge versions in the `images` section of `deploy/kubernetes/local/kustomization.yaml`, then apply the change.
 
 ```sh
@@ -221,8 +223,8 @@ Keep the namespace and StatefulSet name unchanged. Kubernetes reuses the PVCs wh
 | PVC name in the default installation | Contents | Initial request |
 |---|---|---|
 | `bridge-home-proton-mcp-0` | Proton session, keychain, cache and account/certificate binding | 10Gi |
-| `guided-keys-proton-mcp-0` | Reference key, MCP token and separate index and event encryption keys | 1Gi |
-| `send-receipts-proton-mcp-0` | Durable send outcomes and optional encrypted [event database](events-schema.md) | 1Gi |
+| `guided-keys-proton-mcp-0` | Reference key, MCP token and separate index and state encryption keys | 1Gi |
+| `send-receipts-proton-mcp-0` | Encrypted [state database](state-schema.md) for send receipts and events | 1Gi |
 | `mail-index-proton-mcp-0` | Rebuildable encrypted search cache | 2Gi |
 
 Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys, [send receipts](mail-writes.md#sending-and-durable-receipts) and subscriptions. For [MCP Events](mcp-events.md), allow Pod DNS and outbound HTTPS to the callback destinations.

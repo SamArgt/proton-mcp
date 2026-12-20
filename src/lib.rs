@@ -9,3 +9,4 @@ pub mod mcp;
 pub mod observability;
 pub mod runtime;
 pub mod server;
+mod storage;

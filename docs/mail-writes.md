@@ -103,33 +103,27 @@ underscores. The result contains `outcome` and `replayed`:
 | `rejected` | Submission was not accepted, or setup/recipient validation failed before DATA. |
 | `unknown` | DATA may have been accepted, or a previous attempt was interrupted. Do not send again with a fresh key. |
 
-A small atomic JSON receipt file stores the account binding, idempotency key,
-keyed request digest and outcome, without recipients, subject, body or credentials.
-The digest covers the complete content and configured sender, using the existing
-reference key with a distinct purpose prefix. A pending receipt is synced before
-network submission. Replaying a completed key returns its outcome; replaying a
-pending key returns unknown; changing content under an existing key returns
-`idempotency_conflict`. A crash cannot turn a pending receipt into permission to
-resend. This reduces duplicate sends; it does not promise exactly-once delivery.
+MCP saves a receipt for each reserved key in the [encrypted state database](state-schema.md).
+For example, if Bridge accepts a message but the client loses the HTTP response,
+retrying with the same key and content returns the recorded outcome without a
+second submission. The receipt contains only the key, a keyed digest of the
+content and sender, and the outcome. The digest uses the reference key with a
+separate purpose prefix.
 
-Receipt lookup/reservation and completion use short, serialized storage operations on
-blocking workers. Neither the receipt lock nor its storage permit spans SMTP or
-mail-capacity waits. Concurrent requests for the same key reserve it atomically;
-a pending replay returns unknown immediately, while unrelated submissions and
-completed replays can proceed. Filesystem work already started may finish after
-request cancellation, retaining the process lock until it completes. SMTP starts
-only after the pending receipt has been durably saved. Cancellation cannot turn
-an unfinished reservation into permission to resend.
+MCP commits `pending` before connecting to SMTP. It rechecks the key under the
+shared database lock after waiting for mail capacity, so concurrent requests can
+reserve it only once. The lock is released before SMTP. Each reservation or
+completion updates a single row. A blocking database job retains the process
+lock until it finishes, even if its caller is cancelled.
 
-The send-receipt directory is private to MCP (0700; files 0600) with an exclusive
-process lock. Compose mounts the separate `send-receipts` volume only in MCP.
-Compose uses `/var/lib/proton-mcp/sends` and Kubernetes uses `/var/lib/proton-mcp/sends/data`. Standalone deployments use
-`sends/` below their configured state directory. Keep receipts with their matching reference key.
-The configured `max_receipts` cap blocks new sends without evicting old records.
-Storage failure prevents new sends; a failure to persist an SMTP outcome reports
-unknown. Restart and search-index rebuild retain receipts. Do not delete this
-volume to fix indexing or Bridge login. An explicit operator reset loses duplicate
-protection and does not authorize resending uncertain messages.
+- A matching completed key returns the saved result. Changed content under the same key returns `idempotency_conflict`.
+- A pending key replays as `unknown`. MCP never retries the SMTP submission automatically.
+- If the receipt cannot be read or reserved, MCP returns `receipt_unavailable` before SMTP. If it cannot record the final outcome, it reports `unknown`.
+
+Receipts never expire and have no count limit. Replays consume no additional
+rows. Monitor the [receipt count](observability.md#signal-catalog) and free
+space on the state volume. Keep the database and its matching keys across
+restarts and search rebuilds. See [upgrade and recovery instructions](state-schema.md#upgrading).
 
 ## Configuration and acceptance
 
@@ -139,8 +133,7 @@ grants apply to every bearer-token holder; OAuth intersects token scopes with
 these deployment grants. Configure the separate [client approval policies](codex-plugin.md#independent-write-approvals).
 
 Fixed content limits: 32 KiB serialized content, 50 recipients and 16 label changes.
-Configurable defaults: 60 ordinary writes and 10 sends per minute, 10,000 receipts. Counters are process-local fixed
-60-second windows. Write queue/semaphore waits and network work share the mail
+The default rate limits are 60 ordinary writes and 10 sends per minute. Each process counts requests in fixed 60-second windows. Write queue/semaphore waits and network work share the mail
 deadline. Internal wire and HTTP request limits accommodate the supported MIME and response data. See [example configuration](../deploy/config.example.toml).
 
 Synthetic tests cover permissions before backend access, targeted flags, UID

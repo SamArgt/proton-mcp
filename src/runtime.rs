@@ -67,7 +67,18 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         )
     };
     crate::observability::metrics().value("service", "waiting_for_mailbox", 0);
-    let event_directory = config.write.receipt_directory.join("events");
+    let state = if config.events_enabled || config.write.permissions.send {
+        Some(
+            crate::storage::State::open(
+                config.state_directory,
+                config.reference_key_file.with_file_name("state-key"),
+                reference_owner.clone(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let mut mail = MailAdapter::from_material(
         config.bridge,
         reference_owner.clone(),
@@ -75,8 +86,12 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         config.mail,
         material,
     )?
-    .with_writes(config.write, reference_owner.clone(), reference_key)
-    .await?;
+    .with_writes(
+        config.write,
+        reference_owner.clone(),
+        reference_key,
+        state.clone(),
+    )?;
     if config.index.enabled {
         let index = Index::open(config.index.clone(), reference_owner.clone()).await?;
         mail = mail.with_index(index);
@@ -87,10 +102,8 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         Some(
             crate::events::Events::open(
                 mail.clone(),
-                reference_owner,
                 auth.event_principal()?,
-                event_directory,
-                config.reference_key_file.with_file_name("events-key"),
+                state.ok_or("events require persistent state")?,
             )
             .await?,
         )

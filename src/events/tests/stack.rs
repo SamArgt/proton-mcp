@@ -73,6 +73,13 @@ async fn mail_stack() {
     )
     .await
     .unwrap();
+    let database = crate::storage::State::open(
+        state.join("sends"),
+        state.join("keys/state-key"),
+        owner.clone(),
+    )
+    .await
+    .unwrap();
     let mail = Arc::new(
         MailAdapter::new(
             BridgeConfig {
@@ -91,26 +98,19 @@ async fn mail_stack() {
                 permissions,
                 smtp_address: format!("127.0.0.1:{}", env::var("TEST_SMTP").unwrap()),
                 sender: format!("{owner}@example.test"),
-                receipt_directory: state.join("sends"),
                 ..Default::default()
             },
             owner.clone(),
             vec![7; 32],
+            Some(database.clone()),
         )
-        .await
         .unwrap(),
     );
     let mut receiver =
         Receiver::listen(env::var("TEST_CALLBACK_PORT").map_or(0, |p| p.parse().unwrap())).await;
-    let mut events = Events::open(
-        mail.clone(),
-        owner.clone(),
-        auth.event_principal().unwrap(),
-        state.join("sends/events"),
-        state.join("keys/events-key"),
-    )
-    .await
-    .unwrap();
+    let mut events = Events::open(mail.clone(), auth.event_principal().unwrap(), database)
+        .await
+        .unwrap();
     Arc::get_mut(&mut events).unwrap().client = receiver.client.clone();
     let shutdown = tokio_util::sync::CancellationToken::new();
     let app = server::router(

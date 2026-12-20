@@ -170,6 +170,14 @@ impl Metrics {
             .get_or_create(&StateLabels { component, state })
             .set(value);
     }
+    pub(crate) fn receipt_added(&self) {
+        self.values
+            .get_or_create(&StateLabels {
+                component: "receipts",
+                state: "count",
+            })
+            .inc();
+    }
     pub fn bytes(&self, operation: &'static str, value: usize) {
         self.bytes
             .get_or_create(&OperationLabels {

@@ -131,6 +131,12 @@ For another direct endpoint, change `url` in the private configuration. No-auth 
 
 Inspector discovery alone does not establish Bridge readiness, unread preservation or hosted-client compatibility. Those require the [deployment acceptance checks](deployment-compose.md#cold-restart-test).
 
+## Operational state migrations
+
+Use [numbered SQL migrations](../src/storage/migrations.rs) for [operational state](state-schema.md). Keep released SQL files immutable. Append the new file to the ordered schema definitions and register its migration with `rusqlite_migration`. Run any data import in a transaction hook. Validate the resulting schema and account in the final hook before commit. The library advances `user_version` in the same transaction.
+
+Test a new installation, upgrades from each supported version, rollback and retry after an interrupted import, and rejection of incompatible versions, keys and owners. Check pending and completed receipt replay and preservation of subscription checkpoints and pending deliveries. Run the disposable mail integration suite for SMTP or event behavior changes.
+
 ## Index schema
 
 The encrypted search cache uses one embedded [schema definition](../src/index/schema.sql). The [schema module](../src/index/schema.rs) validates the current version, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.

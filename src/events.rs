@@ -17,7 +17,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use store::Store;
 use tokio::sync::{Mutex, Notify};
 use webhook::Target;
@@ -134,12 +134,10 @@ pub(crate) struct Scan {
 impl Events {
     pub(crate) async fn open(
         mail: Arc<MailAdapter>,
-        owner: String,
         principal: String,
-        directory: PathBuf,
-        key: PathBuf,
+        state: crate::storage::State,
     ) -> Result<Arc<Self>, String> {
-        let store = Store::open(directory, key, owner, principal.clone()).await?;
+        let store = Store::open(state, principal.clone()).await?;
         Ok(Arc::new(Self {
             store,
             principal,

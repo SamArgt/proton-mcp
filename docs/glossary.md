@@ -18,6 +18,7 @@ Use these terms in the design, source code and operational documentation. Backti
 | Subscription | A time-limited rule binding a principal, event, filters and verified callback URL. |
 | Webhook | Signed outbound HTTPS request delivering one event to a verified callback. |
 | MCP endpoint | The Rust service’s Streamable HTTP endpoint at `/mcp`. Direct clients use a reachable URL. A tunnel client forwards from an OpenAI-hosted endpoint to the private MCP endpoint. |
+| Operational state | The encrypted `state.db` database that stores send receipts, event subscriptions, checkpoints and queued webhook deliveries. |
 | Search index | Optional encrypted SQLite FTS5 cache of decoded headers and message body text, owned by MCP and rebuilt from Bridge. |
 | Index coverage | Counts of indexed, pending, truncated and failed messages, together with synchronization timestamps. |
 | Index schema | The current embedded SQL definition of the encrypted cache. SQLite's `user_version` identifies the schema; incompatible disposable caches require an explicit rebuild. |

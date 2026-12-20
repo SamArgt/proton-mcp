@@ -213,9 +213,9 @@ def main():
                 assert b"INBOX" in data
                 status, data = http(address, "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "events/list", "params": {}}, token)
                 assert status == 200 and json.loads(data)["result"]["events"][0]["name"] == "mail.received"
-            event_files = [*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum",
-                           "/etc/proton-mcp/data/events-key", "/var/lib/proton-mcp/sends/data/events/events.db"]
-            event_state = run(*event_files)
+            state_files = [*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum",
+                           "/etc/proton-mcp/data/state-key", "/var/lib/proton-mcp/sends/data/state.db"]
+            stored_state = run(*state_files)
             for _ in range(40):
                 if "trace_received" in run(*kube, "logs", "synthetic-collector"):
                     break
@@ -261,7 +261,7 @@ def main():
             run(*kube, "rollout", "status", "statefulset/proton-mcp", "--timeout=240s")
             after = json.loads(run(*kube, "get", "pod", "proton-mcp-0", "-o", "json"))["metadata"]["uid"]
             assert before != after
-            assert event_state == run(*event_files)
+            assert stored_state == run(*state_files)
             print("Checked MCP Events discovery and persistent encrypted storage across Pod replacement.", flush=True)
             assert keys == run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
             assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/sends/data/smoke-marker") == "synthetic"

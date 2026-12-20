@@ -19,6 +19,7 @@ mod operator;
 #[serde(try_from = "operator::Settings")]
 pub struct Config {
     pub events_enabled: bool,
+    pub state_directory: PathBuf,
     pub kubernetes: bool,
     pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
@@ -302,14 +303,9 @@ impl Config {
             &self.bridge.certificate_file,
         ];
         paths.extend(derived.iter());
-        let receipts = [
-            self.write.receipt_directory.join("receipts.json"),
-            self.write.receipt_directory.join("lock"),
-        ];
-        paths.extend(receipts.iter());
-        let events = self.write.receipt_directory.join("events");
-        let event_key = self.reference_key_file.with_file_name("events-key");
-        paths.push(&event_key);
+        let keys = ["state-key", "state-key.pending", "events-key"]
+            .map(|name| self.reference_key_file.with_file_name(name));
+        paths.extend(keys.iter());
         if let Some(token) = &self.static_token {
             paths.push(&token.token_file);
         }
@@ -317,8 +313,8 @@ impl Config {
             paths.push(copy);
         }
         for (position, path) in paths.iter().enumerate() {
-            if normalized_path(path)?.starts_with(normalized_path(&events)?) {
-                return Err("event storage must use a separate directory".into());
+            if normalized_path(path)?.starts_with(normalized_path(&self.state_directory)?) {
+                return Err("operational storage must use a separate directory".into());
             }
             for other in &paths[..position] {
                 if normalized_path(path)? == normalized_path(other)? {
@@ -537,10 +533,7 @@ mod tests {
                     c.index.database_file,
                     Path::new("/var/lib/proton-mcp/index/search.db")
                 );
-                assert_eq!(
-                    c.write.receipt_directory,
-                    Path::new("/var/lib/proton-mcp/sends")
-                );
+                assert_eq!(c.state_directory, Path::new("/var/lib/proton-mcp/sends"));
                 assert_eq!(c.mailbox_owner, "personal");
                 assert!(!c.write.permissions.any());
                 assert_eq!(
@@ -585,6 +578,7 @@ mod tests {
             "[dashboard]\nsocket = '/tmp/socket'",
             "[index]\nkey_file = '/tmp/key'",
             "[index]\nqueue_capacity = 1",
+            "[write]\nmax_receipts = 10000",
             "[write]\nreceipt_directory = '/tmp/receipts'",
             "[write]\nsender = 'sender@example.org'",
             "[write]\nmessage_bytes = 9999",

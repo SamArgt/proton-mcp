@@ -98,6 +98,8 @@ Compose binds the same TOML file into Bridge, MCP and the dashboard. For tunnels
 
 ## Upgrades
 
+Before changing images, review the [state database upgrade steps](state-schema.md#upgrading). Back up `send-receipts` and `guided-keys` together with MCP stopped. Keep the same Compose project name.
+
 **Local builds** — From `deploy/` in the updated checkout, rebuild and restart the stack.
 
 ```sh
@@ -123,13 +125,8 @@ read-only. Guided setup supplies SMTP settings and the account's first sending
 address automatically. Both Bridge listeners stay private to the shared network
 namespace.
 
-Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
-The application fixes this path for managed deployments. Standalone deployments
-store receipts under their configured state directory.
-Retain it across restarts and index rebuilds. Send receipts store pending/completed outcomes
-without mail content. If full, new sends stop; no receipts are silently evicted.
-An explicit reset loses duplicate protection. Never reset it as part of ordinary
-Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
+MCP commits each send receipt to the private [state database](state-schema.md).
+Keep the state and key volumes together across upgrades. See [send behavior and acceptance](mail-writes.md#sending-and-durable-receipts).
 
 ## Choose a variant
 
@@ -203,7 +200,7 @@ The server rejects unknown settings. Internal timeouts, buffer sizes, parser lim
 
 Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), duplicate-send protection and optional event state (`send-receipts`).
 
-[MCP Events](mcp-events.md) uses outbound HTTPS and stores encrypted subscriptions and pending metadata under `send-receipts/events`. Keep the separate `events-key` in `guided-keys`. Both routes use the same mounts.
+[MCP Events](mcp-events.md) uses outbound HTTPS. Events and sending share `/var/lib/proton-mcp/sends/state.db` on `send-receipts`. MCP keeps the separate `state-key` in `guided-keys`. Both routes use the same mounts.
 
 Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#enable-full-text-indexing) in `mail-index` without touching the other volumes.
 
