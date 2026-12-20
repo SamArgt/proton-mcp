@@ -126,8 +126,12 @@ impl MailAdapter {
                 format!("{}\0{digest}", input.idempotency_key).as_bytes(),
             );
             let raw = compose::encode(&input.content, &w.config.sender, &message_id, false);
+            #[cfg(test)]
+            crate::mail::interrupt_at("before-smtp");
             let outcome = self.smtp_send(&input, &raw).await;
             let key = input.idempotency_key.clone();
+            #[cfg(test)]
+            crate::mail::interrupt_at("after-smtp");
             let recorded = outcome.clone();
             if store
                 .run(move |store| store.finish(&key, recorded))

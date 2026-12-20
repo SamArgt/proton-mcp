@@ -276,6 +276,8 @@ impl MailAdapter {
                 Ok(document) => {
                     self.index_read(index.put(folder.to_owned(), generation, document))
                         .await?;
+                    #[cfg(test)]
+                    crate::mail::interrupt_at("index-put");
                     true
                 }
                 Err(

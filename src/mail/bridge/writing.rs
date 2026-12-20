@@ -481,6 +481,8 @@ impl MailAdapter {
                 result.outcome = "partial";
                 return Ok(result);
             }
+            #[cfg(test)]
+            crate::mail::interrupt_at("draft-appended");
             let retire = async {
                 let (latest, seen) = self.draft_view(&mut session, &input.message_ref).await?;
                 if latest.revision != input.expected_revision || !seen {

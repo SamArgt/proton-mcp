@@ -46,11 +46,33 @@ def classify(paths):
         "README.md", "AGENTS.md", "Dockerfile", ".dockerignore", "package.json",
         "package-lock.json")) for p in paths)
     kubernetes = automation or any(matches(p, ("deploy/kubernetes/", *IMAGE_PATHS["proton-mcp"], *IMAGE_PATHS["proton-bridge"])) for p in paths)
-    # Kubernetes already builds and verifies both images.
-    bridge_only = not kubernetes and any(p in (
+    compose = automation or any(matches(p, ("deploy/compose.yaml", "deploy/compose.tunnel.yaml",
+        "deploy/tests/compose_smoke.py", "deploy/kubernetes/tests/collector.py",
+        "deploy/kubernetes/tests/bridge.py", *IMAGE_PATHS["proton-mcp"],
+        *IMAGE_PATHS["proton-bridge"])) for p in paths)
+    # Share the already compiled test executables. UI-only edits need no mail service.
+    suites = set()
+    for path in paths:
+        if automation or matches(path, ("Cargo.toml", "Cargo.lock", "src/main.rs", "src/lib.rs",
+                "src/config.rs", "src/config/", "integration/fixture.py", "integration/run.py",
+                "integration/prepare.py", "integration/requirements.txt")):
+            suites.update(("mail", "oauth", "dashboard", "sdk"))
+        elif matches(path, ("src/dashboard/", "integration/dashboard.mjs")):
+            suites.add("dashboard")
+        elif matches(path, ("integration/package.json", "integration/package-lock.json")):
+            suites.update(("dashboard", "sdk"))
+        elif path == "integration/sdk.mjs":
+            suites.add("sdk")
+        elif path == "integration/oauth.py":
+            suites.add("oauth")
+        elif path.startswith("src/") or path == "integration/stalwart.toml":
+            suites.update(("mail", "oauth", "sdk"))
+    # Both deployment suites share a single pair of image builds.
+    bridge_only = not (kubernetes or compose) and any(p in (
         "deploy/bridge/check.py", "deploy/bridge/test_guided.py", "deploy/bridge/test_settings.py"
     ) for p in paths)
-    return {"rust": rust, "docs": docs, "automation": automation, "kubernetes": kubernetes,
+    return {"integration": " ".join(sorted(suites)), "compose": compose, "rust": rust,
+            "docs": docs, "automation": automation, "kubernetes": kubernetes,
             "plugin": automation or any(p.startswith("plugins/") for p in paths),
             "bridge_only": bridge_only}
 

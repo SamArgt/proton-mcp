@@ -60,6 +60,22 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(result["kubernetes"])
         self.assertFalse(result["bridge_only"])
 
+    def test_integration_selection(self):
+        for path, suites in {
+            "docs/development.md": "", "tests/http.rs": "",
+            "src/dashboard/dashboard.js": "dashboard", "src/mail/bridge.rs": "mail oauth sdk",
+            "integration/package-lock.json": "dashboard sdk", "integration/oauth.py": "oauth",
+            "integration/fixture.py": "dashboard mail oauth sdk",
+            "integration/requirements.txt": "dashboard mail oauth sdk",
+            "integration/prepare.py": "dashboard mail oauth sdk",
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(classify([path])["integration"], suites)
+        result = classify(["deploy/tests/compose_smoke.py"])
+        self.assertTrue(result["compose"])
+        self.assertFalse(result["kubernetes"] or result["rust"])
+        self.assertTrue(classify(["src/mail/bridge.rs"])["compose"])
+
     def test_empty_change_runs_no_expensive_checks(self):
         self.assertFalse(any(classify([]).values()))
 

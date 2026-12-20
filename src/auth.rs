@@ -794,6 +794,33 @@ impl OAuth {
     }
 }
 
+/// Inject only the disposable issuer's trust root in the integration test binary.
+#[cfg(test)]
+pub(crate) async fn test_issuer(owner: String, config: OAuthConfig, pem: &[u8]) -> Auth {
+    validate_oauth_config(&config).unwrap();
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .add_root_certificate(reqwest::Certificate::from_pem(pem).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let limits = AuthLimits {
+        refresh_interval_secs: 1,
+        ..Default::default()
+    };
+    let oauth = OAuth::load_with_limits(config, client, limits.clone())
+        .await
+        .unwrap();
+    Auth {
+        owner: owner.into(),
+        mode: Mode::OAuth(Arc::new(oauth)),
+        limits,
+        permissions: Permissions::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

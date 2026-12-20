@@ -19,6 +19,18 @@ pub use bridge::MailAdapter;
 #[cfg(test)]
 pub(crate) use bridge::tests::Fixture as TestMailbox;
 
+/// Armed only in a dedicated subprocess by the integration runner.
+#[cfg(test)]
+pub(crate) static EXIT_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn interrupt_at(step: &str) {
+    if EXIT_AT.get().is_some_and(|target| target == step) {
+        // Skip all destructors, including normal receipt and index cleanup.
+        std::process::exit(86);
+    }
+}
+
 /// One completely loaded Bridge credential/certificate generation.
 pub(crate) struct BridgeMaterial {
     certificate: Vec<u8>,

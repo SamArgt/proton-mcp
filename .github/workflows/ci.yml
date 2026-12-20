@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      integration: ${{ steps.changes.outputs.integration }}
+      compose: ${{ steps.changes.outputs.compose }}
       rust: ${{ steps.changes.outputs.rust }}
       kubernetes: ${{ steps.changes.outputs.kubernetes }}
       docs: ${{ steps.changes.outputs.docs }}
@@ -35,10 +37,11 @@ jobs:
 
   rust:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.integration != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      SUITES: ${{ needs.changes.outputs.integration }}
       RUST_VERSION: 1.97.1
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -58,11 +61,30 @@ jobs:
           key: rust-nodebug-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: |
             rust-nodebug-${{ runner.os }}-${{ env.RUST_VERSION }}-
-      - run: cargo +"$RUST_VERSION" fmt --check
-      - name: Install PDF extraction runtime for synthetic tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
-      - run: cargo +"$RUST_VERSION" clippy --all-targets --locked
-      - run: cargo +"$RUST_VERSION" test --locked --no-run
+      - if: needs.changes.outputs.rust == 'true'
+        run: cargo +"$RUST_VERSION" fmt --check
+      - name: Compile once while preparing the selected integration services
+        env:
+          CHECK_RUST: ${{ needs.changes.outputs.rust }}
+        run: |
+          if [[ -n "$SUITES" ]]; then
+            read -ra selected <<< "$SUITES"
+            python3 integration/prepare.py "${selected[@]}" &
+            prepare_pid=$!
+          fi
+          if [[ "$CHECK_RUST" == true ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends poppler-utils
+            cargo +"$RUST_VERSION" clippy --all-targets --locked
+            cargo +"$RUST_VERSION" test --locked --no-run
+          elif [[ "$SUITES" == dashboard ]]; then
+            cargo +"$RUST_VERSION" test --locked --no-run --bin proton-mcp
+          elif [[ "$SUITES" == *dashboard* ]]; then
+            cargo +"$RUST_VERSION" test --locked --no-run --lib --bin proton-mcp
+          else
+            cargo +"$RUST_VERSION" test --locked --no-run --lib
+          fi
+          if [[ -n "${prepare_pid:-}" ]]; then wait "$prepare_pid"; fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.cargo-cache.outputs.cache-hit != 'true'
         with:
@@ -71,7 +93,16 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-      - run: cargo +"$RUST_VERSION" test --locked
+      - if: needs.changes.outputs.rust == 'true'
+        run: cargo +"$RUST_VERSION" test --locked
+      - name: Run selected integration suites against native test binaries
+        if: env.SUITES != ''
+        timeout-minutes: 8
+        working-directory: integration
+        run: |
+          export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+          read -ra selected <<< "$SUITES"
+          .venv/bin/python run.py "${selected[@]}"
 
   deployment:
     needs: changes
@@ -87,7 +118,7 @@ jobs:
 
   kubernetes:
     needs: changes
-    if: needs.changes.outputs.kubernetes == 'true'
+    if: needs.changes.outputs.kubernetes == 'true' || needs.changes.outputs.compose == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -95,6 +126,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-kubernetes
+        if: needs.changes.outputs.kubernetes == 'true'
       - uses: ./.github/actions/build-image
         with:
           component: proton-mcp
@@ -102,8 +134,22 @@ jobs:
       - uses: ./.github/actions/build-image
         with:
           component: proton-bridge
-      - run: python3 deploy/kubernetes/tests/tunnel.py --mcp-image proton-mcp:ci
-      - run: python3 deploy/kubernetes/smoke.py --mcp-image proton-mcp:ci --bridge-image proton-bridge:ci
+      - name: Run disposable stacks concurrently using the same images
+        env:
+          COMPOSE_SMOKE: ${{ needs.changes.outputs.compose }}
+          KIND_SMOKE: ${{ needs.changes.outputs.kubernetes }}
+        run: |
+          if [[ "$COMPOSE_SMOKE" == true ]]; then
+            python3 deploy/tests/compose_smoke.py --mcp-image proton-mcp:ci --bridge-image proton-bridge:ci &
+            compose_pid=$!
+          fi
+          status=0
+          if [[ "$KIND_SMOKE" == true ]]; then
+            python3 deploy/kubernetes/tests/tunnel.py --mcp-image proton-mcp:ci || status=1
+            python3 deploy/kubernetes/smoke.py --mcp-image proton-mcp:ci --bridge-image proton-bridge:ci || status=1
+          fi
+          if [[ -n "${compose_pid:-}" ]]; then wait "$compose_pid" || status=1; fi
+          exit "$status"
 
   plugin-version:
     needs: changes

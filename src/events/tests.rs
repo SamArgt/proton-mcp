@@ -33,6 +33,10 @@ impl Drop for Receiver {
 }
 impl Receiver {
     async fn start() -> Self {
+        Self::listen(0).await
+    }
+
+    async fn listen(port: u16) -> Self {
         let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -45,7 +49,9 @@ impl Receiver {
             rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
         )
         .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
         let address = listener.local_addr().unwrap();
         let url = format!("https://{HOST}:{}/receive", address.port());
         // Only the synthetic client resolves the example hostname to loopback.
@@ -549,3 +555,5 @@ async fn background_worker_detects_mail_and_shuts_down() {
     stop.cancel();
     worker.await.unwrap();
 }
+
+mod stack;

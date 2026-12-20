@@ -39,6 +39,14 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Pin isolated test services and the TCP proxy by multi-platform digest",
+      "managerFilePatterns": ["/^integration/prepare\\.py$/"],
+      "matchStrings": ["(?<depName>stalwartlabs/stalwart|nginx|quay.io/keycloak/keycloak):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "Update GitHub release downloads and their SHA-256 pins together",
       "managerFilePatterns": ["/^deploy/bridge/Dockerfile$/", "/^\\.github/workflows/ci\\.yml$/"],
       "matchStrings": [
