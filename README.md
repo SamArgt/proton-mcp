@@ -15,6 +15,6 @@ Sign in to Proton in the dashboard, then [connect Codex or ChatGPT](docs/codex-p
 
 ## Deployment
 
-Choose direct access or an outbound tunnel, with OAuth, a static token or explicit no-auth mode. No-auth grants read-only mailbox access to everyone who can reach the endpoint. Stack releases provide matching images and deployment files; upgrades are manual.
+Choose direct access or an outbound tunnel, with OAuth, a static token or explicit no-auth mode. No-auth grants read-only mailbox access to everyone who can reach the endpoint. Stack releases provide matching images and deployment files.
 
 [Deployment guides](docs/deployment.md) · [Technical docs](docs/README.md) · [Agent instructions](AGENTS.md) · [MIT License](LICENSE)

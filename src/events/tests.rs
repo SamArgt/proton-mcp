@@ -144,6 +144,15 @@ impl Receiver {
     }
 }
 
+async fn state(dir: &tempfile::TempDir, owner: &str) -> Result<crate::storage::State, String> {
+    crate::storage::State::open(
+        dir.path().join("state"),
+        dir.path().join("keys/state-key"),
+        owner.into(),
+    )
+    .await
+}
+
 async fn service(
     f: &TestMailbox,
     dir: &tempfile::TempDir,
@@ -162,10 +171,8 @@ async fn service(
     let mail = Arc::new(f.adapter.clone());
     let mut events = Events::open(
         mail.clone(),
-        "account".into(),
         auth.event_principal().unwrap(),
-        dir.path().join("sends/events"),
-        dir.path().join("keys/events-key"),
+        state(dir, "account").await.unwrap(),
     )
     .await
     .unwrap();
@@ -246,7 +253,7 @@ async fn authenticated_webhooks_resume_rotate_and_stop() {
     );
     drop(app);
     drop(events);
-    let db = std::fs::read(dir.path().join("sends/events/events.db")).unwrap();
+    let db = std::fs::read(dir.path().join("state/state.db")).unwrap();
     assert!(!db.starts_with(b"SQLite format"));
     assert!(!String::from_utf8_lossy(&db).contains("Facture"));
     let (events, app) = service(&f, &dir, &receiver).await;
@@ -476,20 +483,35 @@ async fn expiry_credential_change_and_account_mismatch_fail_closed() {
     assert!(!events.deliver_one().await.unwrap());
     assert!(events.store.watches().await.unwrap().is_empty());
     events.request(invoke(), i64::MAX).await.unwrap();
-    let reopen = |account: &str| {
-        Store::open(
-            dir.path().join("sends/events"),
-            dir.path().join("keys/events-key"),
-            account.into(),
-            "changed".into(),
-        )
-    };
-    assert!(reopen("account").await.is_err());
+    events
+        .store
+        .run(|tx| {
+            tx.execute(
+                "INSERT INTO send_receipts VALUES('synthetic-attempt', ?, 'pending')",
+                ["a".repeat(64)],
+            )
+        })
+        .await
+        .unwrap();
+    assert!(state(&dir, "account").await.is_err());
     drop(app);
     drop(events);
-    assert!(reopen("another-account").await.is_err());
-    let rotated = reopen("account").await.unwrap();
+    assert!(state(&dir, "another-account").await.is_err());
+    let rotated = Store::open(state(&dir, "account").await.unwrap(), "changed".into())
+        .await
+        .unwrap();
     assert!(rotated.watches().await.unwrap().is_empty());
+    let outcome = rotated
+        .run(|tx| {
+            tx.query_row(
+                "SELECT outcome FROM send_receipts WHERE idempotency_key='synthetic-attempt'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, "pending");
 }
 
 #[tokio::test]

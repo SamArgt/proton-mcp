@@ -57,12 +57,10 @@ enabled = false
 # Increase this and restart to resume after reaching capacity; no rebuild needed.
 max_database_bytes = 1073741824
 # Maintenance: increment to rebuild the disposable cache once on the next start.
-# Never decrease; Bridge state, persistent keys and send receipts are retained.
+# Never decrease. A rebuild preserves Bridge state, MCP keys, receipts and events.
 rebuild_generation = 0
 
 [write]
-# Maximum durable send receipts; reaching this blocks new sends, without eviction.
-max_receipts = 10000
 # Ordinary write and send limits per process, in fixed one-minute windows.
 writes_per_minute = 60
 sends_per_minute = 10
@@ -99,7 +97,7 @@ custom_ca = false
 # direct route, an externally managed Bridge, and indexing disabled. For a minimal
 # native setup, see deploy/config.standalone.toml.
 # [standalone]
-# No default; absolute root for owned keys/receipts. Back it up. Example:
+# Absolute root for MCP keys, operational state and the search index. No default.
 # state_directory = "/var/lib/proton-mcp"
 # Native MCP bind address (only native processes can override the internal listener).
 # listen_addr = "127.0.0.1:8765"

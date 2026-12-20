@@ -25,6 +25,7 @@ pub fn router(
         allowed_origins,
         shutdown,
         crate::config::HttpConfig::default().max_request_body_bytes,
+        tokio::sync::watch::channel(None).1,
     )
 }
 
@@ -35,7 +36,9 @@ pub fn router_with_limits(
     allowed_origins: Vec<String>,
     shutdown: CancellationToken,
     max_request_body_bytes: usize,
+    readiness: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
 ) -> Router {
+    let stopping = shutdown.clone();
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -66,5 +69,20 @@ pub fn router_with_limits(
         );
     }
     app.route("/healthz", get(|| async { "ok\n" }))
+        .route(
+            "/readyz",
+            get(move || async move {
+                use axum::http::StatusCode;
+                if !stopping.is_cancelled()
+                    && readiness
+                        .borrow()
+                        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(45))
+                {
+                    (StatusCode::OK, "ok\n")
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "unavailable\n")
+                }
+            }),
+        )
         .layer(middleware::from_fn(crate::observability::http))
 }

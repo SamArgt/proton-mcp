@@ -83,7 +83,7 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
              "Images (linux/amd64 for MCP and Bridge):", ""]
     notes.extend(f"- {name}: `{image}`" for name, image in images["images"].items())
     notes.extend(["", "Verify the archive checksum and extract it into a fresh directory.",
-                  f"[Compose installation and upgrades](https://github.com/{repository}/blob/v{version}/docs/deployment-compose.md)", "",
+                  f"[Compose installation](https://github.com/{repository}/blob/v{version}/docs/deployment-compose.md)", "",
                   "Kubernetes: copy deploy/kubernetes/example to deploy/kubernetes/local, then follow docs/deployment-kubernetes.md at this source tag.", "",
                   "Image checks and synthetic deployment tests do not establish live Proton or hosted-tunnel compatibility.", ""])
     (output / "release-notes.md").write_text("\n".join(notes))

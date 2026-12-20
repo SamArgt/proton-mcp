@@ -31,7 +31,6 @@ max_database_bytes = 1073741824 # Main database budget; allow extra journal spac
 rebuild_generation = 0 # Maintenance: increment to rebuild, never decrease.
 
 [write]
-max_receipts = 10000
 writes_per_minute = 60
 sends_per_minute = 10
 

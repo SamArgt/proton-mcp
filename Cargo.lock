@@ -2091,6 +2091,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rmcp",
  "rusqlite",
+ "rusqlite_migration",
  "rustls",
  "rustls-pemfile",
  "schemars",
@@ -2524,6 +2525,16 @@ dependencies = [
  "libsqlite3-sys",
  "smallvec",
  "sqlite-wasm-rs",
+]
+
+[[package]]
+name = "rusqlite_migration"
+version = "2.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ebdcf690caa87fbe286387def857714dd5582121df5bc1e985cbc8bba3bbb7b"
+dependencies = [
+ "log",
+ "rusqlite",
 ]
 
 [[package]]

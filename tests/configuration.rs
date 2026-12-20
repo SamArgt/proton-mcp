@@ -23,8 +23,8 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
         "username = 'synthetic'\npassword = 'synthetic'",
     )
     .unwrap();
-    std::fs::create_dir(root.join("sends")).unwrap();
-    std::fs::write(root.join("sends/retained"), "synthetic persistent state").unwrap();
+    std::fs::create_dir(root.join("state")).unwrap();
+    std::fs::write(root.join("state/retained"), "synthetic persistent state").unwrap();
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
     drop(socket);
@@ -73,6 +73,17 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(ready);
+        assert!(!root.join("state/state.db").exists());
+        assert!(!root.join("keys/state-key").exists());
+        assert_eq!(
+            client
+                .get(format!("http://{address}/readyz"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            503
+        );
         let token = std::fs::read_to_string(root.join("keys/mcp-token")).unwrap();
         let key = std::fs::read(root.join("keys/reference-key")).unwrap();
         assert!(token.len() >= 32 && key.len() >= 32);
@@ -101,7 +112,7 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
         }
         retained_keys = Some((token, key));
         assert_eq!(
-            std::fs::read_to_string(root.join("sends/retained")).unwrap(),
+            std::fs::read_to_string(root.join("state/retained")).unwrap(),
             "synthetic persistent state"
         );
         drop(process);

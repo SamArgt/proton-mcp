@@ -110,7 +110,8 @@ impl MailAdapter {
                         return Ok(Some(outcome));
                     }
                     writes.rate(true)?;
-                    store.begin(&key, &request_digest)
+                    store.begin(&key, &request_digest)?;
+                    Ok(None)
                 })
                 .await?
             {

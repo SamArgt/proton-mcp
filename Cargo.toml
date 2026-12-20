@@ -26,6 +26,7 @@ prometheus-client = "0.26"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rmcp = { version = "3.12", features = ["transport-streamable-http-server"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "hooks", "limits"] }
+rusqlite_migration = "2.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 schemars = "1"

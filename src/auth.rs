@@ -1493,10 +1493,14 @@ mod tests {
         let mail = Arc::new(mail);
         let events = crate::events::Events::open(
             mail.clone(),
-            "synthetic-account".into(),
             auth.event_principal().unwrap(),
-            files.path().join("sends/events"),
-            files.path().join("keys/events-key"),
+            crate::storage::State::open(
+                files.path().join("state"),
+                files.path().join("keys/state-key"),
+                "synthetic-account".into(),
+            )
+            .await
+            .unwrap(),
         )
         .await
         .unwrap();

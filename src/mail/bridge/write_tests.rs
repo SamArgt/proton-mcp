@@ -111,19 +111,31 @@ impl TestPeer {
             certificate_file: dir.path().join("cert.pem"),
             credential_file: dir.path().join("credential.toml"),
         };
+        let state = if config.permissions.send {
+            Some(
+                crate::storage::State::open(
+                    dir.path().join("state"),
+                    dir.path().join("keys/state-key"),
+                    "owner".into(),
+                )
+                .await
+                .unwrap(),
+            )
+        } else {
+            None
+        };
         let adapter = MailAdapter::new(bridge, "owner".into(), vec![7; 32])
             .unwrap()
             .with_writes(
                 WriteConfig {
                     sender: "me@example.org".into(),
                     smtp_address: address,
-                    receipt_directory: dir.path().join("receipts"),
                     ..config
                 },
                 "owner".into(),
                 vec![7; 32],
+                state,
             )
-            .await
             .unwrap();
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -771,8 +783,8 @@ async fn receipt_persistence_failure_prevents_smtp_access() {
         },
     )
     .await;
-    let path = peer._dir.path().join("receipts/receipts.json");
-    std::fs::remove_file(&path).unwrap();
+    // Block creation of the rollback journal before the reservation commits.
+    let path = peer._dir.path().join("state/state.db-journal");
     std::fs::create_dir(&path).unwrap();
     let result = peer
         .adapter

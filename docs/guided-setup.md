@@ -79,7 +79,7 @@ Token access uses a same-origin JSON `POST /api/token` after a button click, nev
 
 The endpoint reads only the [dashboard token copy](configuration.md#application-owned-settings) on its read-only volume. It returns 404 outside static-token mode or 503 while the token is unavailable. Everyone admitted to the private operator route can retrieve the MCP token.
 
-Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across upgrades.
+Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across restarts.
 
 MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot.
 

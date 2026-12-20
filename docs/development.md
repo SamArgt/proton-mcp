@@ -23,7 +23,7 @@ integration/.venv/bin/python integration/run.py mail oauth sdk dashboard
 
 The [runner](../integration/run.py) launches two ignored test entry points from Cargo's native test binaries. Standard input drives index cycles and event scans without waiting for production polling intervals. The integration harness installs a temporary issuer certificate only in its own HTTPS client. The process interruption checkpoints compile only under `cfg(test)`. The dashboard uses its own temporary directory. No suite reads the operator configuration or requires Proton credentials.
 
-Stalwart and Keycloak use separate internal Docker networks. Only fixed TCP proxy listeners publish ephemeral loopback ports. Stalwart receives a disposable certificate and two synthetic accounts with local delivery. The fixture creates the folder names the adapter recognizes. Stalwart 0.15.5 omits the requested `1.MIME` section for single-part messages. The suite checks SMTP output independently over IMAP, uses multipart messages for read and event assertions, and expects partial index coverage after rebuilding. Its test-only failure threshold accommodates adjacent single-part drafts. Review this expectation when updating Stalwart. Newer releases that require a JSON data store also need a provisioning migration.
+Stalwart and Keycloak use separate internal Docker networks. Only fixed TCP proxy listeners publish ephemeral loopback ports. Stalwart receives a disposable certificate and two synthetic accounts with local delivery. The fixture creates the folder names the adapter recognizes. Stalwart 0.15.5 omits the requested `1.MIME` section for single-part messages. The suite checks SMTP output independently over IMAP, uses multipart messages for read and event assertions, and expects partial index coverage after rebuilding. Its test-only failure threshold accommodates adjacent single-part drafts. Review this expectation when updating Stalwart.
 
 The [Compose](deployment-compose.md#cold-restart-test) and [Kubernetes](deployment-kubernetes.md#cold-restart-test) live acceptance checks still require a provisioned test account. The automated suites cannot establish Proton-specific behavior, hosted tunnel connectivity or hosted-client prompts.
 
@@ -130,6 +130,12 @@ npm run inspector:cli -- --config deploy/private/inspector.json --server proton 
 For another direct endpoint, change `url` in the private configuration. No-auth mode omits `headers`; OAuth requires the authorization server and client registration described in [Authentication](authentication.md#oauth-mode). The tunnel route does not publish the host's port 8765, so these local commands target the direct route. A 401 indicates missing or invalid authentication; a 403 can indicate owner/scope or Host/Origin rejection. Keep the configured access restrictions and TLS verification enabled. [Deployment troubleshooting](deployment-compose.md#troubleshooting)
 
 Inspector discovery alone does not establish Bridge readiness, unread preservation or hosted-client compatibility. Those require the [deployment acceptance checks](deployment-compose.md#cold-restart-test).
+
+## Operational state
+
+The [state schema](../src/storage/migrations/001_state.sql) defines the event and receipt tables. The [migration runner](../src/storage/migrations.rs) uses `rusqlite_migration` to apply the schema and bind the account transactionally. Keep the [table reference](state-schema.md#tables) synchronized with the SQL.
+
+Test initialization, rollback, restart after interruption and rejection of unexpected schemas, keys and owners. Check pending and completed receipt replay, subscription checkpoints and pending deliveries. Run the disposable mail integration suite for SMTP or event behavior changes.
 
 ## Index schema
 

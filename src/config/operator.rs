@@ -71,7 +71,6 @@ struct Index {
 #[serde(default, deny_unknown_fields)]
 struct Write {
     permissions: Permissions,
-    max_receipts: Option<usize>,
     writes_per_minute: Option<usize>,
     sends_per_minute: Option<usize>,
 }
@@ -247,13 +246,9 @@ impl Config {
                     .unwrap_or(IndexConfig::default().max_database_bytes),
                 ..IndexConfig::default()
             },
+            state_directory: volume("/var/lib/proton-mcp/state"),
             write: WriteConfig {
-                receipt_directory: volume("/var/lib/proton-mcp/sends"),
                 permissions: settings.write.permissions,
-                max_receipts: settings
-                    .write
-                    .max_receipts
-                    .unwrap_or(WriteConfig::default().max_receipts),
                 writes_per_minute: settings
                     .write
                     .writes_per_minute
@@ -300,7 +295,7 @@ impl Config {
             config.index.database_file = s.state_directory.join("index/search.db");
             config.index.key_file = s.state_directory.join("keys/index-key");
             config.index.status_file = s.state_directory.join("index-status/status.json");
-            config.write.receipt_directory = s.state_directory.join("sends");
+            config.state_directory = s.state_directory.join("state");
             if let Some(address) = s.smtp_address {
                 config.write.smtp_address = address;
             }

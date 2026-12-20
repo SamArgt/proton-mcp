@@ -56,7 +56,9 @@ class Handler(socketserver.BaseRequestHandler):
                     log.write(verb + "\n")
                 output = ""
                 if verb == "LOGIN":
-                    pass
+                    if (home / "offline").exists():
+                        peer.sendall(f"{tag} NO unavailable\r\n".encode())
+                        return
                 elif verb == "LIST":
                     output = '* LIST () "/" "INBOX"\r\n'
                 elif verb == "EXAMINE":

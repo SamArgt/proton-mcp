@@ -81,8 +81,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. With indexing enabled, normalized searchable content also persists in the encrypted `mail-index` database. |
 | Attachment bytes and previews | Bounded MCP memory and, for PDF text extraction, a short-lived Poppler process. Delivered through authenticated tools/resources; no persistent attachment cache or index content. |
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
-| Send receipts | MCP-only persistent state holds bounded atomic outcomes and keyed digests, independently of the rebuildable index. |
-| [Event state](events-schema.md) | MCP owns encrypted subscriptions, checkpoints and pending deliveries on the durable receipts volume. The separate key stays in `guided-keys`. |
+| [Operational state](state-schema.md) | MCP stores send receipts, event subscriptions, checkpoints and queued deliveries in one encrypted `state.db` on `mcp-state`. The separate `state-key` stays in `guided-keys`. |
 | Index progress | MCP writes sanitized counts, timestamps and database capacity status to `index-status`; the dashboard has read-only access. |
 | Applied rebuild generation | MCP stores a nonsecret counter beside the cache in `mail-index`; an explicit higher `index.rebuild_generation` resets only derived search data on startup. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |

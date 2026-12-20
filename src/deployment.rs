@@ -36,7 +36,7 @@ pub fn prepare_server_volumes(config: &Config) -> Result<(), String> {
         ] {
             private_directory(file.parent().ok_or("missing volume directory")?)?;
         }
-        private_directory(&config.write.receipt_directory)?;
+        private_directory(&config.state_directory)?;
     }
     Ok(())
 }
@@ -49,7 +49,7 @@ pub enum Target {
 
 pub async fn healthcheck(config: &Config, target: Target) -> Result<(), String> {
     let (listen, path, host) = match target {
-        Target::Mcp => (config.listen_addr, "/healthz", "localhost".to_owned()),
+        Target::Mcp => (config.listen_addr, "/readyz", "localhost".to_owned()),
         Target::Dashboard => {
             let origin = url::Url::parse(&config.dashboard.origin)
                 .map_err(|_| "invalid dashboard origin")?;
@@ -155,7 +155,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
         }
     }
     for directory in [
-        Some(&config.write.receipt_directory),
+        Some(&config.state_directory),
         config.guided_mailbox.as_ref(),
     ]
     .into_iter()
@@ -165,9 +165,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
             .canonicalize()
             .unwrap_or_else(|_| directory.clone());
         if output.starts_with(&directory) || directory.starts_with(&output) {
-            return Err(
-                "tunnel output must be separate from mailbox state and send receipts".into(),
-            );
+            return Err("tunnel output must be separate from mailbox and operational state".into());
         }
     }
     let mut mcp = json!({
@@ -268,7 +266,7 @@ mod tests {
             "index",
             "status",
             "mailbox",
-            "receipts",
+            "state",
         ] {
             std::fs::create_dir(root.join(name)).unwrap();
         }
@@ -278,7 +276,7 @@ mod tests {
         c.index.database_file = root.join("index/search.db");
         c.index.status_file = root.join("status/status.json");
         c.dashboard_token_file = Some(root.join("dashboard/mcp-token"));
-        c.write.receipt_directory = root.join("receipts");
+        c.state_directory = root.join("state");
         c.guided_mailbox = Some(root.join("mailbox"));
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();
         c.deployment.insert("route".into(), "tunnel".into());
@@ -341,7 +339,7 @@ mod tests {
         let mut c = config(dir.path());
         let output = dir.path().join("output");
         assert!(prepare_tunnel(&c, &dir.path().join("keys")).is_err());
-        assert!(prepare_tunnel(&c, &dir.path().join("receipts")).is_err());
+        assert!(prepare_tunnel(&c, &dir.path().join("state")).is_err());
         c.listen_addr = "0.0.0.0:8765".parse().unwrap();
         assert!(prepare_tunnel(&c, &output).is_err());
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();
@@ -367,7 +365,7 @@ mod tests {
         c.dashboard.listen_addr = c.listen_addr;
         c.dashboard.origin = "https://operator.example.com".into();
         let router = Router::new()
-            .route("/healthz", get(|| async { "ok" }))
+            .route("/readyz", get(|| async { "ok" }))
             .route(
                 "/",
                 get(|headers: HeaderMap| async move {

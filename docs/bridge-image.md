@@ -20,12 +20,6 @@ The supported target is x86-64 Linux. Compose uses `linux/amd64`, so ARM hosts r
 - Bridge and MCP communicate over loopback in a shared network namespace. Bridge’s IMAP, SMTP and gRPC interfaces stay private.
 - Daemon output is suppressed and exceptions are sanitized. Bridge’s internal diagnostics remain in its private volume.
 
-## Upgrades
-
-Renovate proposes Bridge version and package checksum updates. Review the matching schema checksum and any signing-key or policy changes, rebuild, and run the offline checks below. Image publication follows the [release workflow](ci-releases.md#stack-releases).
-
-Update the Bridge and MCP images together using [Compose](deployment-compose.md#upgrades) or [Kubernetes](deployment-kubernetes.md#upgrades). Keep the existing Bridge volume and keychain.
-
 ## Verification
 
 Run from the repository root.

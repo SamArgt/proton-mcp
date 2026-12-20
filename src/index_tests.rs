@@ -28,7 +28,8 @@ async fn generation_rebuild_is_exclusive_applied_once_and_preserves_other_state(
         "bridge-state",
         "reference-key",
         "mcp-token",
-        "send-receipts",
+        "state.db",
+        "state-key",
     ] {
         std::fs::write(root.path().join(name), format!("synthetic-{name}")).unwrap();
     }
@@ -99,7 +100,8 @@ async fn generation_rebuild_is_exclusive_applied_once_and_preserves_other_state(
         "bridge-state",
         "reference-key",
         "mcp-token",
-        "send-receipts",
+        "state.db",
+        "state-key",
     ] {
         assert_eq!(
             std::fs::read_to_string(root.path().join(name)).unwrap(),

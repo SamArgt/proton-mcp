@@ -58,6 +58,8 @@ origin = "http://127.0.0.1:{dashboard}"
 mcp_url = "http://127.0.0.1:{mcp}/mcp"
 [events]
 enabled = true
+[write.permissions]
+send = true
 [observability.metrics]
 enabled = true
 [observability.traces]
@@ -135,14 +137,15 @@ endpoint = "http://{collector}:4318/v1/traces"
             else:
                 raise AssertionError("MCP accepted a request without the static token")
             call(events=True)
-            event_files = ("exec", "-T", "proton-mcp", "sha256sum", "/etc/proton-mcp/events-key",
-                           "/var/lib/proton-mcp/sends/events/events.db")
-            before = dc(*event_files)
+            state_files = ("exec", "-T", "proton-mcp", "sha256sum", "/etc/proton-mcp/state-key",
+                           "/var/lib/proton-mcp/state/state.db")
+            before = dc(*state_files)
             dc("restart", "proton-mcp")
             until(lambda: 'state="serving"} 1' in get(metrics))
             call(events=True)
-            assert before == dc(*event_files)
-            print("Checked MCP Events discovery and persistent encrypted storage after restart.", flush=True)
+            assert before == dc(*state_files)
+            assert 'component="receipts",state="count"} 0' in get(metrics)
+            print("Checked Events and sending share persistent encrypted state after restart.", flush=True)
             call()
             until(lambda: "trace_received" in run("docker", "logs", collector))
             run("docker", "stop", collector)
@@ -158,7 +161,8 @@ endpoint = "http://{collector}:4318/v1/traces"
             dc("down")
             config_path.write_text(config_path.read_text()
                 .replace('auth_mode = "static-token"', 'auth_mode = "none"')
-                .replace("[events]\nenabled = true", "[events]\nenabled = false"))
+                .replace("[events]\nenabled = true", "[events]\nenabled = false")
+                .replace("send = true", "send = false"))
             dc("up", "-d", "--no-build", "--pull", "never")
             until(lambda: 'state="serving"} 1' in get(metrics))
             # Retained settings can activate MCP before the synthetic IMAP
@@ -166,7 +170,8 @@ endpoint = "http://{collector}:4318/v1/traces"
             until(lambda: call(bearer=None, starting=True))
             dc("exec", "-T", "proton-mcp", "sh", "-c", "test ! -e /run/dashboard-token/mcp-token")
             assert token == dc("exec", "-T", "proton-mcp", "cat", "/etc/proton-mcp/mcp-token")
-            print("Checked cold restart, retained keys and read-only no-auth reconfiguration.", flush=True)
+            assert before == dc(*state_files)
+            print("Checked cold restart, retained state and read-only no-auth reconfiguration.", flush=True)
         finally:
             subprocess.run([*command, "down", "--volumes", "--remove-orphans"], env=env, check=False)
             subprocess.run(["docker", "rm", "-f", collector], capture_output=True, check=False)

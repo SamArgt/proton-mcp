@@ -25,6 +25,21 @@ async fn app_with_permissions(
     mode: AuthMode,
     permissions: proton_mcp::auth::Permissions,
 ) -> (tempfile::TempDir, Router) {
+    app_with_readiness(
+        mode,
+        permissions,
+        CancellationToken::new(),
+        tokio::sync::watch::channel(None).1,
+    )
+    .await
+}
+
+async fn app_with_readiness(
+    mode: AuthMode,
+    permissions: proton_mcp::auth::Permissions,
+    shutdown: CancellationToken,
+    readiness: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
+) -> (tempfile::TempDir, Router) {
     let dir = tempfile::tempdir().unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).unwrap();
@@ -56,12 +71,14 @@ async fn app_with_permissions(
         vec![7; 32],
     )
     .unwrap();
-    let router = server::router(
+    let router = server::router_with_limits(
         ProtonMcp::new(Arc::new(mail), "test-owner".into()),
         auth,
         vec!["localhost".into()],
         vec![],
-        CancellationToken::new(),
+        shutdown,
+        proton_mcp::config::HttpConfig::default().max_request_body_bytes,
+        readiness,
     );
     (dir, router)
 }
@@ -359,4 +376,35 @@ async fn write_permissions_are_checked_before_arguments_or_backend_access() {
         }
         .allows("mail_unknown")
     );
+}
+
+#[tokio::test]
+async fn readiness_requires_a_fresh_success_and_stops_before_http_drains() {
+    use tokio::time::{Duration, Instant};
+    let (observations, readiness) = tokio::sync::watch::channel(None);
+    let shutdown = CancellationToken::new();
+    let (_dir, router) = app_with_readiness(
+        AuthMode::StaticToken,
+        Default::default(),
+        shutdown.clone(),
+        readiness,
+    )
+    .await;
+    let status = async || {
+        router
+            .clone()
+            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(status().await, StatusCode::SERVICE_UNAVAILABLE);
+    observations.send_replace(Some(Instant::now()));
+    assert_eq!(status().await, StatusCode::OK);
+    observations.send_replace(Some(Instant::now() - Duration::from_secs(46)));
+    assert_eq!(status().await, StatusCode::SERVICE_UNAVAILABLE);
+    observations.send_replace(Some(Instant::now()));
+    assert_eq!(status().await, StatusCode::OK);
+    shutdown.cancel();
+    assert_eq!(status().await, StatusCode::SERVICE_UNAVAILABLE);
 }

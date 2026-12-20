@@ -29,7 +29,7 @@ From `deploy/`, use `docker compose ps`, `docker compose logs -f` and `docker co
 
 ## Compose files
 
-Use [compose.yaml](../deploy/compose.yaml) for direct access. For the [tunnel route](#secure-mcp-tunnel-setup), add [compose.tunnel.yaml](../deploy/compose.tunnel.yaml). Keep the same file selection for every command, including upgrades and `down`.
+Use [compose.yaml](../deploy/compose.yaml) for direct access. For the [tunnel route](#secure-mcp-tunnel-setup), add [compose.tunnel.yaml](../deploy/compose.tunnel.yaml). Keep the same file selection for every command, including `down`.
 
 For local changes, use an ignored `compose.override.yaml`. Compose loads it automatically with the default base file. When selecting files explicitly, include it last. For example, to change the two direct host ports, use the following override and set `dashboard.origin = "http://127.0.0.1:9877"` and `dashboard.mcp_url = "http://127.0.0.1:9876/mcp"` in TOML.
 
@@ -64,7 +64,7 @@ flowchart TB
             Tunnel["tunnel-client container<br/>Tunnel route only"]
         end
         BridgeState[("bridge-home<br/>Named volume")]
-        McpState[("guided-keys, send-receipts, mail-index<br/>Separate named volumes")]
+        McpState[("guided-keys, mcp-state, mail-index<br/>Separate named volumes")]
         TunnelFiles[("Runtime key and generated configuration<br/>Read-only mounts")]
     end
     Browser --> DashboardPort
@@ -92,25 +92,9 @@ flowchart TB
 
 The host MCP mapping exists only on the direct route. The dashboard mapping exists in both routes and every auth mode. Bridge's IMAP/SMTP ports have no host mappings. Remote exposure requires an operator-managed HTTPS proxy; the supplied mappings remain on host loopback.
 
-Shared volumes omitted from the diagram carry published mailbox settings (`guided-mail`), the helper socket (`dashboard-control`), a derived MCP-token copy (`dashboard-token`) and sanitized index progress (`index-status`). MCP reads mailbox settings; the dashboard mounts only its socket, token and progress volumes read-only. Neither the dashboard nor the tunnel mounts MCP's persistent keys, receipts or index. Only the tunnel client mounts the runtime key.
+Shared volumes omitted from the diagram carry published mailbox settings (`guided-mail`), the helper socket (`dashboard-control`), a derived MCP-token copy (`dashboard-token`) and sanitized index progress (`index-status`). MCP reads mailbox settings; the dashboard mounts only its socket, token and progress volumes read-only. Neither the dashboard nor the tunnel mounts MCP's persistent keys, operational state or index. Only the tunnel client mounts the runtime key.
 
 Compose binds the same TOML file into Bridge, MCP and the dashboard. For tunnels, the network-isolated initializer reads TOML, creates or reuses the static MCP token when selected and writes the client configuration and optional bearer header to `tunnel-generated`. MCP and the client wait for successful preparation. The client mounts the generated files read-only and waits for MCP health before polling. Stack releases supply matching image digests; operations preserve the named volumes. See the [logical architecture](architecture.md#runtime-architecture) for component responsibilities and [persistent state](#persistent-state) for volume ownership.
-
-## Upgrades
-
-**Local builds** — From `deploy/` in the updated checkout, rebuild and restart the stack.
-
-```sh
-docker compose up -d --build --force-recreate
-```
-
-**Published images** — Copy the new release’s full image references from `images.json` into `compose.yaml`. Use the same MCP image for `proton-mcp` and `dashboard`. If you use the tunnel, also update `prepare-tunnel` and `tunnel-client` in `compose.tunnel.yaml`. Replace the digest along with the tag.
-
-```sh
-docker compose up -d --pull always --force-recreate
-```
-
-Both commands reuse the project’s named volumes.
 
 ## Enable mail writes
 
@@ -123,13 +107,8 @@ read-only. Guided setup supplies SMTP settings and the account's first sending
 address automatically. Both Bridge listeners stay private to the shared network
 namespace.
 
-Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
-The application fixes this path for managed deployments. Standalone deployments
-store receipts under their configured state directory.
-Retain it across restarts and index rebuilds. Send receipts store pending/completed outcomes
-without mail content. If full, new sends stop; no receipts are silently evicted.
-An explicit reset loses duplicate protection. Never reset it as part of ordinary
-Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
+MCP commits each send receipt to the private [state database](state-schema.md).
+See [send behavior and acceptance](mail-writes.md#sending-and-durable-receipts).
 
 ## Choose a variant
 
@@ -189,9 +168,9 @@ Services load TOML at startup. Editing the bind-mounted file alone does not relo
 
 The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key. The dashboard displays storage usage and capacity errors. Increase `index.max_database_bytes` and recreate MCP to resume after reaching the configured limit; no rebuild is needed.
 
-To rebuild intentionally, increment `[index].rebuild_generation` and run `docker compose up -d --no-deps --force-recreate proton-mcp`. Repeated starts with the same generation retain progress. Never decrease the counter. This preserves Bridge, keys and send receipts.
+To rebuild intentionally, increment `[index].rebuild_generation` and run `docker compose up -d --no-deps --force-recreate proton-mcp`. Repeated starts with the same generation retain progress. Never decrease the counter. This preserves Bridge, keys and operational state.
 
-Indexed body extraction has a larger internal bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema upgrades](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
+Indexed body extraction has a larger internal bounded budget than interactive `mail_read`. Search reports incomplete or truncated coverage. [Database paths and contents](search-index.md#database-location-and-contents) · [Schema validation](search-index.md#schema-and-rebuilds) · [Rebuild procedure](search-index.md#recovery) · [Tool contract](mail-tools.md)
 
 ## Configuration and limits
 
@@ -201,9 +180,9 @@ The server rejects unknown settings. Internal timeouts, buffer sizes, parser lim
 
 ## Persistent state
 
-Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), duplicate-send protection and optional event state (`send-receipts`).
+Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), duplicate-send protection and event state (`mcp-state`), and the search cache (`mail-index`).
 
-[MCP Events](mcp-events.md) uses outbound HTTPS and stores encrypted subscriptions and pending metadata under `send-receipts/events`. Keep the separate `events-key` in `guided-keys`. Both routes use the same mounts.
+[MCP Events](mcp-events.md) uses outbound HTTPS. Events and sending share `/var/lib/proton-mcp/state/state.db` on `mcp-state`. MCP keeps the separate `state-key` in `guided-keys`. Both routes use the same mounts.
 
 Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#enable-full-text-indexing) in `mail-index` without touching the other volumes.
 

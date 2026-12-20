@@ -65,14 +65,14 @@ The event timestamp records detection. `received_at` is the IMAP internal date. 
 flowchart LR
     Dot["Dot"] -->|Subscribe via tunnel or HTTPS| MCP["Proton MCP"]
     MCP -->|Read-only folder check| Bridge["Bridge"]
-    MCP <-->|Checkpoints and deliveries| DB[("Encrypted event database")]
+    MCP <-->|Checkpoints and deliveries| DB[("Encrypted state.db")]
     MCP -->|Signed HTTPS webhook| Dot
 ```
 
 - A new subscription starts at the folder's current UIDNEXT. Existing messages are skipped. The worker checks active folders every three minutes, sharing IMAP searches and header fetches. No subscriptions means no event IMAP work. Bridge sync and client processing add latency.
 - An arrival means a new UID in that folder. Moving, labeling or importing a message can trigger it. Overlapping subscriptions can each match. Later flag changes alone do not trigger it. Mail removed before detection can be missed.
 - Each cycle handles up to eight bounded batches per folder. A failing folder backs off independently, up to 30 minutes. On a UIDVALIDITY change, the worker discards old-generation pending deliveries and starts from the new boundary.
-- The [encrypted event store](events-schema.md) commits events with checkpoints. Ordinary restarts preserve both. Queued work waits for a successful scan after restart. Delivery retries keep the event ID. A lost acknowledgment can result in a duplicate. There is no client history replay. Both subscription responses and events use a null cursor.
+- The [operational state database](state-schema.md) commits events with checkpoints. Ordinary restarts preserve both. Queued work waits for a successful scan after restart. Delivery retries keep the event ID. A lost acknowledgment can result in a duplicate. There is no client history replay. Both subscription responses and events use a null cursor.
 - Each POST carries one event. ChatGPT may batch several into one task. HTTP 2xx acknowledges receipt. Check the dot's activity separately to confirm execution.
 
 ## Authorization and callbacks
@@ -96,4 +96,4 @@ Requests use Standard Webhooks HMAC-SHA256 with `webhook-id`, `webhook-timestamp
 
 For live acceptance, use a provisioned test account with synthetic messages. On each selected route, confirm discovery and subscription, send matching and nonmatching mail, check webhook acknowledgment and actual dot behavior separately, and verify unread status. Restart MCP and verify renewal and new delivery without historical duplicates. Stop monitoring and confirm no further deliveries. Synthetic tests alone cannot establish hosted client behavior.
 
-[Documentation index](README.md) · [Storage schema](events-schema.md) · [Client setup](codex-plugin.md)
+[Documentation index](README.md) · [Storage schema](state-schema.md) · [Client setup](codex-plugin.md)

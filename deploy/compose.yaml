@@ -49,7 +49,7 @@ services:
         read_only: true
         volume:
           nocopy: true
-      - send-receipts:/var/lib/proton-mcp/sends
+      - mcp-state:/var/lib/proton-mcp/state
       - mail-index:/var/lib/proton-mcp/index
       - index-status:/run/index-status
 
@@ -83,4 +83,4 @@ volumes:
   dashboard-token: {}
   mail-index: {}
   index-status: {}
-  send-receipts: {}
+  mcp-state: {}

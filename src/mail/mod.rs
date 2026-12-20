@@ -242,7 +242,7 @@ impl std::fmt::Display for MailError {
                 "This idempotency key was already used with different content."
             }
             Self::ReceiptUnavailable => {
-                "Durable send receipts are unavailable or full. No new send was started."
+                "Durable send receipts are unavailable. No new send was started."
             }
             Self::InvalidArguments => "Input violates the mail tool contract.",
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",

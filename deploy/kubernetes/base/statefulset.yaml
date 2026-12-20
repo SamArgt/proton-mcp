@@ -106,8 +106,8 @@ spec:
               readOnly: true
             - name: dashboard-token
               mountPath: /run/dashboard-token
-            - name: send-receipts
-              mountPath: /var/lib/proton-mcp/sends
+            - name: mcp-state
+              mountPath: /var/lib/proton-mcp/state
             - name: mail-index
               mountPath: /var/lib/proton-mcp/index
             - name: index-status
@@ -219,7 +219,7 @@ spec:
           requests:
             storage: 1Gi
     - metadata:
-        name: send-receipts
+        name: mcp-state
       spec:
         accessModes:
           - ReadWriteOnce

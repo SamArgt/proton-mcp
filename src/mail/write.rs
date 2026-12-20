@@ -3,15 +3,12 @@ use super::MailError;
 use crate::auth::Permissions;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Clone)]
 pub struct WriteConfig {
     pub permissions: Permissions,
     pub smtp_address: String,
     pub sender: String,
-    pub receipt_directory: PathBuf,
-    pub max_receipts: usize,
     pub message_bytes: usize,
     pub recipients: usize,
     pub labels: usize,
@@ -24,8 +21,6 @@ impl Default for WriteConfig {
             permissions: Permissions::default(),
             smtp_address: "127.0.0.1:1025".into(),
             sender: String::new(),
-            receipt_directory: "/var/lib/proton-mcp/sends".into(),
-            max_receipts: 10000,
             message_bytes: 32768,
             recipients: 50,
             labels: 16,
@@ -37,7 +32,6 @@ impl Default for WriteConfig {
 impl WriteConfig {
     pub fn validate(&self) -> Result<(), String> {
         if [
-            self.max_receipts,
             self.message_bytes,
             self.recipients,
             self.labels,
@@ -157,7 +151,6 @@ impl WriteResult {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SendOutcome {
-    Pending,
     Accepted,
     Rejected,
     Unknown,
