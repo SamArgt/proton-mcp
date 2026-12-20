@@ -2,7 +2,7 @@
 
 Configuration describes operator choices. The application owns internal listeners, generated-file paths, protocol bounds, queue sizes, batching, polling and timeouts. Unknown settings are rejected.
 
-Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Optional sections and values are commented out; uncomment the section header and the keys you need. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
+Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Edit managed deployment defaults in place. Uncomment placeholders only when needed. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
 
 For [Docker Compose](deployment-compose.md#compose-files), set the project name, published ports, images, mounts and networks in YAML. The services read application settings from TOML at startup. Select the tunnel override when using the tunnel route.
 

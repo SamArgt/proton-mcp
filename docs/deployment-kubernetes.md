@@ -93,7 +93,7 @@ Both application images and the tunnel pin come from the same stack release as C
 
 ## Configure the installation
 
-Edit `deploy/kubernetes/local/config.toml` for operator choices. The example lists all operator settings, with descriptions and defaults; optional sections and keys are commented out. Uncomment the relevant headers and keys. Internal listeners, paths and limits are fixed. Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
+Edit `deploy/kubernetes/local/config.toml` for operator choices. Edit managed deployment defaults in place. Uncomment placeholders only when needed. Internal listeners, paths and limits are fixed. Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
 
 Edit `local/kustomization.yaml` for namespace, images, resources and storage patches. The default namespace is `proton-mcp`; change the namespace and service DNS entries in `allowed_hosts` together if installing elsewhere. Use a separate namespace for each account. Preserve the installation's namespace and resource names across upgrades.
 
