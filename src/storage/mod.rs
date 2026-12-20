@@ -7,7 +7,7 @@ use crate::observability as obs;
 use rusqlite::Connection;
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -117,19 +117,24 @@ fn open_db(dir: &Path, key: &Path, owner: &str) -> Result<Database, Error> {
     let guard = lock(dir)?;
     let path = dir.join("state.db");
     let pending = key.with_file_name("state-key.pending");
-    let receipts = dir.join("receipts.json");
     let initialized = present(key)?;
     if !present(&path)? {
-        // Never reconstruct lost receipts from a stale pre-upgrade snapshot.
+        // A published key without its database means durable state was lost.
         if initialized {
             return Err(INIT_ERROR.into());
         }
-        bootstrap(dir, &path, &pending, owner, &receipts)?;
+        crate::guided::ensure_key(&pending)?;
+        File::open(key.parent().ok_or(INIT_ERROR)?)?.sync_all()?;
+        File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
     }
     let mut db = connect(&path, if initialized { key } else { &pending })?;
-    migrations::apply(&mut db, owner, &receipts, false)?;
+    migrations::apply(&mut db, owner, !initialized)?;
     if !initialized {
-        // If interrupted between the two publishes, validate and finish on restart.
+        // Publish the key only after the database and its directory entry are durable.
         File::open(dir)?.sync_all()?;
         fs::rename(&pending, key)?;
         File::open(key.parent().ok_or(INIT_ERROR)?)?.sync_all()?;
@@ -140,51 +145,4 @@ fn open_db(dir: &Path, key: &Path, owner: &str) -> Result<Database, Error> {
         connection: db,
         _lock: guard,
     })
-}
-
-/// Migrate a private staging copy. Source files stay intact even if import fails.
-/// A final state-key on the separate keys volume marks a completed installation.
-fn bootstrap(
-    dir: &Path,
-    path: &Path,
-    pending: &Path,
-    owner: &str,
-    receipts: &Path,
-) -> Result<(), Error> {
-    let old = dir.join("events");
-    let legacy = old.join("events.db");
-    let key = pending.with_file_name("events-key");
-    let keys = key.parent().ok_or(INIT_ERROR)?;
-    let mut stage = tempfile::NamedTempFile::new_in(dir)?;
-    let _legacy_lock;
-    if present(&legacy)? {
-        _legacy_lock = lock(&old)?;
-        // Opening and reading under the old writer lock recovers a hot rollback
-        // journal. Only copy a closed, single-file v1 database.
-        let source = connect(&legacy, &key)?;
-        if migrations::version(&source)? != 1
-            || source.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?
-                != "delete"
-        {
-            return Err(INIT_ERROR.into());
-        }
-        drop(source);
-        io::copy(&mut File::open(&legacy)?, stage.as_file_mut())?;
-        let mut file = tempfile::NamedTempFile::new_in(keys)?;
-        file.write_all(&crate::config::read_bounded(&key, 64, "event key")?)?;
-        file.as_file().sync_all()?;
-        file.persist(pending)?;
-    } else {
-        if present(&key)? {
-            return Err(INIT_ERROR.into());
-        }
-        crate::guided::ensure_key(pending)?;
-    }
-    File::open(keys)?.sync_all()?;
-    let mut db = connect(stage.path(), pending)?;
-    migrations::apply(&mut db, owner, receipts, true)?;
-    db.close().map_err(|(_, e)| e)?;
-    stage.as_file().sync_all()?;
-    stage.persist_noclobber(path)?;
-    Ok(())
 }

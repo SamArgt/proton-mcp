@@ -138,7 +138,7 @@ endpoint = "http://{collector}:4318/v1/traces"
                 raise AssertionError("MCP accepted a request without the static token")
             call(events=True)
             state_files = ("exec", "-T", "proton-mcp", "sha256sum", "/etc/proton-mcp/state-key",
-                           "/var/lib/proton-mcp/sends/state.db")
+                           "/var/lib/proton-mcp/state/state.db")
             before = dc(*state_files)
             dc("restart", "proton-mcp")
             until(lambda: 'state="serving"} 1' in get(metrics))

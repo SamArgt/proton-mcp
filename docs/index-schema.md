@@ -1,6 +1,6 @@
 # Index database schema
 
-This page describes the encrypted search cache at schema version **2**. The authoritative definition is the embedded [schema.sql](../src/index/schema.sql), initialized and validated by the [schema module](../src/index/schema.rs). See [Full-text search index](search-index.md) for database locations, access, synchronization, upgrades and rebuild commands.
+This page describes the encrypted search cache at schema version **2**. The authoritative definition is the embedded [schema.sql](../src/index/schema.sql), initialized and validated by the [schema module](../src/index/schema.rs). See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
 
 ## Conventions and relationships
 

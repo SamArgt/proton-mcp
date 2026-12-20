@@ -172,14 +172,14 @@ def main():
             token = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/etc/proton-mcp/data/mcp-token")
             keys = run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
             assert token == run(*kube, "exec", "proton-mcp-0", "-c", "dashboard", "--", "cat", "/run/dashboard-token/data/mcp-token")
-            receipts = """set -eu
+            check_state = """set -eu
                 umask 077
-                for dir in /etc/proton-mcp /var/lib/proton-mcp/sends /var/lib/proton-mcp/index /run/dashboard-token /run/index-status; do
+                for dir in /etc/proton-mcp /var/lib/proton-mcp/state /var/lib/proton-mcp/index /run/dashboard-token /run/index-status; do
                     test "$(stat -c %u:%a "$dir/data")" = 10001:700
                 done
-                printf synthetic > /var/lib/proton-mcp/sends/data/smoke-marker
+                printf synthetic > /var/lib/proton-mcp/state/data/smoke-marker
                 printf synthetic > /var/lib/proton-mcp/index/data/smoke-marker"""
-            run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sh", "-c", receipts)
+            run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sh", "-c", check_state)
             bridge = """set -eu
                 test "$(stat -c %u:%a /home/bridge/data)" = 10002:700
                 for dir in /run/guided-mail /run/bridge-control; do
@@ -214,7 +214,7 @@ def main():
                 status, data = http(address, "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "events/list", "params": {}}, token)
                 assert status == 200 and json.loads(data)["result"]["events"][0]["name"] == "mail.received"
             state_files = [*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum",
-                           "/etc/proton-mcp/data/state-key", "/var/lib/proton-mcp/sends/data/state.db"]
+                           "/etc/proton-mcp/data/state-key", "/var/lib/proton-mcp/state/data/state.db"]
             stored_state = run(*state_files)
             for _ in range(40):
                 if "trace_received" in run(*kube, "logs", "synthetic-collector"):
@@ -264,10 +264,10 @@ def main():
             assert stored_state == run(*state_files)
             print("Checked MCP Events discovery and persistent encrypted storage across Pod replacement.", flush=True)
             assert keys == run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
-            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/sends/data/smoke-marker") == "synthetic"
+            assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/state/data/smoke-marker") == "synthetic"
             assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/index/data/smoke-marker") == "synthetic"
             assert ids == {p["metadata"]["name"]: p["metadata"]["uid"] for p in json.loads(run(*kube, "get", "pvc", "-o", "json"))["items"]}
-            print("Checked synthetic mailbox calls, private receipts, Pod replacement and configuration rollout with retained state.", flush=True)
+            print("Checked synthetic mailbox calls, private operational state, Pod replacement and configuration rollout with retained state.", flush=True)
             config = (local / "config.toml").read_text().replace('auth_mode = "static-token"', 'auth_mode = "none"')
             config = config.replace('[events]\nenabled = true', '[events]\nenabled = false')
             (local / "config.toml").write_text(config)

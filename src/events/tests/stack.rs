@@ -74,7 +74,7 @@ async fn mail_stack() {
     .await
     .unwrap();
     let database = crate::storage::State::open(
-        state.join("sends"),
+        state.join("state"),
         state.join("keys/state-key"),
         owner.clone(),
     )

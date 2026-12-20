@@ -1495,7 +1495,7 @@ mod tests {
             mail.clone(),
             auth.event_principal().unwrap(),
             crate::storage::State::open(
-                files.path().join("sends"),
+                files.path().join("state"),
                 files.path().join("keys/state-key"),
                 "synthetic-account".into(),
             )

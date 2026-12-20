@@ -34,7 +34,7 @@ fn synthetic_service_process() {
     config.reference_key_file = fixture["reference_key_file"].as_str().unwrap().into();
     if fixture["events_enabled"] == true {
         config.events_enabled = true;
-        config.state_directory = config.reference_key_file.with_file_name("sends");
+        config.state_directory = config.reference_key_file.with_file_name("state");
     }
     if fixture["index"]["enabled"] == true {
         let root = config.reference_key_file.parent().unwrap();

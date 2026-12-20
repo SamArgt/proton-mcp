@@ -47,7 +47,7 @@ def verify(objects, route, mode, monitored=False):
     assert spec["replicas"] == 1
     assert spec["persistentVolumeClaimRetentionPolicy"] == {"whenDeleted": "Retain", "whenScaled": "Retain"}
     assert {v["metadata"]["name"]: v["spec"]["resources"]["requests"]["storage"] for v in spec["volumeClaimTemplates"]} == {
-        "bridge-home": "10Gi", "guided-keys": "1Gi", "send-receipts": "1Gi", "mail-index": "2Gi"}
+        "bridge-home": "10Gi", "guided-keys": "1Gi", "mcp-state": "1Gi", "mail-index": "2Gi"}
     assert all(v["spec"]["accessModes"] == ["ReadWriteOnce"] for v in spec["volumeClaimTemplates"])
     pod = spec["template"]["spec"]
     assert pod["nodeSelector"] == {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
@@ -66,7 +66,7 @@ def verify(objects, route, mode, monitored=False):
     expected_mounts = {
         "bridge": {"config", "bridge-home", "guided-mail", "dashboard-control", "bridge-tmp"},
         "dashboard": {"config", "dashboard-control", "dashboard-token", "index-status"},
-        "proton-mcp": {"config", "guided-keys", "guided-mail", "dashboard-token", "send-receipts", "mail-index", "index-status", "mcp-tmp"},
+        "proton-mcp": {"config", "guided-keys", "guided-mail", "dashboard-token", "mcp-state", "mail-index", "index-status", "mcp-tmp"},
         "tunnel-client": {"tunnel-generated", "tunnel-secrets", "tunnel-tmp"},
     }
     for name, c in containers.items():

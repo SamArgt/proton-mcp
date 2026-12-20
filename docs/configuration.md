@@ -52,9 +52,9 @@ Managed state uses fixed paths. Compose mounts the owned directories directly. K
 | Reference key, MCP token, index key | `/etc/proton-mcp/reference-key`, `/etc/proton-mcp/mcp-token`, `/etc/proton-mcp/index-key` | `/etc/proton-mcp/data/reference-key`, `/etc/proton-mcp/data/mcp-token`, `/etc/proton-mcp/data/index-key` |
 | Dashboard token copy and control socket | `/run/dashboard-token/mcp-token`, `/run/bridge-control/control.sock` | `/run/dashboard-token/data/mcp-token`, `/run/bridge-control/data/control.sock` |
 | Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` | `/var/lib/proton-mcp/index/data/search.db`, `/run/index-status/data/status.json` |
-| [Operational state and key](state-schema.md) | `/var/lib/proton-mcp/sends/state.db`, `/etc/proton-mcp/state-key` | `/var/lib/proton-mcp/sends/data/state.db`, `/etc/proton-mcp/data/state-key` |
+| [Operational state and key](state-schema.md) | `/var/lib/proton-mcp/state/state.db`, `/etc/proton-mcp/state-key` | `/var/lib/proton-mcp/state/data/state.db`, `/etc/proton-mcp/data/state-key` |
 
-Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and send receipts. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
+Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and operational state. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
 
 ## Standalone operation
 
@@ -62,6 +62,6 @@ Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own 
 
 The native listener defaults to `127.0.0.1:8765`; `standalone.listen_addr` can select another interface or port. Standalone operation uses the direct route. It does not support events or indexing because there is no helper-published authoritative Proton account binding. If enabling writes, supply `standalone.sender` and, if different from the default, `standalone.smtp_address` (loopback STARTTLS, default port 1025).
 
-Run `proton-mcp serve --config /absolute/path/config.toml`. MCP generates missing keys under `state_directory/keys/` and reuses them on restart; retrieve `keys/mcp-token` through your local secret-management workflow. With sending enabled, receipts live in `state_directory/sends/state.db` and its encryption key lives at `state_directory/keys/state-key`. Keep the state directory across upgrades. No dashboard token copy is published. Native metrics bind loopback on the fixed metrics ports. Optional trace credentials use the configured telemetry secrets directory with the same fixed filenames.
+Run `proton-mcp serve --config /absolute/path/config.toml`. MCP generates missing keys under `state_directory/keys/` and reuses them on restart; retrieve `keys/mcp-token` through your local secret-management workflow. When sending or events are enabled, MCP stores [operational state](state-schema.md) in `state_directory/state/state.db` and its encryption key in `state_directory/keys/state-key`. Keep the state directory across restarts. No dashboard token copy is published. Native metrics bind loopback on the fixed metrics ports. Optional trace credentials use the configured telemetry secrets directory with the same fixed filenames.
 
 [Documentation index](README.md) · [Authentication](authentication.md) · [Search index](search-index.md)

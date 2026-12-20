@@ -2,7 +2,7 @@
 auth_mode = "static-token"
 
 [standalone]
-# Owned keys and send receipts live below this directory; back it up.
+# This directory holds MCP keys, operational state and the search index.
 state_directory = "/var/lib/proton-mcp"
 listen_addr = "127.0.0.1:8765"
 # Required when enabling writes; use an address owned by this Bridge account.

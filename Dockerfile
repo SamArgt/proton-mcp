@@ -40,8 +40,8 @@ RUN apt-get update \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin proton-mcp \
     && install -d -o 10001 -g 10001 -m 700 /etc/proton-mcp \
     && install -d -o 10001 -g 10001 -m 700 /run/dashboard-token /run/tunnel-generated \
-    && install -d -o 10001 -g 10001 -m 700 /var/lib/proton-mcp/index /var/lib/proton-mcp/sends /run/index-status \
-    && touch /etc/proton-mcp/.volume /run/dashboard-token/.volume /run/tunnel-generated/.volume /var/lib/proton-mcp/sends/.volume /var/lib/proton-mcp/index/.volume /run/index-status/.volume
+    && install -d -o 10001 -g 10001 -m 700 /var/lib/proton-mcp/index /var/lib/proton-mcp/state /run/index-status \
+    && touch /etc/proton-mcp/.volume /run/dashboard-token/.volume /run/tunnel-generated/.volume /var/lib/proton-mcp/state/.volume /var/lib/proton-mcp/index/.volume /run/index-status/.volume
 USER 10001:10001
 ENTRYPOINT ["proton-mcp"]
 

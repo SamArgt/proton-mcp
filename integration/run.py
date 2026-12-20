@@ -330,8 +330,8 @@ async def recovery(root, ports):
     with mailbox(root / "mail", ports[0]) as m:
         # Break only this temporary storage path, then restore it for a fresh process.
         async with stack(root, ports) as (call, _, _, _, _):
-            receipts = root / "alice/sends"
-            saved = receipts.rename(root / "alice/retained")
+            state = root / "alice/state"
+            saved = state.rename(root / "alice/retained")
             try:
                 await call(
                     "send",
@@ -340,7 +340,7 @@ async def recovery(root, ports):
                     error="receipt_unavailable",
                 )
             finally:
-                saved.rename(receipts)
+                saved.rename(state)
         for step in ["before-smtp", "after-smtp"]:
             args = {
                 "idempotency_key": "interrupted-" + step,

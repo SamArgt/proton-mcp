@@ -95,9 +95,9 @@ Retry a failed release by rerunning its original tag workflow in Actions. The ru
 
 Releases use `GITHUB_TOKEN` with `contents: write` and `packages: write`. Enable those permissions, GHCR package creation and repository Actions access. The release workflow relies on required PR checks before merge.
 
-## Install or upgrade a release
+## Install a release
 
-For first installation, follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deployment-kubernetes.md#quickstart) quickstart. For upgrades, rebuild local images or update the image references in [Compose](deployment-compose.md#upgrades) or [Kustomize](deployment-kubernetes.md#upgrades). The release’s `images.json` lists the matching tags and digests. Check the release notes for any required configuration changes.
+Follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deployment-kubernetes.md#quickstart) quickstart. The release’s `images.json` lists the matching tags and digests.
 
 ## Dependency updates
 
@@ -115,7 +115,7 @@ Enable the hosted Renovate GitHub App for the repository. The [configuration](..
 | Proton Mail Bridge | Release version and Debian package checksum. Review the matching gRPC schema checksum. |
 | actionlint | Release version and archive checksum. |
 
-Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Bridge and tunnel updates ship with the next tagged release. Installation remains manual. Bridge upgrades require a live cold restart, and tunnel upgrades require hosted-client verification. [Acceptance test](deployment-compose.md#cold-restart-test)
+Package signatures, signing-key hashes and policy hashes remain independent verification requirements. Debian dependencies follow the selected suite at image build time. Image overrides in an operator configuration are outside Renovate’s scope. Bridge and tunnel updates ship with the next tagged release. Installation remains manual. Verify Bridge with a live cold restart and the tunnel with a hosted client. [Acceptance test](deployment-compose.md#cold-restart-test)
 
 ## Maintain and verify the automation
 

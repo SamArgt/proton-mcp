@@ -98,39 +98,11 @@ pub(super) fn digest(key: &[u8], owner: &str, sender: &str, content: &[u8]) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        io::Write,
-        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    };
 
     #[tokio::test]
-    async fn receipts_only_upgrade_can_reserve_past_ten_thousand_and_replay_after_restart() {
+    async fn large_receipt_history_allows_reservations_and_replay_after_restart() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("sends");
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        let path = dir.join("receipts.json");
-        let mut file = std::io::BufWriter::new(
-            fs::File::options()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap(),
-        );
-        write!(file, r#"{{"owner":"owner","entries":{{"#).unwrap();
-        for n in 0..10_000 {
-            let separator = if n == 0 { "" } else { "," };
-            let outcome = if n == 0 { "pending" } else { "accepted" };
-            write!(
-                file,
-                r#"{separator}"synthetic-key-{n:05}":{{"digest":"{}","outcome":"{outcome}"}}"#,
-                "a".repeat(64)
-            )
-            .unwrap();
-        }
-        writeln!(file, "}}}}").unwrap();
-        file.flush().unwrap();
+        let dir = root.path().join("state");
         let open = || {
             State::open(
                 dir.clone(),
@@ -139,6 +111,14 @@ mod tests {
             )
         };
         let store = ReceiptStore(open().await.unwrap());
+        store.0.run("receipt_lock", |db| {
+            db.execute(
+                "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<11999)
+                 INSERT INTO send_receipts
+                 SELECT printf('synthetic-key-%05d',n),?,CASE WHEN n=0 THEN 'pending' ELSE 'accepted' END FROM seq",
+                ["a".repeat(64)],
+            ).unwrap();
+        }).await.unwrap();
         store
             .run(|r| {
                 assert_eq!(
@@ -146,22 +126,22 @@ mod tests {
                     Some(SendOutcome::Unknown)
                 );
                 assert_eq!(
-                    r.lookup("synthetic-key-09999", &"a".repeat(64))?,
+                    r.lookup("synthetic-key-11999", &"a".repeat(64))?,
                     Some(SendOutcome::Accepted)
                 );
                 assert_eq!(
                     r.lookup("synthetic-key-00000", "changed"),
                     Err(MailError::ReceiptConflict)
                 );
-                r.begin("synthetic-key-10000", &"b".repeat(64))?;
-                r.finish("synthetic-key-10000", SendOutcome::Rejected)
+                r.begin("synthetic-key-12000", &"b".repeat(64))?;
+                r.finish("synthetic-key-12000", SendOutcome::Rejected)
             })
             .await
             .unwrap();
         drop(store);
         let reopened = ReceiptStore(open().await.unwrap());
         let result = reopened
-            .run(|r| r.lookup("synthetic-key-10000", &"b".repeat(64)))
+            .run(|r| r.lookup("synthetic-key-12000", &"b".repeat(64)))
             .await
             .unwrap();
         assert_eq!(result, Some(SendOutcome::Rejected));
@@ -172,7 +152,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let open = || {
             State::open(
-                root.path().join("sends"),
+                root.path().join("state"),
                 root.path().join("keys/state-key"),
                 "owner".into(),
             )

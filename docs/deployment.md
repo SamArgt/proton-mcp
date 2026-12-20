@@ -7,7 +7,7 @@ Choose the platform, start the deployment and open the private account dashboard
 | Docker Compose | [Docker guide](deployment-compose.md#quickstart) | From `deploy/`, copy the example TOML, build or pull the images and run `docker compose up -d` for direct access. |
 | Kubernetes | [Kubernetes guide](deployment-kubernetes.md#quickstart) | Copy the Kustomize example, edit its TOML and run `kubectl apply -k`. |
 
-A paid Proton Mail account is required. Bridge runs on Linux amd64. One installation serves one account; normal upgrades preserve the Bridge session, persistent keys and [operational state](state-schema.md). Indexing and mail writes default off.
+A paid Proton Mail account is required. Bridge runs on Linux amd64. One installation serves one account. Indexing and mail writes default off.
 
 The dashboard shows the connection URL and authentication instructions. Use **Copy** or **Reveal** for the generated MCP token in static-token mode. Verify mailbox access with `mail_list_folders`.
 
@@ -15,7 +15,6 @@ Direct and tunnel routes both support static-token, OAuth and no-auth. No-auth g
 
 ## Operations and acceptance
 
-- Upgrades: [Docker](deployment-compose.md#upgrades) · [Kubernetes](deployment-kubernetes.md#upgrades)
 - Persistent state: [Docker](deployment-compose.md#persistent-state) · [Kubernetes](deployment-kubernetes.md#persistent-state)
 - Provisioned test-account acceptance: [Docker](deployment-compose.md#cold-restart-test) · [Kubernetes](deployment-kubernetes.md#cold-restart-test)
 - Configuration: [operator settings and standalone operation](configuration.md)

@@ -19,11 +19,11 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Mail adapter](mail-adapter.md) | IMAP session lifecycle, read-only fetches, MIME handling and reference validation. |
 | [Configuration](configuration.md) | Operator choices, optional settings, internal defaults and standalone setup. |
 | [Deployment](deployment.md) | Choose Docker Compose or Kubernetes. |
-| [Docker Compose deployment](deployment-compose.md) | Container/network topology and image mapping, quickstart, route/auth settings, upgrades, recovery and acceptance. |
-| [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup, storage and upgrades. |
+| [Docker Compose deployment](deployment-compose.md) | Container/network topology and image mapping, quickstart, route/auth settings, recovery and acceptance. |
+| [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup and storage. |
 | [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
 | [Connect Codex or ChatGPT](codex-plugin.md) | Local and remote MCP connections, authentication, Secure MCP Tunnel, optional Codex skills and verification. |
-| [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, one stack version, manual upgrades and GHCR publishing. |
+| [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, one stack version and GHCR publishing. |
 
 [Repository instructions](../AGENTS.md) define build commands, ownership and required checks.

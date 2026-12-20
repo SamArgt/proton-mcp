@@ -246,7 +246,7 @@ impl Config {
                     .unwrap_or(IndexConfig::default().max_database_bytes),
                 ..IndexConfig::default()
             },
-            state_directory: volume("/var/lib/proton-mcp/sends"),
+            state_directory: volume("/var/lib/proton-mcp/state"),
             write: WriteConfig {
                 permissions: settings.write.permissions,
                 writes_per_minute: settings
@@ -295,7 +295,7 @@ impl Config {
             config.index.database_file = s.state_directory.join("index/search.db");
             config.index.key_file = s.state_directory.join("keys/index-key");
             config.index.status_file = s.state_directory.join("index-status/status.json");
-            config.state_directory = s.state_directory.join("sends");
+            config.state_directory = s.state_directory.join("state");
             if let Some(address) = s.smtp_address {
                 config.write.smtp_address = address;
             }

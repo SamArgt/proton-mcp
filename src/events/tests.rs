@@ -146,7 +146,7 @@ impl Receiver {
 
 async fn state(dir: &tempfile::TempDir, owner: &str) -> Result<crate::storage::State, String> {
     crate::storage::State::open(
-        dir.path().join("sends"),
+        dir.path().join("state"),
         dir.path().join("keys/state-key"),
         owner.into(),
     )
@@ -253,7 +253,7 @@ async fn authenticated_webhooks_resume_rotate_and_stop() {
     );
     drop(app);
     drop(events);
-    let db = std::fs::read(dir.path().join("sends/state.db")).unwrap();
+    let db = std::fs::read(dir.path().join("state/state.db")).unwrap();
     assert!(!db.starts_with(b"SQLite format"));
     assert!(!String::from_utf8_lossy(&db).contains("Facture"));
     let (events, app) = service(&f, &dir, &receiver).await;

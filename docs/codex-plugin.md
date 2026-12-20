@@ -115,11 +115,7 @@ codex plugin add proton@proton-mcp
 codex plugin list --marketplace proton-mcp
 ```
 
-Before upgrading from 0.2.0, register any endpoint you previously customized in the package as a separate connection. Move any plugin-scoped approval settings to the [new server table](#independent-write-approvals). An existing independent MCP registration can stay in place.
-
-To refresh an existing Git marketplace, run `codex plugin marketplace upgrade proton-mcp` and check the installed version with `codex plugin list --marketplace proton-mcp`. Start a new session to use the skills.
-
-Version 0.3.0 includes [search-mail](../plugins/proton/skills/search-mail/SKILL.md), [compose-mail](../plugins/proton/skills/compose-mail/SKILL.md) and [organize-mail](../plugins/proton/skills/organize-mail/SKILL.md). The package contains no MCP server declaration, tunnel ID or credentials. ChatGPT's private MCP plugin is a separate connection and does not install these GitHub skills.
+Start a new session to use the skills. Version 0.3.0 includes [search-mail](../plugins/proton/skills/search-mail/SKILL.md), [compose-mail](../plugins/proton/skills/compose-mail/SKILL.md) and [organize-mail](../plugins/proton/skills/organize-mail/SKILL.md). The package contains no MCP server declaration, tunnel ID or credentials. ChatGPT's private MCP plugin is a separate connection and does not install these GitHub skills.
 
 The [plugin manifest](../plugins/proton/plugin.json) is versioned independently of the stack. Keep this example synchronized when [changing the package](ci-releases.md#plugin-version-gate).
 

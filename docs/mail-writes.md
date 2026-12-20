@@ -123,7 +123,7 @@ lock until it finishes, even if its caller is cancelled.
 Receipts never expire and have no count limit. Replays consume no additional
 rows. Monitor the [receipt count](observability.md#signal-catalog) and free
 space on the state volume. Keep the database and its matching keys across
-restarts and search rebuilds. See [upgrade and recovery instructions](state-schema.md#upgrading).
+restarts and search rebuilds. See [capacity and recovery](state-schema.md#capacity-and-recovery).
 
 ## Configuration and acceptance
 

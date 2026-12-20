@@ -165,9 +165,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
             .canonicalize()
             .unwrap_or_else(|_| directory.clone());
         if output.starts_with(&directory) || directory.starts_with(&output) {
-            return Err(
-                "tunnel output must be separate from mailbox state and send receipts".into(),
-            );
+            return Err("tunnel output must be separate from mailbox and operational state".into());
         }
     }
     let mut mcp = json!({
@@ -268,7 +266,7 @@ mod tests {
             "index",
             "status",
             "mailbox",
-            "receipts",
+            "state",
         ] {
             std::fs::create_dir(root.join(name)).unwrap();
         }
@@ -278,7 +276,7 @@ mod tests {
         c.index.database_file = root.join("index/search.db");
         c.index.status_file = root.join("status/status.json");
         c.dashboard_token_file = Some(root.join("dashboard/mcp-token"));
-        c.state_directory = root.join("receipts");
+        c.state_directory = root.join("state");
         c.guided_mailbox = Some(root.join("mailbox"));
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();
         c.deployment.insert("route".into(), "tunnel".into());
@@ -341,7 +339,7 @@ mod tests {
         let mut c = config(dir.path());
         let output = dir.path().join("output");
         assert!(prepare_tunnel(&c, &dir.path().join("keys")).is_err());
-        assert!(prepare_tunnel(&c, &dir.path().join("receipts")).is_err());
+        assert!(prepare_tunnel(&c, &dir.path().join("state")).is_err());
         c.listen_addr = "0.0.0.0:8765".parse().unwrap();
         assert!(prepare_tunnel(&c, &output).is_err());
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();

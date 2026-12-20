@@ -303,7 +303,7 @@ impl Config {
             &self.bridge.certificate_file,
         ];
         paths.extend(derived.iter());
-        let keys = ["state-key", "state-key.pending", "events-key"]
+        let keys = ["state-key", "state-key.pending"]
             .map(|name| self.reference_key_file.with_file_name(name));
         paths.extend(keys.iter());
         if let Some(token) = &self.static_token {
@@ -533,7 +533,7 @@ mod tests {
                     c.index.database_file,
                     Path::new("/var/lib/proton-mcp/index/search.db")
                 );
-                assert_eq!(c.state_directory, Path::new("/var/lib/proton-mcp/sends"));
+                assert_eq!(c.state_directory, Path::new("/var/lib/proton-mcp/state"));
                 assert_eq!(c.mailbox_owner, "personal");
                 assert!(!c.write.permissions.any());
                 assert_eq!(
@@ -578,8 +578,6 @@ mod tests {
             "[dashboard]\nsocket = '/tmp/socket'",
             "[index]\nkey_file = '/tmp/key'",
             "[index]\nqueue_capacity = 1",
-            "[write]\nmax_receipts = 10000",
-            "[write]\nreceipt_directory = '/tmp/receipts'",
             "[write]\nsender = 'sender@example.org'",
             "[write]\nmessage_bytes = 9999",
             "[observability.metrics]\nmcp_listen_addr = '0.0.0.0:9'",

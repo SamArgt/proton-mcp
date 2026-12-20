@@ -114,7 +114,7 @@ impl TestPeer {
         let state = if config.permissions.send {
             Some(
                 crate::storage::State::open(
-                    dir.path().join("receipts"),
+                    dir.path().join("state"),
                     dir.path().join("keys/state-key"),
                     "owner".into(),
                 )
@@ -784,7 +784,7 @@ async fn receipt_persistence_failure_prevents_smtp_access() {
     )
     .await;
     // Block creation of the rollback journal before the reservation commits.
-    let path = peer._dir.path().join("receipts/state.db-journal");
+    let path = peer._dir.path().join("state/state.db-journal");
     std::fs::create_dir(&path).unwrap();
     let result = peer
         .adapter

@@ -143,7 +143,7 @@ def check_installation(root, images):
         mounts = {
             "bridge": {config, "bridge-home", "dashboard-control", "guided-mail"},
             "dashboard": {config, "dashboard-control", "dashboard-token", "index-status"},
-            "proton-mcp": {config, "guided-keys", "dashboard-token", "guided-mail", "send-receipts",
+            "proton-mcp": {config, "guided-keys", "dashboard-token", "guided-mail", "mcp-state",
                            "mail-index", "index-status"},
         }
         if tunnel:
@@ -160,7 +160,7 @@ def check_installation(root, images):
             "bridge-home": "/home/bridge", "guided-mail": "/run/guided-mail",
             "guided-keys": "/etc/proton-mcp", "dashboard-control": "/run/bridge-control",
             "dashboard-token": "/run/dashboard-token", "index-status": "/run/index-status",
-            "send-receipts": "/var/lib/proton-mcp/sends", "mail-index": "/var/lib/proton-mcp/index",
+            "mcp-state": "/var/lib/proton-mcp/state", "mail-index": "/var/lib/proton-mcp/index",
         }
         if tunnel:
             targets["tunnel-generated"] = "/run/tunnel-generated"

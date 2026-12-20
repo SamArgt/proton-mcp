@@ -6,22 +6,17 @@ MCP opens one encrypted `state.db` when either [sending](mail-writes.md#sending-
 
 | Deployment | Database | Encryption key |
 |---|---|---|
-| Compose | `/var/lib/proton-mcp/sends/state.db` | `/etc/proton-mcp/state-key` |
-| Kubernetes | `/var/lib/proton-mcp/sends/data/state.db` | `/etc/proton-mcp/data/state-key` |
-| Standalone | `<state_directory>/sends/state.db` | `<state_directory>/keys/state-key` |
+| Compose | `/var/lib/proton-mcp/state/state.db` | `/etc/proton-mcp/state-key` |
+| Kubernetes | `/var/lib/proton-mcp/state/data/state.db` | `/etc/proton-mcp/data/state-key` |
+| Standalone | `<state_directory>/state/state.db` | `<state_directory>/keys/state-key` |
 
-Managed deployments keep `state.db` on the existing `send-receipts` volume and its 32-byte encryption key on `guided-keys`. Only MCP mounts both. The state directory must be private to the MCP user (0700), with owner-only files (0600). Keep the matching reference key too. It authenticates mail references and the digests used for send retries.
+Managed deployments keep `state.db` on the `mcp-state` volume and its 32-byte encryption key on `guided-keys`. Only MCP mounts both. The state directory must be private to the MCP user (0700), with owner-only files (0600). Keep the matching reference key too. It authenticates mail references and the digests used for send retries.
 
-## Upgrading
+## Initialization
 
-1. Stop the old MCP writer and back up the state and key volumes together. Keep the same mounts. Allow free space for a staging copy, imported rows and a rollback journal.
-2. Remove `max_receipts` from `[write]` if present. The strict TOML parser rejects removed settings.
-3. Start the new version. On first activation of either feature, MCP imports **both** sources if present, even when only one feature is enabled. It copies the encrypted version 1 event database under its writer lock, retains its encryption key as `state-key`, and streams the JSON receipts into the same migration transaction. A new installation generates a random key.
-4. Verify startup, the [receipt count](observability.md#signal-catalog) and any expected subscriptions. The original `events/events.db`, `events-key` and `receipts.json` remain private pre-upgrade snapshots. They receive no new writes. Protect them as backups, particularly the unencrypted JSON file. Never run the old writer against these volumes after upgrading.
+On first use, MCP generates a random key and creates the [state schema](../src/storage/migrations/001_state.sql). The [migration runner](../src/storage/migrations.rs) uses `rusqlite_migration` to commit the tables, account binding and SQLite `user_version` in one transaction. Each startup validates the schema and owner and applies pending migrations automatically.
 
-The [migration runner](../src/storage/migrations.rs) uses `rusqlite_migration` and SQLite `user_version`. It validates the existing schema and account before upgrading. [Version 1](../src/storage/migrations/001_events.sql) establishes the event tables and account binding. [Version 2](../src/storage/migrations/002_send_receipts.sql) adds send receipts. New rows, schema changes and the version commit together. A failed import rolls back and stops startup. Fix the source or storage issue and retry. A completed upgrade never reimports stale files.
-
-On first initialization MCP publishes the validated database before finalizing its key. If interrupted between these steps, startup validates the database with `state-key.pending` and finishes the operation. Leave the pending file in place. A missing database with a finalized key, missing matching key, wrong account, unexpected schema or newer version stops startup. There is no automatic downgrade or reset.
+MCP finalizes the key after the database is durable. If initialization stops partway through, leave `state-key.pending` in place so MCP can resume on restart. A missing database with a finalized key, a missing or incorrect key, a different account or an unexpected schema stops startup. MCP never resets operational state automatically.
 
 ## Tables
 
