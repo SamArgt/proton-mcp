@@ -1,5 +1,5 @@
 # Complete operator configuration reference; ready for direct + static-token use.
-# Optional settings are commented out. Uncomment their section header AND keys.
+# Edit defaults in place. Uncomment placeholders only when needed.
 # Values shown are defaults unless marked "example"; "no default" means required
 # when selecting that feature. Internal limits and generated paths are code-owned.
 # Secrets belong in files, never here. See docs/configuration.md for setup details.
@@ -8,10 +8,10 @@
 # "none" permits read-only access to everyone able to reach MCP.
 auth_mode = "static-token"
 # Accepted MCP Host headers; add your proxy hostname when preserving Host.
-# allowed_hosts = ["localhost", "127.0.0.1", "::1"]
+allowed_hosts = ["localhost", "127.0.0.1", "::1"]
 # Allowed browser origins; empty rejects browser requests carrying Origin.
 # Entries need an explicit port, e.g. "https://client.example.com:443".
-# allowed_origins = []
+allowed_origins = []
 
 [deployment]
 # Use compose.tunnel.yaml with the "tunnel" route. Docker settings belong in YAML.
@@ -24,11 +24,11 @@ route = "direct"
 # Native processes only: directory for trace credentials, relative to the working directory.
 # telemetry_secrets_directory = "private/telemetry"
 
-# [dashboard]
+[dashboard]
 # Exact operator browser origin. Set when changing ports or using a proxy.
-# origin = "http://127.0.0.1:8766"
+origin = "http://127.0.0.1:8766"
 # Client-facing MCP URL. Set when changing ports or using a proxy.
-# mcp_url = "http://127.0.0.1:8765/mcp"
+mcp_url = "http://127.0.0.1:8765/mcp"
 
 # [oauth]
 # No defaults for issuer, subject or resource; required for auth_mode="oauth".
@@ -42,49 +42,54 @@ route = "direct"
 # Override only for different proxy/tunnel discovery routing. Derived example:
 # metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
 
-# [index]
+# Managed mailbox + static-token or OAuth only. Send matching mail metadata
+# to verified HTTPS callbacks. See docs/mcp-events.md before enabling.
+[events]
+enabled = false
+
 # Persist an encrypted full-text search cache; requires a managed Bridge deployment.
-# enabled = false
+[index]
+enabled = false
 # Main database budget (1 GiB); reserve extra disk space for journals.
 # Increase this and restart to resume after reaching capacity; no rebuild needed.
-# max_database_bytes = 1073741824
+max_database_bytes = 1073741824
 # Maintenance: increment to rebuild the disposable cache once on the next start.
 # Never decrease; Bridge state, persistent keys and send receipts are retained.
-# rebuild_generation = 0
+rebuild_generation = 0
 
-# [write]
+[write]
 # Maximum durable send receipts; reaching this blocks new sends, without eviction.
-# max_receipts = 10000
+max_receipts = 10000
 # Ordinary write and send limits per process, in fixed one-minute windows.
-# writes_per_minute = 60
-# sends_per_minute = 10
+writes_per_minute = 60
+sends_per_minute = 10
 
-# [write.permissions]
+[write.permissions]
 # Independent opt-ins; no-auth cannot enable them. OAuth also needs matching scopes.
 # Static-token grants apply to every bearer-token holder.
 # Drafts, stars, moves and labels (mail.write).
-# write = false
+write = false
 # Explicit read/unread changes (mail.read_state).
-# read_state = false
+read_state = false
 # SMTP submission with durable receipts (mail.send).
-# send = false
+send = false
 
-# [observability.metrics]
 # Private metrics on fixed internal ports 9464/9465; no monitoring backend bundled.
 # Compose leaves collector access and any credential mounts to the operator.
-# enabled = false
+[observability.metrics]
+enabled = false
 
-# [observability.traces]
 # Export traces to an existing collector. Logs always go to stdout independently.
-# enabled = false
+[observability.traces]
+enabled = false
 # No default when enabled; full OTLP HTTP/protobuf signal URL. Example:
 # endpoint = "https://collector.example.internal/v1/traces"
 # Sampling fraction, 0.0 through 1.0; controls trace volume/cost.
-# sample_ratio = 1.0
+sample_ratio = 1.0
 # Load bearer-token from the telemetry secrets directory/Secret; requires HTTPS.
-# bearer_token = false
+bearer_token = false
 # Load ca.pem to add collector trust; certificate/name verification remains enabled.
-# custom_ca = false
+custom_ca = false
 
 # Native process only: leave BOTH standalone sections commented in Compose/Kubernetes.
 # Default: absent (managed Bridge + dashboard). Selecting standalone requires the

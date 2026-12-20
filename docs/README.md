@@ -7,6 +7,8 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Architecture](architecture.md) | Deployment-agnostic components, connection routes, access boundaries and state ownership. |
 | [Shared glossary](glossary.md) | Canonical names for components, credentials, folders, references and cursors. |
 | [MCP server](mcp-server.md) | Rust modules, request lifecycle, deadlines and error boundaries. |
+| [MCP Events](mcp-events.md) | Enable a dot to monitor selected folders, manage filters and receive signed webhooks. |
+| [Event database schema](events-schema.md) | Subscription identity, checkpoints, encryption, delivery retries and recovery. |
 | [Observability](observability.md) | Private metrics, JSON logs, shared OTLP export, deployment wiring and signal/privacy contracts. |
 | [Development tools](development.md) | Install MCP Inspector and inspect the local server through its browser UI or CLI. |
 | [Authentication](authentication.md) | Bridge login, no-auth, static-token and OAuth modes, owner binding and discovery. |
@@ -21,7 +23,7 @@ Start with the [architecture](architecture.md) for the system design and the [sh
 | [Kubernetes deployment](deployment-kubernetes.md) | StatefulSet/Service topology and image mapping, Kustomize, port-forwarding, tunnel setup, storage and upgrades. |
 | [Account dashboard](guided-setup.md) | The always-on operator UI for sign-in, service status, reconnecting a mailbox and copying the MCP token. |
 | [Bridge image](bridge-image.md) | Verified package, login helper, unattended keychain and image maintenance. |
-| [Codex plugin](codex-plugin.md) | Packaging, connection, installation and end-to-end verification. |
+| [Connect Codex or ChatGPT](codex-plugin.md) | Local and remote MCP connections, authentication, Secure MCP Tunnel, optional Codex skills and verification. |
 | [CI and image releases](ci-releases.md) | Dependency updates, selective PR checks, plugin version enforcement, one stack version, manual upgrades and GHCR publishing. |
 
 [Repository instructions](../AGENTS.md) define build commands, ownership and required checks.

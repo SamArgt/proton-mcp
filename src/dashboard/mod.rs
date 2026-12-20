@@ -421,6 +421,21 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "driven by integration/dashboard.mjs"]
+    async fn dashboard_stack() {
+        let root = PathBuf::from(std::env::var("TEST_ROOT").unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = listener.local_addr().unwrap().to_string();
+        let mut dashboard = test_dashboard(AuthMode::StaticToken, &root);
+        let state = Arc::get_mut(&mut dashboard).unwrap();
+        state.origin = format!("http://{authority}");
+        state.authority = authority.clone();
+        state.index_status_file = Some(root.join("index.json"));
+        println!("\nSTACK http://{authority}");
+        axum::serve(listener, router(dashboard)).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn token_requires_static_mode_and_an_explicit_same_origin_json_request() {
         use http_body_util::BodyExt;
         let tmp = tempfile::tempdir().unwrap();

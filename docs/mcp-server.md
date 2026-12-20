@@ -14,6 +14,8 @@
 | `src/observability/` | Bounded metrics, sanitized JSON events, operation guards, trace context and optional batched OTLP export. |
 | `src/server.rs` | Mount Streamable HTTP and discovery routes with auth and host/origin restrictions. |
 | `src/auth.rs` | Resolve the request according to the selected auth mode and attach the application's fixed mailbox owner and allowed permissions. Publish discovery metadata only for OAuth. |
+| `src/events.rs` and `src/events/` | Manage [event subscriptions](mcp-events.md), encrypted delivery state, signed challenges and background delivery. |
+| `src/mail/bridge/events.rs` | Share bounded read-only scans and fetch new message headers for active subscriptions. |
 | `src/mcp.rs` | Own the shared tool registry of names, capabilities, schemas, annotations and typed dispatch for six read and seven write tools; expose attachment resources and map results/errors. |
 | `src/index.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/schema.rs` and `src/index/schema.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
@@ -30,6 +32,8 @@
 The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited to 64 KiB by internal policy. Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment-compose.md#direct-route-setup).
 
 Tool input schemas are generated from the Rust input types. The shared generator recursively expresses type unions as `anyOf` branches with one type each, including nullable search filters and draft patch fields in `$defs`. This avoids MCP Inspector's type-array portability warnings while preserving explicit nulls, optional fields and validation constraints. Existing composition rules remain independent constraints; annotation values such as defaults and examples are not rewritten. This schema representation does not establish compatibility with every hosted client.
+
+With events enabled, the server advertises `events` and dispatches `events/list`, `events/subscribe` and `events/unsubscribe` through the SDK custom request handler. The HTTP transport remains stateless. Startup opens the account-bound event store before listening. Shutdown cancels scans and delivery together.
 
 ## Request lifecycle
 

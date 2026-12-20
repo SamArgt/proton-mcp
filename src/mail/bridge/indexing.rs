@@ -1,7 +1,82 @@
 //! Index integration owns live validation; SQLite never authorizes mailbox access.
 use super::*;
 use crate::index::{Document, Index};
+use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
+
+// Keep only fixed codes and counts. Flush even when a batch stops early.
+#[derive(Default)]
+struct ExtractionFailures(BTreeMap<&'static str, u64>);
+
+impl ExtractionFailures {
+    fn record(&mut self, reason: &'static str) {
+        *self.0.entry(reason).or_default() += 1;
+        obs::metrics().event("index_extraction_failure", reason);
+    }
+}
+
+impl Drop for ExtractionFailures {
+    fn drop(&mut self) {
+        for (&reason, &count) in &self.0 {
+            let message = match reason {
+                "header_response" => {
+                    "Could not process the Bridge header and BODYSTRUCTURE response. Check IMAP compatibility."
+                }
+                "part_response" => "Could not process the Bridge text part response.",
+                "structure_missing" => "Bridge returned no usable BODYSTRUCTURE.",
+                _ => "Index extraction failed. Affected entries will be retried.",
+            };
+            tracing::warn!(
+                event = "index_extraction_failure",
+                workload = "index",
+                outcome = reason,
+                result_count = count,
+                message,
+            );
+        }
+    }
+}
+
+// Both the outer read deadline and the inner mail deadline can cancel extraction.
+// Replace the default only when a specific operation actually returns an error.
+struct ExtractionReason(&'static str);
+
+impl ExtractionReason {
+    fn error(&mut self, code: &'static str, error: MailError) -> MailError {
+        self.0 = code;
+        error
+    }
+
+    fn unavailable(&mut self, code: &'static str) -> MailError {
+        self.error(code, MailError::Unavailable)
+    }
+
+    fn fetch_error(
+        &mut self,
+        response: &'static str,
+        error: async_imap::error::Error,
+    ) -> MailError {
+        use async_imap::error::Error;
+        // Parser errors can contain the complete response, including mail.
+        // Only inspect typed variants, never format or search the error text.
+        let code = match error {
+            Error::Io(e) => match e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<wire::WireFailure>())
+            {
+                Some(guard) => guard.0,
+                // async-imap also uses Other for decoding and buffer errors.
+                None if e.kind() == io::ErrorKind::Other => response,
+                None => "fetch_io",
+            },
+            Error::Parse(_) => response,
+            Error::ConnectionLost => "fetch_io",
+            Error::Bad(_) | Error::No(_) => "fetch_rejected",
+            _ => "fetch_other",
+        };
+        self.unavailable(code)
+    }
+}
 
 impl MailAdapter {
     pub async fn run_indexer(self, shutdown: CancellationToken) {
@@ -179,16 +254,19 @@ impl MailAdapter {
             })
             .await?;
         let known: std::collections::HashSet<_> = known.into_iter().collect();
+        let mut failures = ExtractionFailures::default();
         let mut consecutive_failures = 0;
         for uid in &uids {
             if known.contains(uid) {
                 continue;
             }
+            let mut reason = ExtractionReason("deadline");
             let document = self
                 .index_read(async {
                     // A write may have invalidated this folder since enumeration.
                     index.fresh_boundary(folder.to_owned(), generation).await?;
-                    self.index_document(folder, generation, *uid, index).await
+                    self.index_document(folder, generation, *uid, index, &mut reason)
+                        .await
                 })
                 .await;
             // Commit separately so even a timed-out extraction can be recorded.
@@ -198,6 +276,8 @@ impl MailAdapter {
                 Ok(document) => {
                     self.index_read(index.put(folder.to_owned(), generation, document))
                         .await?;
+                    #[cfg(test)]
+                    crate::mail::interrupt_at("index-put");
                     true
                 }
                 Err(
@@ -207,9 +287,14 @@ impl MailAdapter {
                 ) => {
                     return Err(error);
                 }
-                Err(_) => {
+                Err(error) => {
                     self.index_read(index.failed(folder.to_owned(), generation, *uid))
                         .await?;
+                    failures.record(if error == MailError::MessageNotFound {
+                        "message_missing"
+                    } else {
+                        reason.0
+                    });
                     false
                 }
             };
@@ -232,22 +317,36 @@ impl MailAdapter {
         generation: u32,
         uid: u32,
         index: &Index,
+        reason: &mut ExtractionReason,
     ) -> Result<Document, MailError> {
         self.bounded(async {
-            let mut session = self.connect().await?;
-            check_generation(&mut session, folder, generation).await?;
+            let mut session = self
+                .connect()
+                .await
+                .map_err(|e| reason.error("connect", e))?;
+            check_generation(&mut session, folder, generation)
+                .await
+                .map_err(|e| reason.error("examine", e))?;
             let header_bytes = self.limits.settings.header_bytes;
             let query = format!("(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{header_bytes}>)");
-            let entry = fetch_one(&mut session, uid, &query).await?;
-            let headers = entry.header().ok_or(MailError::Unavailable)?;
+            let entry = fetch_one_with(&mut session, uid, &query, |e| {
+                reason.fetch_error("header_response", e)
+            })
+            .await?;
+            let headers = entry
+                .header()
+                .ok_or_else(|| reason.unavailable("header_missing"))?;
             if headers.len() > header_bytes {
-                return Err(MailError::Unavailable);
+                return Err(reason.unavailable("header_limit"));
             }
             let envelope = mime::envelope(headers);
             let parts = mime::index_parts(
-                entry.bodystructure().ok_or(MailError::Unavailable)?,
+                entry
+                    .bodystructure()
+                    .ok_or_else(|| reason.unavailable("structure_missing"))?,
                 &self.limits.settings,
-            )?;
+            )
+            .map_err(|e| reason.error("mime_structure_limit", e))?;
             let mut body = String::new();
             let mut truncated = headers.len() == header_bytes;
             let mut remaining = index.config.fetch_bytes;
@@ -264,22 +363,26 @@ impl MailAdapter {
                 let mime_query = format!("BODY.PEEK[{path}.MIME]<0.{header_bytes}>");
                 let body_query = format!("BODY.PEEK[{path}]<0.{count}>");
                 let query = format!("(UID {mime_query} {body_query})");
-                let entry = fetch_one(&mut session, uid, &query).await?;
+                let entry = fetch_one_with(&mut session, uid, &query, |e| {
+                    reason.fetch_error("part_response", e)
+                })
+                .await?;
                 let headers = entry
                     .section(&SectionPath::Part(
                         part.path.clone(),
                         Some(MessageSection::Mime),
                     ))
-                    .ok_or(MailError::Unavailable)?;
+                    .ok_or_else(|| reason.unavailable("mime_header_missing"))?;
                 let bytes = entry
                     .section(&SectionPath::Part(part.path, None))
-                    .ok_or(MailError::Unavailable)?;
+                    .ok_or_else(|| reason.unavailable("body_missing"))?;
                 if bytes.len() > count || headers.len() > header_bytes {
-                    return Err(MailError::Unavailable);
+                    return Err(reason.unavailable("part_limit"));
                 }
                 remaining = remaining.saturating_sub(bytes.len());
                 let (decoded, partial) =
-                    mime::text_checked(headers, bytes, index.config.output_bytes - body.len())?;
+                    mime::text_checked(headers, bytes, index.config.output_bytes - body.len())
+                        .map_err(|e| reason.error("text_decode", e))?;
                 if !body.is_empty() {
                     body.push('\n');
                 }

@@ -83,6 +83,32 @@ Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decode
 
 Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
 
+### Diagnosing failed entries
+
+The dashboard counts folder occurrences currently excluded from full-text search because extraction failed. A message in several folders can contribute several entries. A failed entry becomes eligible for retry after five minutes, when the worker next scans its UID range. Successful extraction clears the failure.
+
+MCP emits one JSON warning per reason at the end of each affected batch, including batches that stop early. Filter MCP logs for `event="index_extraction_failure"`. The `outcome` identifies the stage or condition and `result_count` counts failed attempts in that batch. Retries can count again. These events cover attempts since deployment, so older failures only appear if they fail again. A cycle can still finish successfully with isolated failures.
+
+| Outcome | Meaning |
+|---|---|
+| `deadline` | Read deadline expired, including time waiting for locks or a mail permit. |
+| `connect`, `examine` | Bridge connection, TLS or login failed, or folder examination failed. |
+| `header_response`, `part_response` | IMAP response processing failed during the header and structure fetch or a text part fetch. Includes parser, buffer and unclassified I/O errors of kind `Other`. |
+| `fetch_io`, `fetch_rejected`, `fetch_other` | The IMAP client reported an I/O or connection failure, a rejected command, or another fetch error. |
+| `wire_line_limit`, `wire_depth_limit` | An IMAP protocol line exceeded 64 KiB or nesting exceeded 64 levels. |
+| `wire_literal_limit`, `wire_bytes_limit` | A declared literal exceeded the remaining transfer budget or the session exhausted its byte budget. |
+| `wire_framing`, `wire_incomplete` | Invalid response framing or end of stream inside a line or literal. |
+| `message_missing` | The fetch returned no matching UID. |
+| `header_missing`, `structure_missing`, `mime_header_missing`, `body_missing` | A matching response lacked the requested data. |
+| `header_limit`, `part_limit` | Returned header or part exceeded the requested byte limit. |
+| `mime_structure_limit`, `text_decode` | MIME traversal exceeded its bounds or the selected part could not be decoded as text. |
+
+The [optional metrics](observability.md#signal-catalog) count the same attempts. Neither signal includes message or folder identifiers, content or raw errors. Storage, stale generation and index availability errors follow their separate existing paths.
+
+Repeated `header_response` or `structure_missing` warnings can indicate [malformed Bridge BODYSTRUCTURE responses](mail-adapter.md#bridge-bodystructure-compatibility). The codes identify the failed stage, not the exact syntax error. Check Bridge compatibility before rebuilding. Bridge can cache serialized structures, so rebuilding the MCP index may reproduce the failure and lose previously indexed text. Leave `index.rebuild_generation` unchanged. The worker retries failed entries automatically.
+
+### Reconciliation and status
+
 Local writes mark affected folders for reconciliation without dropping cached
 text, historical/arrival checkpoints or existing search snapshots. Before the
 mutation, a process-local revision invalidates the current worker pass; its

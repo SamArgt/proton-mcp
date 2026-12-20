@@ -960,6 +960,8 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         .map_err(|_| "cannot expire index sessions")?;
     db.progress_handler(0, None::<fn() -> bool>)
         .map_err(|_| "cannot reset index initialization deadline")?;
+    #[cfg(test)]
+    crate::mail::interrupt_at("index-initialized");
     if c.rebuild_generation > generation {
         rebuild::record_generation(c)?;
     }

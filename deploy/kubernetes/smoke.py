@@ -111,8 +111,9 @@ def main():
                            for name, image in (("proton-mcp", args.mcp_image), ("proton-bridge", args.bridge_image))]
             k["components"] = ["../components/monitoring"]
             config = (local / "config.toml").read_text()
-            config += '\n[observability.metrics]\nenabled = true\n'
-            config += '\n[observability.traces]\nenabled = true\nendpoint = "http://synthetic-collector:4318/v1/traces"\n'
+            config = config.replace('[events]\nenabled = false', '[events]\nenabled = true')
+            config = config.replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')
+            config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true\nendpoint = "http://synthetic-collector:4318/v1/traces"')
             (local / "config.toml").write_text(config)
             if arch != "amd64":
                 k["patches"] = [{"target": {"kind": "StatefulSet", "name": "proton-mcp"},
@@ -210,6 +211,11 @@ def main():
                 result = json.loads(data)
                 assert status == 200 and not result["result"].get("isError", False), result
                 assert b"INBOX" in data
+                status, data = http(address, "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "events/list", "params": {}}, token)
+                assert status == 200 and json.loads(data)["result"]["events"][0]["name"] == "mail.received"
+            event_files = [*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum",
+                           "/etc/proton-mcp/data/events-key", "/var/lib/proton-mcp/sends/data/events/events.db"]
+            event_state = run(*event_files)
             for _ in range(40):
                 if "trace_received" in run(*kube, "logs", "synthetic-collector"):
                     break
@@ -242,12 +248,15 @@ def main():
             run(*kube, "rollout", "status", "statefulset/proton-mcp", "--timeout=240s")
             after = json.loads(run(*kube, "get", "pod", "proton-mcp-0", "-o", "json"))["metadata"]["uid"]
             assert before != after
+            assert event_state == run(*event_files)
+            print("Checked MCP Events discovery and persistent encrypted storage across Pod replacement.", flush=True)
             assert keys == run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "sha256sum", "/etc/proton-mcp/data/reference-key", "/etc/proton-mcp/data/mcp-token")
             assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/sends/data/smoke-marker") == "synthetic"
             assert run(*kube, "exec", "proton-mcp-0", "-c", "proton-mcp", "--", "cat", "/var/lib/proton-mcp/index/data/smoke-marker") == "synthetic"
             assert ids == {p["metadata"]["name"]: p["metadata"]["uid"] for p in json.loads(run(*kube, "get", "pvc", "-o", "json"))["items"]}
             print("Checked synthetic mailbox calls, private receipts, Pod replacement and configuration rollout with retained state.", flush=True)
             config = (local / "config.toml").read_text().replace('auth_mode = "static-token"', 'auth_mode = "none"')
+            config = config.replace('[events]\nenabled = true', '[events]\nenabled = false')
             (local / "config.toml").write_text(config)
             run(*kube, "apply", "-k", str(local))
             run(*kube, "rollout", "status", "statefulset/proton-mcp", "--timeout=240s")

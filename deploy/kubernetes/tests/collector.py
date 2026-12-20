@@ -1,6 +1,8 @@
 """Disposable OTLP HTTP receiver for deployment smoke tests; synthetic traffic only."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import signal
+import sys
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -20,4 +22,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# As PID 1, explicitly handle SIGTERM so disposable pods can stop immediately.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 ThreadingHTTPServer(("0.0.0.0", 4318), Handler).serve_forever()

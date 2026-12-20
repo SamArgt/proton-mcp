@@ -1,6 +1,7 @@
 """Synthetic STARTTLS IMAP peer for a disposable smoke cluster; no Proton login."""
 import os
 from pathlib import Path
+import signal
 import socket
 import socketserver
 import ssl
@@ -77,5 +78,7 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+# As PID 1, explicitly handle SIGTERM so disposable pods can stop immediately.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 with Server(("127.0.0.1", 1143), Handler) as server:
     server.serve_forever()

@@ -36,8 +36,8 @@ struct TestAttachment {
     headers: String,
     body: String,
 }
-struct Fixture {
-    adapter: MailAdapter,
+pub(crate) struct Fixture {
+    pub(crate) adapter: MailAdapter,
     state: Arc<State>,
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
@@ -48,7 +48,7 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         params.key_usages = vec![
@@ -119,7 +119,11 @@ impl Fixture {
             task,
         }
     }
-    fn commands(&self) -> Vec<String> {
+    pub(crate) fn set_boundary(&self, generation: u32, next: u32) {
+        self.state.generation.store(generation, Ordering::SeqCst);
+        self.state.next_uid.store(next, Ordering::SeqCst);
+    }
+    pub(crate) fn commands(&self) -> Vec<String> {
         self.state.commands.lock().unwrap().clone()
     }
     fn set_attachment(&self, mime: &str, encoding: &str, body: &str) {
@@ -1308,7 +1312,9 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
     fixture.state.inbox_only.store(true, Ordering::SeqCst);
     fixture.state.next_uid.store(3, Ordering::SeqCst);
     fixture.state.delay.store(true, Ordering::SeqCst);
-    fixture.adapter.limits.deadline = Duration::from_millis(100);
+    // FETCH stalls until disconnect. Allow normal TLS, IMAP and database work
+    // to finish within the same per-operation deadline on busy runners.
+    fixture.adapter.limits.deadline = Duration::from_secs(1);
     let index = crate::index::Index::open(
         crate::index::IndexConfig {
             database_file: fixture._dir.path().join("index.db"),
@@ -1321,6 +1327,7 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
     .await
     .unwrap();
     fixture.adapter.index_cycle(&index).await.unwrap();
+    assert_eq!(fixture.state.fetch_started.load(Ordering::SeqCst), 2);
     let snapshot = index
         .snapshot("INBOX".into(), 7, "filter".into(), "synthetic".into())
         .await

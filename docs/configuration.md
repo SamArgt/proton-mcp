@@ -2,7 +2,7 @@
 
 Configuration describes operator choices. The application owns internal listeners, generated-file paths, protocol bounds, queue sizes, batching, polling and timeouts. Unknown settings are rejected.
 
-Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Optional sections and values are commented out; uncomment the section header and the keys you need. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
+Start with [the Compose example](../deploy/config.example.toml) or [the Kubernetes example](../deploy/kubernetes/example/config.toml). Both examples list every supported operator setting with its purpose and default. Edit managed deployment defaults in place. Uncomment placeholders only when needed. Values without defaults are labeled as examples and identify when they are required. The complete parser contract lives in [operator.rs](../src/config/operator.rs).
 
 For [Docker Compose](deployment-compose.md#compose-files), set the project name, published ports, images, mounts and networks in YAML. The services read application settings from TOML at startup. Select the tunnel override when using the tunnel route.
 
@@ -26,6 +26,7 @@ For [Docker Compose](deployment-compose.md#compose-files), set the project name,
 | Settings | Defaults and purpose |
 |---|---|
 | `index.enabled` | `false`; opt in to persistent encrypted full-text indexing. |
+| `events.enabled` | `false`. Enable [MCP Events](mcp-events.md) for managed static-token or OAuth deployments. Authenticated readers can send selected mail metadata to verified public HTTPS callbacks. |
 | `index.max_database_bytes` | 1 GiB for the main database; reserve extra journal space. |
 | `index.rebuild_generation` | `0`; increment for an explicit cache rebuild, never decrease. |
 | `write.max_receipts` | 10,000; reaching capacity blocks new sends without deleting existing receipts. |
@@ -53,6 +54,7 @@ Managed state uses fixed paths. Compose mounts the owned directories directly. K
 | Dashboard token copy and control socket | `/run/dashboard-token/mcp-token`, `/run/bridge-control/control.sock` | `/run/dashboard-token/data/mcp-token`, `/run/bridge-control/data/control.sock` |
 | Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` | `/var/lib/proton-mcp/index/data/search.db`, `/run/index-status/data/status.json` |
 | Durable send receipts | `/var/lib/proton-mcp/sends` | `/var/lib/proton-mcp/sends/data` |
+| [Event database and key](events-schema.md) | `/var/lib/proton-mcp/sends/events/events.db`, `/etc/proton-mcp/events-key` | `/var/lib/proton-mcp/sends/data/events/events.db`, `/etc/proton-mcp/data/events-key` |
 
 Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and send receipts. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
 

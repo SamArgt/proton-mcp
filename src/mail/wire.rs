@@ -90,7 +90,7 @@ impl<T> GuardStream<T> {
                 b'(' => {
                     self.depth += 1;
                     if self.depth > self.depth_limit {
-                        return Err(invalid());
+                        return Err(limit("wire_depth_limit"));
                     }
                 }
                 b')' => self.depth = self.depth.saturating_sub(1),
@@ -109,7 +109,7 @@ impl<T> GuardStream<T> {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(invalid)?;
             if size > self.wire_remaining + (self.raw_end - self.raw_start) {
-                return Err(invalid());
+                return Err(limit("wire_literal_limit"));
             }
             self.literal_remaining = size;
         } else {
@@ -119,8 +119,24 @@ impl<T> GuardStream<T> {
     }
 }
 
+// Preserve the guard's decision across the IMAP library's I/O error boundary.
+// No protocol bytes or dependency error strings are needed to identify it.
+#[derive(Debug)]
+pub(super) struct WireFailure(pub(super) &'static str);
+
+impl std::fmt::Display for WireFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("mail response framing limit exceeded")
+    }
+}
+impl std::error::Error for WireFailure {}
+
+pub(super) fn limit(reason: &'static str) -> io::Error {
+    io::Error::other(WireFailure(reason))
+}
+
 fn invalid() -> io::Error {
-    io::Error::other("mail response framing limit exceeded")
+    limit("wire_framing")
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for GuardStream<T> {
@@ -159,7 +175,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for GuardStream<T> {
                 let end = available.iter().position(|b| *b == b'\n');
                 let count = end.map_or(available.len(), |index| index + 1);
                 if this.line.len() + count > this.line_limit {
-                    return Poll::Ready(Err(invalid()));
+                    return Poll::Ready(Err(limit("wire_line_limit")));
                 }
                 this.line.extend_from_slice(&available[..count]);
                 this.raw_start += count;
@@ -170,7 +186,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for GuardStream<T> {
                 continue;
             }
             if this.wire_remaining == 0 {
-                return Poll::Ready(Err(invalid()));
+                return Poll::Ready(Err(limit("wire_bytes_limit")));
             }
             let length = this.raw.len().min(this.wire_remaining);
             let mut input = ReadBuf::new(&mut this.raw[..length]);
@@ -184,7 +200,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for GuardStream<T> {
                             if this.line.is_empty() && this.literal_remaining == 0 {
                                 Ok(())
                             } else {
-                                Err(invalid())
+                                Err(limit("wire_incomplete"))
                             },
                         );
                     }

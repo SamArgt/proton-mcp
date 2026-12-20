@@ -21,7 +21,7 @@ From a **release bundle**, verify the published SHA-256 checksum and extract the
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
-3. Open **Connect an MCP client** and follow its instructions. In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
+3. Open **Connect an MCP client** and follow the [Codex or ChatGPT setup guide](codex-plugin.md). In static-token mode, use **Copy** or **Reveal** for the generated MCP token. Call `mail_list_folders` to verify mailbox access.
 
 The dashboard stays available through sign-out and Bridge or MCP outages. Reconnect uses the original account. Supported sign-in methods and limitations are described in [Account dashboard](guided-setup.md).
 
@@ -126,7 +126,7 @@ namespace.
 Compose gives only MCP a `send-receipts` volume at `/var/lib/proton-mcp/sends`.
 The application fixes this path for managed deployments. Standalone deployments
 store receipts under their configured state directory.
-Retain it across restarts and index rebuilds. It stores pending/completed outcomes
+Retain it across restarts and index rebuilds. Send receipts store pending/completed outcomes
 without mail content. If full, new sends stop; no receipts are silently evicted.
 An explicit reset loses duplicate protection. Never reset it as part of ordinary
 Bridge or index recovery. [Write limits, receipts and acceptance](mail-writes.md)
@@ -195,13 +195,15 @@ Indexed body extraction has a larger internal bounded budget than interactive `m
 
 ## Configuration and limits
 
-The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Authentication and route are active; optional values and section headers are commented out, including OAuth, proxy URLs, storage budgets, rate limits, monitoring and standalone inputs. Uncomment only the sections and keys needed for your setup. See [configuration ownership](configuration.md) for standalone operation and fixed state locations.
+The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Edit managed deployment defaults in place. Uncomment placeholders only when needed. See [configuration ownership](configuration.md) for standalone operation and fixed state locations.
 
 The server rejects unknown settings. Internal timeouts, buffer sizes, parser limits and generated-file paths are owned by the application.
 
 ## Persistent state
 
-Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), and duplicate-send protection (`send-receipts`).
+Keep the same Compose project name and volumes. `docker compose down -v` deletes the Bridge session and keychain (`bridge-home`), MCP credentials and keys (`guided-keys`), duplicate-send protection and optional event state (`send-receipts`).
+
+[MCP Events](mcp-events.md) uses outbound HTTPS and stores encrypted subscriptions and pending metadata under `send-receipts/events`. Keep the separate `events-key` in `guided-keys`. Both routes use the same mounts.
 
 Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#enable-full-text-indexing) in `mail-index` without touching the other volumes.
 

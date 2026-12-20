@@ -208,6 +208,8 @@ impl Permissions {
 /// Fixed access policy resolved by the server, never from tool input or identity headers.
 #[derive(Clone, Debug)]
 pub struct Access {
+    // Effective end of the authenticated grant. Never retain the bearer token.
+    pub(crate) authorized_until_ms: i64,
     pub mailbox_owner: String,
     pub mail_read: bool,
     pub permissions: Permissions,
@@ -252,6 +254,7 @@ struct TrustedKey {
 #[derive(Clone, Deserialize)]
 struct Claims {
     sub: String,
+    exp: i64,
     #[serde(default)]
     scope: String,
 }
@@ -353,9 +356,31 @@ impl Auth {
         ))
     }
 
+    /// One configured principal per deployment. Bind subscriptions to the credential
+    /// generation for static auth, and to the stable grant identity for renewable JWTs.
+    pub(crate) fn event_principal(&self) -> Result<String, String> {
+        let mut digest = Sha256::new();
+        match &self.mode {
+            Mode::None => return Err("events require authentication".into()),
+            Mode::StaticToken(hash) => {
+                digest.update(b"static-token");
+                digest.update(hash);
+            }
+            Mode::OAuth(oauth) => {
+                let c = &oauth.config;
+                digest.update(json!(["oauth", c.issuer, c.subject, c.resource]).to_string());
+            }
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
     async fn check(&self, headers: &HeaderMap) -> Result<Access, Rejection> {
+        let mut authorized_until_ms = i64::MAX;
         let permissions = match &self.mode {
-            Mode::None => Permissions::default(),
+            Mode::None => {
+                authorized_until_ms = 0;
+                Permissions::default()
+            }
             Mode::StaticToken(expected) => {
                 let token = bearer_with_limit(headers, self.limits.max_token_bytes)
                     .ok_or(Rejection::Unauthorized)?;
@@ -365,18 +390,22 @@ impl Auth {
                 }
                 self.permissions
             }
-            Mode::OAuth(oauth) => tokio::time::timeout(
-                Duration::from_secs(self.limits.verify_timeout_secs),
-                oauth.verify_permissions(
-                    bearer_with_limit(headers, self.limits.max_token_bytes)
-                        .ok_or(Rejection::Unauthorized)?,
-                ),
-            )
-            .await
-            .map_err(|_| Rejection::Unauthorized)??
-            .intersect(self.permissions),
+            Mode::OAuth(oauth) => {
+                let (permissions, exp) = tokio::time::timeout(
+                    Duration::from_secs(self.limits.verify_timeout_secs),
+                    oauth.verify_permissions(
+                        bearer_with_limit(headers, self.limits.max_token_bytes)
+                            .ok_or(Rejection::Unauthorized)?,
+                    ),
+                )
+                .await
+                .map_err(|_| Rejection::Unauthorized)??;
+                authorized_until_ms = exp.saturating_mul(1000);
+                permissions.intersect(self.permissions)
+            }
         };
         Ok(Access {
+            authorized_until_ms,
             mailbox_owner: self.owner.to_string(),
             mail_read: true,
             permissions,
@@ -676,7 +705,7 @@ impl OAuth {
     async fn verify(&self, token: &str) -> Result<(), Rejection> {
         self.verify_permissions(token).await.map(|_| ())
     }
-    async fn verify_permissions(&self, token: &str) -> Result<Permissions, Rejection> {
+    async fn verify_permissions(&self, token: &str) -> Result<(Permissions, i64), Rejection> {
         let header = decode_header(token).map_err(|_| Rejection::Unauthorized)?;
         // This resource server implements no JOSE critical-header extensions.
         if header
@@ -761,7 +790,34 @@ impl OAuth {
         {
             return Err(Rejection::InsufficientScope);
         }
-        Ok(Permissions::from_scope(&claims.scope))
+        Ok((Permissions::from_scope(&claims.scope), claims.exp))
+    }
+}
+
+/// Inject only the disposable issuer's trust root in the integration test binary.
+#[cfg(test)]
+pub(crate) async fn test_issuer(owner: String, config: OAuthConfig, pem: &[u8]) -> Auth {
+    validate_oauth_config(&config).unwrap();
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .add_root_certificate(reqwest::Certificate::from_pem(pem).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let limits = AuthLimits {
+        refresh_interval_secs: 1,
+        ..Default::default()
+    };
+    let oauth = OAuth::load_with_limits(config, client, limits.clone())
+        .await
+        .unwrap();
+    Auth {
+        owner: owner.into(),
+        mode: Mode::OAuth(Arc::new(oauth)),
+        limits,
+        permissions: Permissions::default(),
     }
 }
 
@@ -997,6 +1053,10 @@ mod tests {
             HeaderValue::from_str(&format!("Bearer {}", sign(&token_claims))).unwrap(),
         );
         let access = auth.check(&headers).await.unwrap();
+        assert_eq!(
+            access.authorized_until_ms,
+            token_claims["exp"].as_i64().unwrap() * 1000
+        );
         assert_eq!(
             access.permissions,
             Permissions {
@@ -1430,8 +1490,18 @@ mod tests {
             owner: "configured-owner".into(),
             mode: Mode::OAuth(Arc::new(oauth())),
         };
+        let mail = Arc::new(mail);
+        let events = crate::events::Events::open(
+            mail.clone(),
+            "synthetic-account".into(),
+            auth.event_principal().unwrap(),
+            files.path().join("sends/events"),
+            files.path().join("keys/events-key"),
+        )
+        .await
+        .unwrap();
         let app = server::router(
-            ProtonMcp::new(Arc::new(mail), "configured-owner".into()),
+            ProtonMcp::new(mail, "configured-owner".into()).with_events(Some(events)),
             auth,
             vec!["localhost".into()],
             vec![],
@@ -1482,7 +1552,9 @@ mod tests {
                 .oneshot(
                     Request::post("/mcp")
                         .header(header::AUTHORIZATION, format!("Bearer {}", sign(&denied)))
-                        .body(Body::empty())
+                        .body(Body::from(
+                            json!({"jsonrpc":"2.0","id":2,"method":"events/list"}).to_string(),
+                        ))
                         .unwrap(),
                 )
                 .await
@@ -1495,21 +1567,28 @@ mod tests {
                     .contains(error)
             );
         }
-        let response = app
-            .oneshot(
-                Request::post("/mcp")
-                    .header("host", "localhost")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("content-type", "application/json")
-                    .header("mcp-protocol-version", "2025-03-26")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", sign(&claims())))
-                    .body(Body::from(
-                        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let request = |method: &str| {
+            Request::post("/mcp")
+                .header("host", "localhost")
+                .header("accept", "application/json, text/event-stream")
+                .header("content-type", "application/json")
+                .header("mcp-protocol-version", "2025-03-26")
+                .header(header::AUTHORIZATION, format!("Bearer {}", sign(&claims())))
+                .body(Body::from(
+                    json!({"jsonrpc":"2.0","id":1,"method":method}).to_string(),
+                ))
+                .unwrap()
+        };
+        let events = app.clone().oneshot(request("events/list")).await.unwrap();
+        assert_eq!(events.status(), StatusCode::OK);
+        let catalog: Value = serde_json::from_slice(
+            &axum::body::to_bytes(events.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(catalog["result"]["events"][0]["name"], "mail.received");
+        let response = app.oneshot(request("tools/list")).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), 32 * 1024)

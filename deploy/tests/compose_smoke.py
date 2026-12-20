@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -43,6 +44,7 @@ def until(check):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcp-image", default="proton-mcp:local")
+    parser.add_argument("--bridge-image", default="proton-bridge:local")
     args = parser.parse_args()
     name = "proton-observability-" + uuid.uuid4().hex[:8]
     network, collector = name + "-monitoring", name + "-collector"
@@ -54,6 +56,8 @@ def main():
 [dashboard]
 origin = "http://127.0.0.1:{dashboard}"
 mcp_url = "http://127.0.0.1:{mcp}/mcp"
+[events]
+enabled = true
 [observability.metrics]
 enabled = true
 [observability.traces]
@@ -62,6 +66,7 @@ endpoint = "http://{collector}:4318/v1/traces"
 """)
         base = temp / "compose.yaml"
         text = (ROOT / "deploy/compose.yaml").read_text().replace("proton-mcp:local", args.mcp_image)
+        text = text.replace("proton-bridge:local", args.bridge_image)
         base.write_text(text.replace("127.0.0.1:8765:", f"127.0.0.1:{mcp}:")
                             .replace("127.0.0.1:8766:", f"127.0.0.1:{dashboard}:"))
         # The disposable collector owns its own network and scrape ports.
@@ -84,7 +89,7 @@ endpoint = "http://{collector}:4318/v1/traces"
             run("docker", "network", "create", network)
             run("docker", "run", "-d", "--name", collector, "--platform", "linux/amd64", "--network", network,
                 "-v", str(ROOT / "deploy/kubernetes/tests/collector.py") + ":/tmp/collector.py:ro",
-                "--entrypoint", "python3", "proton-bridge:local", "-u", "/tmp/collector.py")
+                "--entrypoint", "python3", args.bridge_image, "-u", "/tmp/collector.py")
             dc("up", "-d", "--no-build", "--pull", "never")
             until(lambda: 'state="waiting_for_mailbox"} 1' in get(metrics))
             until(lambda: 'component="helper",state="reachable"} 1' in get(ui_metrics))
@@ -104,14 +109,40 @@ endpoint = "http://{collector}:4318/v1/traces"
             until(lambda: 'state="serving"} 1' in get(metrics))
             token = dc("exec", "-T", "proton-mcp", "cat", "/etc/proton-mcp/mcp-token")
 
-            def call():
+            def call(events=False, bearer=token, starting=False):
                 request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "mail_list_folders", "arguments": {}}}
-                headers = {"Host": "localhost", "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                if events:
+                    request = {"jsonrpc": "2.0", "id": 2, "method": "events/list", "params": {}}
+                headers = {"Host": "localhost", "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"}
+                if bearer:
+                    headers["Authorization"] = "Bearer " + bearer
                 with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{mcp}/mcp", data=json.dumps(request).encode(), headers=headers), timeout=5) as response:
                     result = json.load(response)
-                assert not result["result"].get("isError", False) and result["result"]["structuredContent"]["folders"][0]["name"] == "INBOX"
+                if events:
+                    assert result["result"]["events"][0]["name"] == "mail.received"
+                else:
+                    tool = result["result"]
+                    if starting and tool.get("isError") and json.loads(tool["content"][0]["text"])["code"] == "mail_unavailable":
+                        return False
+                    assert not tool.get("isError") and tool["structuredContent"]["folders"][0]["name"] == "INBOX", tool
+                    return True
 
+            try:
+                call(bearer=None)
+            except urllib.error.HTTPError as error:
+                assert error.code == 401
+            else:
+                raise AssertionError("MCP accepted a request without the static token")
+            call(events=True)
+            event_files = ("exec", "-T", "proton-mcp", "sha256sum", "/etc/proton-mcp/events-key",
+                           "/var/lib/proton-mcp/sends/events/events.db")
+            before = dc(*event_files)
+            dc("restart", "proton-mcp")
+            until(lambda: 'state="serving"} 1' in get(metrics))
+            call(events=True)
+            assert before == dc(*event_files)
+            print("Checked MCP Events discovery and persistent encrypted storage after restart.", flush=True)
             call()
             until(lambda: "trace_received" in run("docker", "logs", collector))
             run("docker", "stop", collector)
@@ -122,6 +153,20 @@ endpoint = "http://{collector}:4318/v1/traces"
                 json.loads(line)
             assert all(value not in logs + get(metrics) for value in (token, "synthetic-imap-password", "synthetic@example.test", "synthetic-smoke-account"))
             print("Checked synthetic mail, JSON logs, OTLP export and availability during collector outage.", flush=True)
+            # Recreate the disposable containers with retained volumes. Verify
+            # that switching authentication clears the dashboard token copy.
+            dc("down")
+            config_path.write_text(config_path.read_text()
+                .replace('auth_mode = "static-token"', 'auth_mode = "none"')
+                .replace("[events]\nenabled = true", "[events]\nenabled = false"))
+            dc("up", "-d", "--no-build", "--pull", "never")
+            until(lambda: 'state="serving"} 1' in get(metrics))
+            # Retained settings can activate MCP before the synthetic IMAP
+            # listener is ready. Only retry temporary mailbox unavailability.
+            until(lambda: call(bearer=None, starting=True))
+            dc("exec", "-T", "proton-mcp", "sh", "-c", "test ! -e /run/dashboard-token/mcp-token")
+            assert token == dc("exec", "-T", "proton-mcp", "cat", "/etc/proton-mcp/mcp-token")
+            print("Checked cold restart, retained keys and read-only no-auth reconfiguration.", flush=True)
         finally:
             subprocess.run([*command, "down", "--volumes", "--remove-orphans"], env=env, check=False)
             subprocess.run(["docker", "rm", "-f", collector], capture_output=True, check=False)

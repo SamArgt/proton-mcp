@@ -100,6 +100,14 @@ async fn discovery_and_tools_use_the_official_transport_without_bridge() {
     }), Some(TOKEN)).await;
     assert_eq!(initialize["result"]["serverInfo"]["name"], "proton-mcp");
     assert!(initialize["result"]["capabilities"]["resources"].is_object());
+    assert!(initialize["result"]["capabilities"].get("events").is_none());
+    let disabled = json_response(
+        app.clone(),
+        json!({"jsonrpc":"2.0","id":9,"method":"events/list"}),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(disabled["error"]["code"], -32601);
     let resources = json_response(
         app.clone(),
         json!({"jsonrpc":"2.0","id":5,"method":"resources/list"}),

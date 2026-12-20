@@ -19,8 +19,11 @@ use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 tokio::task_local! { pub static BACKGROUND: bool; }
+tokio::task_local! { pub(crate) static EVENTS: (); }
 pub fn workload() -> &'static str {
-    if BACKGROUND.try_with(|v| *v).unwrap_or(false) {
+    if EVENTS.try_with(|_| ()).is_ok() {
+        "events"
+    } else if BACKGROUND.try_with(|v| *v).unwrap_or(false) {
         "index"
     } else {
         "foreground"

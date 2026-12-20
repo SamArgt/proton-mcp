@@ -39,6 +39,7 @@ def verify(objects, route, mode, monitored=False):
     assert configmap["metadata"]["name"].startswith("proton-mcp-config-")
     config = tomllib.loads(configmap["data"]["config.toml"])
     assert config["auth_mode"] == mode and config["deployment"]["route"] == route
+    assert config["events"]["enabled"] == (mode != "none" and monitored)
     assert config["observability"]["metrics"]["enabled"] is monitored
     assert "listen_addr" not in config and "bridge" not in config
     statefulset, = [o for o in objects if o["kind"] == "StatefulSet"]
@@ -114,15 +115,17 @@ def check():
             for mode, monitored in itertools.product(("oauth", "static-token", "none"), (False, True)):
                 config = original.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
                 config += '\n[oauth]\nissuer = "https://auth.example.com"\nsubject = "synthetic-owner"\nresource = "https://proton.example.com/mcp"\n'
-                config += f'\n[observability.metrics]\nenabled = {str(monitored).lower()}\n'
-                config += f'\n[observability.traces]\nenabled = {str(monitored).lower()}\nendpoint = "https://collector.example.internal/v1/traces"\nbearer_token = true\ncustom_ca = true\n'
                 kustomization = copy.deepcopy(original_kustomization)
                 if route == "tunnel":
                     config = config.replace('route = "direct"', 'tunnel_id = "tunnel_synthetic"\noauth_trusted_origins = "https://auth.example.com"\nroute = "tunnel"')
                     kustomization["components"] = ["../components/tunnel"]
                 if monitored:
+                    if mode != "none":
+                        config = config.replace('[events]\nenabled = false', '[events]\nenabled = true')
                     config = config.replace('[observability.metrics]\nenabled = false', '[observability.metrics]\nenabled = true')
-                    config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true')
+                    config = config.replace('[observability.traces]\nenabled = false', '[observability.traces]\nenabled = true\nendpoint = "https://collector.example.internal/v1/traces"')
+                    config = config.replace('bearer_token = false', 'bearer_token = true')
+                    config = config.replace('custom_ca = false', 'custom_ca = true')
                     kustomization.setdefault("components", []).append("../components/monitoring")
                     kustomization["patches"] = [{"path": "telemetry-secrets.example.yaml"}]
                 (root / "example/config.toml").write_text(config)

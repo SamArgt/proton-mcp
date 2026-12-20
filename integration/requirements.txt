@@ -1,0 +1,4 @@
+cryptography==51.0.1
+httpx==0.29.0
+mcp==1.26.0
+pydantic==2.14.4

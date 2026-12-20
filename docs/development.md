@@ -4,6 +4,29 @@
 
 PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads) · [Extraction resource limits](mail-adapter.md#resource-limits)
 
+## Disposable integration tests
+
+Run from the checkout with Rust, Python 3.12 with venv and pip, Node.js with npm, and a local Docker engine. Leave `DOCKER_DEFAULT_PLATFORM` unset. Supply the same suite names to both commands, or select a subset.
+
+```sh
+python3.12 integration/prepare.py mail oauth sdk dashboard
+integration/.venv/bin/python integration/run.py mail oauth sdk dashboard
+```
+
+| Suite | Coverage |
+|---|---|
+| `mail` | Python MCP SDK exercises all 13 tools. Independent IMAP checks cover unread state, multiple labels, draft replacement and delivery. A separate IMAP client moves an indexed message. The suite also cancels a read and interrupts Stalwart with another request outstanding. A second account sends a multipart SMTP message to trigger a signed event. The test stops the process with delivery pending, restarts it, verifies the event and reads its message. |
+| `mail` recovery | Temporary storage failure, same-key concurrent sends, interruption before submission and after SMTP returns, draft replacement, interrupted indexing and generation rebuild. Replay after an uncertain send must return unknown without resubmitting. Two account directories share the test reference key so owner checks matter. |
+| `oauth` | Keycloak imports a disposable realm. Authorization code with PKCE, HTTPS discovery, JWKS rotation, expiry, refresh, scope and deployment permission intersection, owner and audience rejection, event verification, issuer outage and restart. |
+| `sdk` | The official TypeScript SDK connects twice, discovers tools, makes concurrent calls, downloads a 1 MiB attachment through a resource and handles an invalid reference. |
+| `dashboard` | Chromium drives the embedded dashboard and real HTTP routes. A synthetic Unix socket replaces the login helper. The suite exercises rejected login, cancel, reload, two challenges, token controls, index status, mobile width, logout and helper recovery. No Docker required. |
+
+The [runner](../integration/run.py) launches two ignored test entry points from Cargo's native test binaries. Standard input drives index cycles and event scans without waiting for production polling intervals. The integration harness installs a temporary issuer certificate only in its own HTTPS client. The process interruption checkpoints compile only under `cfg(test)`. The dashboard uses its own temporary directory. No suite reads the operator configuration or requires Proton credentials.
+
+Stalwart and Keycloak use separate internal Docker networks. Only fixed TCP proxy listeners publish ephemeral loopback ports. Stalwart receives a disposable certificate and two synthetic accounts with local delivery. The fixture creates the folder names the adapter recognizes. Stalwart 0.15.5 omits the requested `1.MIME` section for single-part messages. The suite checks SMTP output independently over IMAP, uses multipart messages for read and event assertions, and expects partial index coverage after rebuilding. Its test-only failure threshold accommodates adjacent single-part drafts. Review this expectation when updating Stalwart. Newer releases that require a JSON data store also need a provisioning migration.
+
+The [Compose](deployment-compose.md#cold-restart-test) and [Kubernetes](deployment-kubernetes.md#cold-restart-test) live acceptance checks still require a provisioned test account. The automated suites cannot establish Proton-specific behavior, hosted tunnel connectivity or hosted-client prompts.
+
 ## Install MCP Inspector
 
 The official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is a local development dependency in [package.json](../package.json). It provides a browser UI and CLI for inspecting tool schemas and calling the MCP server. Node and Inspector are not needed to build the Rust binary or run the deployment images.

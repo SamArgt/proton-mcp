@@ -61,10 +61,13 @@ def check_documents():
         json.loads(path.read_text())
     examples = [json.loads(value) for value in re.findall(
         r"```json\s*\n(.*?)\n```", (ROOT / "docs/codex-plugin.md").read_text(), re.S)]
-    for name in ("plugin.json", "mcp.json"):
-        manifest = json.loads((ROOT / "plugins/proton" / name).read_text())
-        assert manifest in examples, f"Plugin example out of date: {name}"
-    print(f"Checked relative links, headings, filename case and JSON examples in {len(pages)} pages; plugin examples match manifests; Renovate JSON parsed.")
+    plugin = ROOT / "plugins/proton"
+    manifest = json.loads((plugin / "plugin.json").read_text())
+    assert manifest in examples, "Plugin example out of date: plugin.json"
+    assert any((plugin / "skills").glob("*/SKILL.md")), "Proton plugin has no skills"
+    for name in ("mcp.json", ".mcp.json"):
+        assert not (plugin / name).exists(), f"Skills-only plugin must not bundle {name}"
+    print(f"Checked relative links, headings and JSON examples in {len(pages)} pages, skills-only plugin and Renovate JSON.")
 
 
 def check_development_tools():
@@ -108,6 +111,8 @@ def check_installation(root, images):
         for mode in ("static-token", "oauth", "none"):
             text = fixture.replace('auth_mode = "static-token"', f'auth_mode = "{mode}"')
             text = text.replace('route = "direct"', f'route = "{route}"')
+            if mode != "none":
+                text += '\n[events]\nenabled = true\n'
             (root / "config.toml").write_text(text)
             config = tomllib.loads(text)
             assert config["auth_mode"] == mode and config["deployment"]["route"] == route

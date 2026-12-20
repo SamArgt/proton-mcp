@@ -13,6 +13,7 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 | Operation | IMAP work | Data crossing into the MCP server |
 |---|---|---|
 | List folders | `LIST` and filter nonselectable entries. | Folder names and flags. |
+| [Monitor arrivals](mcp-events.md) | `EXAMINE`, bounded UID searches and shared `BODY.PEEK` header fetches for active filters. | UIDVALIDITY, UIDNEXT, matched headers and internal dates. |
 | Search without `query` | Open the folder with `EXAMINE`, read UIDVALIDITY, and issue UID searches over bounded UID ranges with encoded filter values. Fetch matching envelopes in batches. | Headers and internal dates for the returned page. |
 | Search with `query` | Take candidates from the encrypted index snapshot. Use `EXAMINE` and UID searches to check the folder generation, existence and structured filters, then fetch matching headers. | Live headers and internal dates for the returned page; bounded body previews come from the index. |
 | Read | `EXAMINE`, verify the message reference, inspect `BODYSTRUCTURE`, choose the appropriate text part and issue bounded `UID FETCH` with `BODY.PEEK`. | Envelope, MIME headers and selected text bytes. |
@@ -20,6 +21,12 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 | Get/read attachment or read resource | Authenticate a part reference, `EXAMINE`, validate UIDVALIDITY and the current `BODYSTRUCTURE`, then fetch only that part's MIME headers and bounded body with `UID FETCH BODY.PEEK`. | One attachment's transfer bytes, decoded original file and optional preview. |
 
 Prefer the plain-text part of a multipart alternative. For HTML-only mail, extract readable text without loading external content. Enforce limits on fetched and decoded bytes and set `truncated` when the returned text is partial. An attachment's metadata should never require a full-message fetch. `EXAMINE` and `BODY.PEEK` preserve the unread flag. [IMAP specification](https://www.rfc-editor.org/rfc/rfc9051.html)
+
+## Bridge BODYSTRUCTURE compatibility
+
+MCP uses the standard `imap-proto` parser. Some Bridge versions return an empty disposition parameter list such as `("inline" ())` or [Go-style escapes](https://github.com/ProtonMail/gluon/blob/7e800978ab4a/imap/params.go#L88-L101) in metadata. The [IMAP grammar](https://www.rfc-editor.org/rfc/rfc3501.html#section-9) requires `NIL` or one or more parameter pairs. A backslash in a quoted string can escape only a double quote or another backslash.
+
+When a response cannot be parsed or lacks a usable structure, extraction fails. MCP does not guess which parts are safe to index. See [diagnosing failed entries](search-index.md#diagnosing-failed-entries) for warning codes and retry behavior.
 
 ## Resource limits
 

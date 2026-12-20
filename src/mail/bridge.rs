@@ -1,5 +1,6 @@
 use crate::observability as obs;
 use tracing::Instrument;
+mod events;
 mod smtp;
 mod writing;
 use std::{
@@ -321,7 +322,9 @@ impl MailAdapter {
                         .collect::<Vec<_>>()
                         .join(",");
                     let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
-                    let mut fetched = fetch(&mut session, &set, &query).await?;
+                    let mut fetched = fetch(&mut session, &set, &query)
+                        .await
+                        .map_err(unavailable)?;
                     fetched.sort_unstable_by_key(|f| std::cmp::Reverse(f.uid.unwrap_or(0)));
                     for entry in fetched {
                         let uid = entry.uid.ok_or(MailError::Unavailable)?;
@@ -530,18 +533,25 @@ async fn check_generation(
     }
     Ok(())
 }
-async fn fetch(session: &mut Connection, uids: &str, query: &str) -> Result<Vec<Fetch>, MailError> {
-    session
-        .uid_fetch(uids, query)
-        .await
-        .map_err(unavailable)?
-        .try_collect()
-        .await
-        .map_err(unavailable)
+async fn fetch(
+    session: &mut Connection,
+    uids: &str,
+    query: &str,
+) -> async_imap::error::Result<Vec<Fetch>> {
+    session.uid_fetch(uids, query).await?.try_collect().await
 }
 async fn fetch_one(session: &mut Connection, uid: u32, query: &str) -> Result<Fetch, MailError> {
+    fetch_one_with(session, uid, query, unavailable).await
+}
+async fn fetch_one_with(
+    session: &mut Connection,
+    uid: u32,
+    query: &str,
+    map_error: impl FnOnce(async_imap::error::Error) -> MailError,
+) -> Result<Fetch, MailError> {
     fetch(session, &uid.to_string(), query)
-        .await?
+        .await
+        .map_err(map_error)?
         .into_iter()
         .find(|f| f.uid == Some(uid))
         .ok_or(MailError::MessageNotFound)
@@ -673,7 +683,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for BudgetStream<T> {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if this.remaining == 0 {
-            return Poll::Ready(Err(io::Error::other("mail response limit exceeded")));
+            return Poll::Ready(Err(wire::limit("wire_bytes_limit")));
         }
         let max = buf.remaining().min(this.remaining);
         let mut limited = ReadBuf::new(buf.initialize_unfilled_to(max));
@@ -705,7 +715,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BudgetStream<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod indexing;
 

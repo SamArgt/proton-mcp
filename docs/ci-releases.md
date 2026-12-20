@@ -24,6 +24,10 @@ flowchart TD
 | Changed files | Checks |
 |---|---|
 | Rust source, Cargo files, Rust configuration or tests | Formatting, Clippy and Rust tests. |
+| Dashboard source or browser test | Playwright in Chromium. |
+| Backend source | Stalwart mail workflows, Keycloak OAuth and TypeScript SDK. Shared entry points, configuration, Cargo manifests and shared test setup also select the browser suite. |
+| Integration-only changes | Select by suite. The npm lockfile selects both Node clients. Python dependencies and test service pins select all suites. |
+| Compose files, Compose harness, shared smoke fixtures or image inputs | Disposable Compose smoke with retained volumes, monitoring outage and a static-token to no-auth configuration change. |
 | MCP image inputs in `Dockerfile`, `.dockerignore`, Cargo files and `src/` | Build and smoke-test the MCP image. |
 | Bridge image inputs in `deploy/bridge/` | Build Bridge and run offline persistence/login checks. |
 | Bridge check scripts | Rebuild/check Bridge in the PR. Image releases depend on image inputs. |
@@ -33,6 +37,14 @@ flowchart TD
 | `.github/` or `deploy/release.json` | All checks, including automation tests and workflow linting. |
 
 Require **CI required**, pull requests and an up-to-date branch in the `main` ruleset. The final job accepts unrelated skipped checks and rejects failed or cancelled dependencies. PR jobs have read-only repository permissions. Rust and Docker caches are separate, with a BuildKit scope per image.
+
+The Kubernetes job builds and verifies both images once for the selected deployment suites. Compose and kind run concurrently when both are selected. A change to Bridge check scripts runs a separate Bridge job only when both stack checks are skipped.
+
+[Disposable integration tests](development.md#disposable-integration-tests) reuse the Rust test executables. Python dependency installation, npm setup and pulls for selected containers overlap native compilation. Browser-only tests do not start Stalwart or Keycloak. The native Renovate npm and pip managers track the test manifests. A custom manager tracks the three image tags and multi-platform digests in [prepare.py](../integration/prepare.py).
+
+The PR Rust job disables debug symbols for Clippy and tests. It compiles tests with `cargo test --locked --no-run` and saves the cache before running them, so a failed test can still leave a reusable build. The cache key tracks the OS, compiler and Cargo manifests.
+
+For PRs, the MCP Docker target `ci` uses cargo-chef to cache compiled release dependencies in a BuildKit layer. Source edits that leave the recipe unchanged reuse this layer. Default local and published builds keep the original Cargo cache mounts. Both paths use the same release profile and runtime image.
 
 ## Plugin version gate
 

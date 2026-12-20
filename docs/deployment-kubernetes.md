@@ -33,7 +33,7 @@ For direct MCP access, run in another terminal:
 kubectl -n proton-mcp port-forward --address 127.0.0.1 service/proton-mcp 8765:8765
 ```
 
-Connect the client to `http://127.0.0.1:8765/mcp`. Use the dashboard's **Copy token** button for static-token authentication, OAuth for `oauth`, or no credentials for `none`. Call `mail_list_folders` to verify mailbox access. Port-forwarding works in every authentication mode and does not bypass MCP authentication. See [Codex client setup](codex-plugin.md#direct-connection).
+Connect the local client to `http://127.0.0.1:8765/mcp`. Use the dashboard's **Copy token** button for static-token authentication, OAuth for `oauth`, or no credentials for `none`. Call `mail_list_folders` to verify mailbox access. Port-forwarding works in every authentication mode and does not bypass MCP authentication. See [Codex or ChatGPT setup](codex-plugin.md).
 
 ## Deployment architecture
 
@@ -93,7 +93,7 @@ Both application images and the tunnel pin come from the same stack release as C
 
 ## Configure the installation
 
-Edit `deploy/kubernetes/local/config.toml` for operator choices. The example lists all operator settings, with descriptions and defaults; optional sections and keys are commented out. Uncomment the relevant headers and keys. Internal listeners, paths and limits are fixed. Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
+Edit `deploy/kubernetes/local/config.toml` for operator choices. Edit managed deployment defaults in place. Uncomment placeholders only when needed. Internal listeners, paths and limits are fixed. Choose `auth_mode = "static-token"`, `"oauth"` or `"none"` in this file. No-auth remains read-only. Configure the authorization server, resource audience, subject and discovery URL before choosing OAuth.
 
 Edit `local/kustomization.yaml` for namespace, images, resources and storage patches. The default namespace is `proton-mcp`; change the namespace and service DNS entries in `allowed_hosts` together if installing elsewhere. Use a separate namespace for each account. Preserve the installation's namespace and resource names across upgrades.
 
@@ -221,11 +221,11 @@ Keep the namespace and StatefulSet name unchanged. Kubernetes reuses the PVCs wh
 | PVC name in the default installation | Contents | Initial request |
 |---|---|---|
 | `bridge-home-proton-mcp-0` | Proton session, keychain, cache and account/certificate binding | 10Gi |
-| `guided-keys-proton-mcp-0` | Reference key, MCP token and index encryption key | 1Gi |
-| `send-receipts-proton-mcp-0` | Durable pending/completed send outcomes | 1Gi |
+| `guided-keys-proton-mcp-0` | Reference key, MCP token and separate index and event encryption keys | 1Gi |
+| `send-receipts-proton-mcp-0` | Durable send outcomes and optional encrypted [event database](events-schema.md) | 1Gi |
 | `mail-index-proton-mcp-0` | Rebuildable encrypted search cache | 2Gi |
 
-Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys and [send receipts](mail-writes.md#sending-and-durable-receipts).
+Bridge republishes mailbox settings after a restart. MCP regenerates the dashboard token copy and index status. Rebuilding the index preserves keys, [send receipts](mail-writes.md#sending-and-durable-receipts) and subscriptions. For [MCP Events](mcp-events.md), allow Pod DNS and outbound HTTPS to the callback destinations.
 
 ### Rebuild the index
 
