@@ -34,6 +34,12 @@ flowchart TD
 
 Require **CI required**, pull requests and an up-to-date branch in the `main` ruleset. The final job accepts unrelated skipped checks and rejects failed or cancelled dependencies. PR jobs have read-only repository permissions. Rust and Docker caches are separate, with a BuildKit scope per image.
 
+The Kubernetes job builds and verifies both images once. A change to Bridge check scripts runs a separate Bridge job only when Kubernetes is skipped.
+
+The PR Rust job disables debug symbols for Clippy and tests. It compiles tests with `cargo test --locked --no-run` and saves the cache before running them, so a failed test can still leave a reusable build. The cache key tracks the OS, compiler and Cargo manifests.
+
+For PRs, the MCP Docker target `ci` uses cargo-chef to cache compiled release dependencies in a BuildKit layer. Source edits that leave the recipe unchanged reuse this layer. Default local and published builds keep the original Cargo cache mounts. Both paths use the same release profile and runtime image.
+
 ## Plugin version gate
 
 Changes inside `plugins/proton/` require a stable `major.minor.patch` version greater than the current PR base in [plugin.json](../plugins/proton/plugin.json). Version-only increases are allowed. A new package needs a valid version. Missing manifests and version decreases fail validation. Keep the example in [Codex plugin](codex-plugin.md) synchronized. Changes to external documentation, marketplace settings or compatible server code follow their own checks.

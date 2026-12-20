@@ -2,6 +2,7 @@
 """Validate generated configuration with the pinned upstream image, offline."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,14 +25,12 @@ def main():
     source = (ROOT.parents[1] / "tests/fixtures/operator-config.toml").read_text()
     with tempfile.TemporaryDirectory(prefix="proton-tunnel-offline-") as name:
         root = Path(name)
-        root.chmod(0o755)
-        # Writable bind-mount roots for the non-root container; generated files
-        # themselves remain owner-only. All credentials here are synthetic.
+        # Share the runner's identity so it can check and clean up private files.
+        user = f"{os.getuid()}:{os.getgid()}"
         for sub in ("keys", "output", "secrets"):
-            (root / sub).mkdir()
-            (root / sub).chmod(0o777)
+            (root / sub).mkdir(mode=0o700)
         (root / "secrets/runtime-key").write_text("synthetic-offline-runtime-key\n")
-        common = ["docker", "run", "--rm", "--platform", platform, "--network", "none", "--user", "10001:10001",
+        common = ["docker", "run", "--rm", "--platform", platform, "--network", "none", "--user", user,
                   "--read-only", "--cap-drop", "ALL", "-v", f"{root}:/test",
                   "-v", f"{root}/output:/run/tunnel-generated",
                   "-v", f"{root}/keys:/etc/proton-mcp",

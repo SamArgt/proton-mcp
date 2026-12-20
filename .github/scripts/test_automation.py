@@ -21,37 +21,47 @@ class SelectionTests(unittest.TestCase):
                 result = classify([path])
                 self.assertTrue(result["docs"])
                 self.assertFalse(result["rust"])
-                self.assertFalse(result["has_images"])
+                self.assertFalse(result["kubernetes"] or result["bridge_only"])
                 self.assertFalse(result["plugin"])
 
-    def test_source_selects_only_server(self):
+    def test_source_selects_kubernetes(self):
         result = classify(["src/mail/mime.rs"])
         self.assertTrue(result["rust"])
-        self.assertEqual(result["images"]["include"], [{"component": "proton-mcp"}])
+        self.assertTrue(result["kubernetes"])
+        self.assertFalse(result["bridge_only"])
 
     def test_tests_do_not_rebuild_server(self):
         result = classify(["tests/imap.rs"])
         self.assertTrue(result["rust"])
-        self.assertFalse(result["has_images"])
+        self.assertFalse(result["kubernetes"] or result["bridge_only"])
 
     def test_bridge_test_selects_only_bridge(self):
         result = classify(["deploy/bridge/test_settings.py"])
         self.assertFalse(result["rust"])
-        self.assertEqual(result["images"]["include"], [{"component": "proton-bridge"}])
+        self.assertTrue(result["bridge_only"])
+        self.assertFalse(result["kubernetes"])
+
+    def test_kubernetes_covers_bridge_checks(self):
+        for path in ("Dockerfile", "deploy/bridge/Dockerfile", "deploy/kubernetes/smoke.py"):
+            with self.subTest(path=path):
+                result = classify([path, "deploy/bridge/check.py"])
+                self.assertTrue(result["kubernetes"])
+                self.assertFalse(result["bridge_only"])
 
     def test_plugin_changes_select_version_check_without_builds(self):
         result = classify(["plugins/proton/skills/search-mail/SKILL.md"])
         self.assertTrue(result["plugin"])
         self.assertTrue(result["docs"])
-        self.assertFalse(result["has_images"])
+        self.assertFalse(result["kubernetes"] or result["bridge_only"])
 
     def test_workflow_changes_exercise_all_checks(self):
         result = classify([".github/workflows/ci.yml"])
         self.assertTrue(all(result[name] for name in ("rust", "docs", "plugin", "automation")))
-        self.assertEqual(len(result["images"]["include"]), 2)
+        self.assertTrue(result["kubernetes"])
+        self.assertFalse(result["bridge_only"])
 
     def test_empty_change_runs_no_expensive_checks(self):
-        self.assertFalse(classify([])["has_images"])
+        self.assertFalse(any(classify([]).values()))
 
     def test_stable_versions_only(self):
         for value in ("1.2", "1.2.3-beta", "v1.2.3", "01.2.3", 123):
@@ -217,7 +227,7 @@ class GitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_release_config()
 
-    def test_cli_writes_workflow_booleans_and_matrix(self):
+    def test_cli_writes_workflow_booleans(self):
         self.write("src/main.rs", "// server change")
         head = self.commit()
         output = Path(self.directory.name) / "outputs"
@@ -227,7 +237,8 @@ class GitTests(unittest.TestCase):
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual(values["rust"], "true")
         self.assertEqual(values["plugin"], "false")
-        self.assertEqual(json.loads(values["images"]), {"include": [{"component": "proton-mcp"}]})
+        self.assertEqual(values["kubernetes"], "true")
+        self.assertEqual(values["bridge_only"], "false")
 
     def test_cli_reads_paginated_release_history(self):
         release = {"tag_name": "v0.1.0", "draft": False}

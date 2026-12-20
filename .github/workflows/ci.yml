@@ -21,8 +21,7 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       automation: ${{ steps.changes.outputs.automation }}
       plugin: ${{ steps.changes.outputs.plugin }}
-      images: ${{ steps.changes.outputs.images }}
-      has_images: ${{ steps.changes.outputs.has_images }}
+      bridge_only: ${{ steps.changes.outputs.bridge_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,25 +40,37 @@ jobs:
     timeout-minutes: 25
     env:
       RUST_VERSION: 1.97.1
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          key: rust-nodebug-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: |
-            rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            rust-nodebug-${{ runner.os }}-${{ env.RUST_VERSION }}-
       - run: cargo +"$RUST_VERSION" fmt --check
       - name: Install PDF extraction runtime for synthetic tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - run: cargo +"$RUST_VERSION" clippy --all-targets --locked
+      - run: cargo +"$RUST_VERSION" test --locked --no-run
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - run: cargo +"$RUST_VERSION" test --locked
 
   deployment:
@@ -87,6 +98,7 @@ jobs:
       - uses: ./.github/actions/build-image
         with:
           component: proton-mcp
+          target: ci
       - uses: ./.github/actions/build-image
         with:
           component: proton-bridge
@@ -134,13 +146,9 @@ jobs:
       - name: Lint workflows
         run: '"$RUNNER_TEMP/actionlint"'
 
-  images:
+  bridge-only:
     needs: changes
-    if: needs.changes.outputs.has_images == 'true'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.images) }}
-    name: Image (${{ matrix.component }})
+    if: needs.changes.outputs.bridge_only == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -149,12 +157,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-image
         with:
-          component: ${{ matrix.component }}
+          component: proton-bridge
 
   check:
     name: CI required
     if: always()
-    needs: [changes, rust, deployment, kubernetes, plugin-version, automation, images]
+    needs: [changes, rust, deployment, kubernetes, plugin-version, automation, bridge-only]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

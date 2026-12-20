@@ -45,14 +45,14 @@ def classify(paths):
     docs = automation or any(matches(p, ("docs/", "deploy/", "plugins/", ".agents/",
         "README.md", "AGENTS.md", "Dockerfile", ".dockerignore", "package.json",
         "package-lock.json")) for p in paths)
-    images = [name for name, patterns in IMAGE_PATHS.items()
-              if automation or any(matches(p, patterns) for p in paths)
-              or (name == "proton-bridge" and any(p in paths for p in ("deploy/bridge/check.py", "deploy/bridge/test_guided.py", "deploy/bridge/test_settings.py")))]
     kubernetes = automation or any(matches(p, ("deploy/kubernetes/", *IMAGE_PATHS["proton-mcp"], *IMAGE_PATHS["proton-bridge"])) for p in paths)
+    # Kubernetes already builds and verifies both images.
+    bridge_only = not kubernetes and any(p in (
+        "deploy/bridge/check.py", "deploy/bridge/test_guided.py", "deploy/bridge/test_settings.py"
+    ) for p in paths)
     return {"rust": rust, "docs": docs, "automation": automation, "kubernetes": kubernetes,
             "plugin": automation or any(p.startswith("plugins/") for p in paths),
-            "images": {"include": [{"component": name} for name in images]},
-            "has_images": bool(images)}
+            "bridge_only": bridge_only}
 
 
 def version(value):

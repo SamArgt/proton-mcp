@@ -4,6 +4,9 @@ inputs:
   component:
     description: proton-mcp or proton-bridge
     required: true
+  target:
+    description: Optional Docker build target for PR checks
+    default: ''
   version:
     description: Image release version, independent of the application version
     default: dev
@@ -29,6 +32,7 @@ runs:
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: ${{ steps.context.outputs.path }}
+        target: ${{ inputs.target }}
         platforms: linux/amd64
         load: true
         tags: ${{ inputs.component }}:ci

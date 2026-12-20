@@ -1312,7 +1312,9 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
     fixture.state.inbox_only.store(true, Ordering::SeqCst);
     fixture.state.next_uid.store(3, Ordering::SeqCst);
     fixture.state.delay.store(true, Ordering::SeqCst);
-    fixture.adapter.limits.deadline = Duration::from_millis(100);
+    // FETCH stalls until disconnect. Allow normal TLS, IMAP and database work
+    // to finish within the same per-operation deadline on busy runners.
+    fixture.adapter.limits.deadline = Duration::from_secs(1);
     let index = crate::index::Index::open(
         crate::index::IndexConfig {
             database_file: fixture._dir.path().join("index.db"),
@@ -1325,6 +1327,7 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
     .await
     .unwrap();
     fixture.adapter.index_cycle(&index).await.unwrap();
+    assert_eq!(fixture.state.fetch_started.load(Ordering::SeqCst), 2);
     let snapshot = index
         .snapshot("INBOX".into(), 7, "filter".into(), "synthetic".into())
         .await
