@@ -258,20 +258,6 @@ impl Index {
         .unwrap();
     }
 
-    #[cfg(test)]
-    pub(crate) async fn simulate_migrated_v5(&self) {
-        self.run(|db, _| {
-            db.execute_batch(
-                "DROP TABLE index_content;
-                UPDATE documents SET has_attachments=NULL;
-                PRAGMA user_version=5;",
-            )
-            .map_err(unavailable)
-        })
-        .await
-        .unwrap();
-    }
-
     async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection, &IndexConfig) -> Result<T, MailError> + Send + 'static,
@@ -886,7 +872,7 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         );
     }
     let deadline = Instant::now() + Duration::from_secs(c.operation_timeout_seconds);
-    let (mut db, mut existing, content) = open_cache(c, owner, &key, deadline)?;
+    let (mut db, content) = open_cache(c, owner, &key, deadline)?;
     if content < schema::CONTENT_VERSION {
         tracing::info!(
             previous_content_version = content,
@@ -896,9 +882,9 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
         db.close()
             .map_err(|_| "cannot close outdated search index")?;
         rebuild::remove_cache(c)?;
-        (db, existing, _) = open_cache(c, owner, &key, deadline)?;
+        (db, _) = open_cache(c, owner, &key, deadline)?;
     }
-    schema::initialize(&mut db, owner, existing)?;
+    schema::initialize(&mut db, owner)?;
     // Sessions are process-lifetime snapshots; no stale cursors survive restart.
     db.execute("DELETE FROM sessions", [])
         .map_err(|_| "cannot expire index sessions")?;
@@ -917,7 +903,7 @@ fn open_cache(
     owner: &str,
     key: &[u8],
     deadline: Instant,
-) -> Result<(Connection, bool, i64), String> {
+) -> Result<(Connection, i64), String> {
     let error = |_| "cannot access index database".to_owned();
     let existing = c.database_file.try_exists().map_err(error)?;
     let mut db = Connection::open(&c.database_file).map_err(|_| "cannot open search index")?;
@@ -941,8 +927,7 @@ fn open_cache(
     db.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(|_| "cannot bound index initialization")?;
     // Reject another account or unsupported schema before persistent PRAGMAs.
-    let version = schema::validate(&db, owner, existing)?;
-    let content = schema::content_version(&db, version)?;
+    let content = schema::validate(&db, owner, existing)?;
     let init = || -> rusqlite::Result<()> {
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "secure_delete", true)?;
@@ -974,7 +959,7 @@ fn open_cache(
             "cannot configure encrypted search storage"
         }
     })?;
-    Ok((db, existing, content))
+    Ok((db, content))
 }
 
 pub(crate) fn truncate(s: &mut String, limit: usize) {

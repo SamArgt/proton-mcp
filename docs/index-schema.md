@@ -1,6 +1,6 @@
 # Index database schema
 
-This page describes the encrypted search cache at schema version **6**. The [schema module](../src/index/schema.rs) applies the attachment column and [coverage migration](../src/index/coverage.sql) to the embedded [base schema](../src/index/schema.sql) and validates the resulting definitions. See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
+The [migration runner](../src/index/schema.rs) initializes the encrypted search cache with [schema version 1](../src/index/migrations/001_index.sql). See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
 
 ## Conventions and relationships
 
@@ -28,7 +28,7 @@ This binding is separate from authentication credentials and contains neither th
 | Column | SQL type and constraints | Meaning |
 |---|---|---|
 | `singleton` | `INTEGER PRIMARY KEY CHECK(singleton=1)` | Single metadata row. |
-| `version` | `INTEGER NOT NULL CHECK(version>0)` | Version 1 lacks complete attachment flags. Version 2 records them for successful extractions. |
+| `version` | `INTEGER NOT NULL CHECK(version>0)` | Extraction version, independent of the SQL schema. |
 
 ## Folder checkpoints
 
@@ -69,7 +69,7 @@ The two UID boundaries let newly arrived messages be indexed without restarting 
 | `failed` | `INTEGER NOT NULL` | `1` when extraction failed without recoverable headers; such rows are excluded from text matches but can still be browsed. |
 | `has_attachments` | `INTEGER`, nullable | Whether any MIME leaf qualifies for attachment listing. Unknown for failed or header-only extractions. |
 | `header_only` | `INTEGER NOT NULL DEFAULT 0` | Searchable headers with no body. |
-| `retry_stage` | `INTEGER NOT NULL DEFAULT 0` | Consecutive incomplete extractions capped at four. Legacy failures start with the first delay. |
+| `retry_stage` | `INTEGER NOT NULL DEFAULT 0` | Consecutive incomplete extractions capped at four. |
 | `retry_bridge` | `TEXT`, nullable | Last known Bridge version for the retry schedule. |
 | `failed_at` | `INTEGER`, nullable | Most recent failed attempt time, used for retry cooldown; cleared to `NULL` after successful extraction. |
 
@@ -119,9 +119,9 @@ The signed client cursor contains the snapshot ID, offset or date/UID position, 
 
 ## Schema version
 
-Schema 6 commits `PRAGMA user_version`, the content version and any new account binding in the schema transaction. An empty version-zero file can retry initialization. MCP validates the exact definitions and account binding of schemas 3–6 before reuse.
+MCP commits `PRAGMA user_version`, the content version and account binding in the schema transaction. An empty version-zero file can retry initialization. MCP validates the exact definitions and account binding before reuse.
 
-Compatible legacy databases gain missing columns, triggers and content metadata in place. [Outdated content](search-index.md#schema-and-rebuilds) triggers a full rebuild. An explicit generation increase resets the cache before schema validation. Its applied value lives separately in `search.db.generation`.
+[Outdated content](search-index.md#schema-and-rebuilds) triggers a full rebuild. An explicit generation increase resets the cache before schema validation. Its applied value lives separately in `search.db.generation`.
 
 For operations, follow [schema behavior](search-index.md#schema-and-rebuilds) and [recovery/rebuild](search-index.md#recovery). For schema changes, follow [development guidance](development.md#index-schema).
 

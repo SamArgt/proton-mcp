@@ -146,7 +146,7 @@ async fn altered_schema_or_account_is_rejected_without_writing() {
 
 #[tokio::test]
 async fn unsupported_versions_are_rejected_without_changing_content_or_sessions() {
-    for version in [0, 1, 2, 3, 4, 5, 7, i32::MAX] {
+    for version in [-1, 0, 2, 3, 4, 5, 6, i32::MAX] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
@@ -195,13 +195,9 @@ async fn schema_validation_preserves_token_boundaries_in_constraints() {
         .unwrap();
     db.execute("INSERT INTO account_binding VALUES(1,?)", [OWNER])
         .unwrap();
-    db.execute_batch(super::ADD_ATTACHMENTS).unwrap();
-    db.execute_batch(super::COVERAGE).unwrap();
-    db.execute_batch(super::CONTENT).unwrap();
     db.execute("INSERT INTO index_content VALUES(1,2)", [])
         .unwrap();
-    db.pragma_update(None, "user_version", super::VERSION)
-        .unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
     drop(db);
     let before = std::fs::read(&config.database_file).unwrap();
     assert!(Index::open(config.clone(), OWNER.into()).await.is_err());
@@ -215,7 +211,7 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
     std::fs::write(&config.key_file, KEY).unwrap();
     let mut db = connection(&config);
     let limit = db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1024).unwrap();
-    assert!(super::initialize(&mut db, &"x".repeat(2048), false).is_err());
+    assert!(super::initialize(&mut db, &"x".repeat(2048)).is_err());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
@@ -230,7 +226,7 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        super::VERSION
+        1
     );
     assert_eq!(
         db.query_row("SELECT owner FROM account_binding", [], |row| row
@@ -242,47 +238,18 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
 
 #[tokio::test]
 async fn upgrade_rebuilds_only_stale_content_and_resumes_after_restart() {
-    for (version, stale) in [
-        (3, true),
-        (4, true),
-        (4, false),
-        (5, true),
-        (5, false),
-        (6, true),
-        (6, false),
-    ] {
+    for stale in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
-        {
-            let db = connection(&config);
-            if version < 6 {
-                db.execute_batch("DROP TABLE index_content").unwrap();
-            } else if stale {
-                db.execute_batch("UPDATE index_content SET version=1")
-                    .unwrap();
-            }
-            if version < 5 {
-                db.execute_batch("DROP TRIGGER header_only_ai; DROP TRIGGER header_only_ad; DROP TRIGGER header_only_au;
-                ALTER TABLE documents DROP COLUMN header_only;
-                ALTER TABLE documents DROP COLUMN retry_stage;
-                ALTER TABLE documents DROP COLUMN retry_bridge;
-                ALTER TABLE folders DROP COLUMN header_only_count;").unwrap();
-            }
-            if version == 3 {
-                db.execute_batch("ALTER TABLE documents DROP COLUMN has_attachments")
-                    .unwrap();
-            } else if !stale {
-                db.execute_batch("UPDATE documents SET has_attachments=0 WHERE failed=0")
-                    .unwrap();
-                if version >= 5 {
-                    db.execute_batch(
-                        "UPDATE documents SET header_only=1,has_attachments=NULL WHERE uid=800",
-                    )
-                    .unwrap();
-                }
-            }
-            db.pragma_update(None, "user_version", version).unwrap();
+        if stale {
+            connection(&config)
+                .execute_batch("UPDATE index_content SET version=1")
+                .unwrap();
+        } else {
+            connection(&config)
+                .execute_batch("UPDATE documents SET has_attachments=0 WHERE failed=0")
+                .unwrap();
         }
         let before = std::fs::read(&config.database_file).unwrap();
         assert!(Index::open(config.clone(), "other".into()).await.is_err());
@@ -294,9 +261,9 @@ async fn upgrade_rebuilds_only_stale_content_and_resumes_after_restart() {
             let count: i64 = db
                 .query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(count, if stale { 0 } else { 3 }, "schema {version}");
+            assert_eq!(count, if stale { 0 } else { 3 });
             assert_eq!(
-                super::content_version(&db, super::VERSION).unwrap(),
+                super::validate(&db, OWNER, true).unwrap(),
                 super::CONTENT_VERSION
             );
             if stale {

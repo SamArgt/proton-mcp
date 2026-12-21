@@ -180,19 +180,17 @@ Increase `index.max_database_bytes` and recreate MCP, or free filesystem space a
 
 ## Schema and rebuilds
 
-The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column and [coverage migration](../src/index/coverage.sql) in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **6**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
+The [migration runner](../src/index/schema.rs) applies the [initial SQL migration](../src/index/migrations/001_index.sql). SQLite stores the schema version in `PRAGMA user_version`. The `account_binding` table identifies the mailbox owner.
+
+**Upgrading from a release before this baseline requires an empty search cache.** Stop MCP and use the [offline cache reset](#recovery) before starting the new binary. Keep Bridge state, keys and `state.db` intact.
 
 Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the internal operation deadline and configured database page budget. Failure rolls back the transaction and stops startup.
 
-Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. MCP upgrades compatible indexes in place. It checks the stored content version independently of the schema. An older content version triggers one full cache rebuild under the writer lock. Missing, invalid or newer content metadata in schema 6 stops startup.
-
-On the first upgrade from schemas 3–5, MCP checks for successfully extracted messages missing attachment flags. Schema 3 lacks the column entirely. Schemas 4 and 5 may contain unknown flags from a previous migration. Any such message triggers a rebuild. Failed and header-only rows alone never trigger it. Already corrected caches retain their checkpoints.
+Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. MCP upgrades compatible indexes in place. It checks the stored content version independently of the schema. An older content version triggers one full cache rebuild under the writer lock. Missing, invalid or newer content metadata stops startup.
 
 The new cache records the current content version before background indexing begins. Restarts resume progress. Search may return `index_unavailable` or incomplete results while coverage recovers. Watch the dashboard and repeat searches with fresh cursors. Automatic rebuilds leave the operator generation, Bridge state, keys, receipts and event subscriptions intact.
 
 A rollback to an older binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
-
-Keep the version 3 base schema stable for in-place upgrades. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 
 ```mermaid
 flowchart LR

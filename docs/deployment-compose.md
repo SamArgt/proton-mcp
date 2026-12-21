@@ -168,7 +168,7 @@ Services load TOML at startup. Editing the bind-mounted file alone does not relo
 
 The background worker builds an encrypted, account-bound search cache through read-only IMAP. It uses the separately generated `index-key` in `guided-keys`, stores the database in `mail-index`, and publishes sanitized progress to `index-status` for the dashboard. The tunnel and dashboard cannot read the database or encryption key. The dashboard displays storage usage and capacity errors. Increase `index.max_database_bytes` and recreate MCP to resume after reaching the configured limit; no rebuild is needed.
 
-During upgrades, leave the generation unchanged. MCP [rebuilds outdated content automatically](search-index.md#schema-and-rebuilds). Monitor dashboard coverage before relying on exhaustive search results.
+For a compatible schema, leave the generation unchanged. MCP [rebuilds outdated content automatically](search-index.md#schema-and-rebuilds). Monitor dashboard coverage before relying on exhaustive search results.
 
 To rebuild intentionally, increment `[index].rebuild_generation` and run `docker compose up -d --no-deps --force-recreate proton-mcp`. Repeated starts with the same generation retain progress. Never decrease the counter. This preserves Bridge, keys and operational state.
 

@@ -141,9 +141,9 @@ Test initialization, rollback, restart after interruption and rejection of unexp
 
 ## Index schema
 
-The encrypted search cache uses an embedded [base schema](../src/index/schema.sql) and the attachment and [header recovery](../src/index/coverage.sql) additions applied by the schema module. The [schema module](../src/index/schema.rs) validates supported versions, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.
+The [index migration runner](../src/index/schema.rs) uses `rusqlite_migration` to apply the [initial schema](../src/index/migrations/001_index.sql) and bind the account and content version in one transaction. Before reuse, MCP replays migrations to the stored version in memory and compares the database definitions and account binding.
 
-Keep the version 3 base schema stable. Add structural migrations in `schema.rs` and increment `VERSION` for schema changes. Increment `CONTENT_VERSION` when existing messages must be re-extracted, for example after a MIME decoding change. Adding a derived message field may need both increments. A SQL index alone needs only a schema bump. Preserve the legacy mapping to content versions 1 and 2 when adding future versions.
+For structural changes, append a numbered SQL file to `src/index/migrations/` and register it in order in `migrations()`. Keep released migrations unchanged. Increment `CONTENT_VERSION` when existing messages need re-extraction, for example after a MIME decoding change. Adding a derived message field may require both changes. Adding a SQL index only requires a migration.
 
 Explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
 
