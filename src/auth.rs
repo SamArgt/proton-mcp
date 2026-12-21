@@ -1482,6 +1482,7 @@ mod tests {
             },
             "configured-owner".into(),
             vec![7; 32],
+            crate::index::Index::for_test(files.path(), "configured-owner").await,
         )
         .unwrap();
         let auth = Auth {

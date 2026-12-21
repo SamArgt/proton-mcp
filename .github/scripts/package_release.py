@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSET = "proton-mcp-deploy.tar.gz"
 BUNDLE_FILES = (
     "compose.yaml", "compose.tunnel.yaml", "release.json", "config.example.toml",
-    "config.standalone.toml", "images.json",
+    "images.json",
     "kubernetes/base/kustomization.yaml", "kubernetes/base/statefulset.yaml",
     "kubernetes/base/services.yaml", "kubernetes/components/tunnel/kustomization.yaml",
     "kubernetes/components/tunnel/patch.yaml",

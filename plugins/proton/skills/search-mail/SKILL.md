@@ -6,18 +6,22 @@ description: Search Proton Mail, read messages and attachments, or retrieve orig
 Use the connected `mail_list_folders`, `mail_search`, `mail_read` and
 `mail_list_attachments`, `mail_read_attachment` and `mail_get_attachment` tools. Search with the user's filters, starting in
 Inbox unless another folder is requested. List folders to obtain a folder
-reference when needed. Set `query` for text search across indexed subject,
-sender, recipients and decoded body text. Combine it with the
-structured filters to narrow results. The local index is optional; when
-`index_unavailable` is returned, explain that text search is unavailable and
-use supported structured filters where they can still answer the request.
+reference when needed. For the latest mail, omit `query` and use structured
+filters. Results default to `received_desc` by received time. Use `query`
+to search decoded subject, sender, recipients and body text. It defaults
+to `relevance`. Set `sort: "received_desc"` with a query when recency matters.
+Check the returned `sort` and read the full message before relying on a
+snippet. Header-only matches can show the start of the body.
 
-Repeat the same query, filters and folder when following a cursor; a page can
-be empty and still have a continuation. Indexed cursors expire; after
-`cursor_expired`, start a new search without the cursor. After
-`search_too_broad`, narrow the text query itself. Check coverage in the
-response's `index` object and report incomplete or stale results without
-implying that every message was searched.
+Repeat the folder, filters, query and sort on each page. Follow `next_cursor`
+even after an empty page. After `cursor_expired`, start a fresh search.
+After `search_too_broad`, narrow the text query itself.
+
+All searches depend on the encrypted index. If `index_unavailable` is returned,
+explain that the index is unavailable and retry after it becomes ready.
+Check `index.state`, `last_synced_at` and pending, failed and truncated counts.
+Flag incomplete or stale results. A failed text extraction can still appear
+when browsing by date. Fresh arrivals and new backfill require a new search.
 
 Use attachment metadata for filename questions. Read message text only when
 it is useful for the request. Pass opaque references back unchanged. After

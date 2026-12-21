@@ -125,10 +125,7 @@ impl MailAdapter {
         Ok(())
     }
     async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
-        if let Some(index) = &self.index {
-            index.invalidate(folders).await?;
-        }
-        Ok(())
+        self.index.invalidate(folders).await
     }
     pub async fn set_read_state(&self, input: ReadStateInput) -> Result<WriteResult, MailError> {
         self.set_flag(

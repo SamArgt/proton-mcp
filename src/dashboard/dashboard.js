@@ -318,11 +318,6 @@ async function refreshIndex() {
   const help = el("index-storage-help");
   try {
     const response = await fetch("/api/index", { cache: "no-store" });
-    if (response.status === 404) {
-      node.textContent = "Disabled";
-      storage.hidden = help.hidden = true;
-      return;
-    }
     if (!response.ok) throw Error();
     const status = await response.json();
     const labels = {

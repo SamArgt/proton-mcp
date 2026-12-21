@@ -385,7 +385,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
         MailTool::Search,
         "mail_search",
         Capability::Read,
-        "Search one folder, newest UID first. Optional query searches the encrypted index using words (AND) and quoted phrases; index coverage describes pending, truncated and failed messages. Without query, search live headers. Filters combine with AND; recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 20 messages and accept limits from 1 to 50. Repeat original folder and filters with each cursor; an empty page may still have a continuation. Does not mark messages read.",
+        "Search one indexed folder. Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. Check index coverage and freshness for missing mail. Live filters combine with AND. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 20 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
         true,
         false,
     ),

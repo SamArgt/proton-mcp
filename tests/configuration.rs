@@ -1,59 +1,48 @@
-//! Native CLI acceptance using synthetic files, no mailbox access.
-use std::{
-    process::{Child, Command, Stdio},
-    time::Duration,
-};
-
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+//! Runtime acceptance using a synthetic managed mailbox published on disk.
+use std::time::Duration;
 
 #[tokio::test]
-async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access() {
+async fn managed_runtime_reuses_keys_and_opens_index_before_serving() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let mailbox = root.join("mail-test");
+    std::fs::create_dir(&mailbox).unwrap();
     let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-    std::fs::write(root.join("cert.pem"), certificate.cert.pem()).unwrap();
+    std::fs::write(mailbox.join("cert.pem"), certificate.cert.pem()).unwrap();
     std::fs::write(
-        root.join("credential.toml"),
+        mailbox.join("credential.toml"),
         "username = 'synthetic'\npassword = 'synthetic'",
+    )
+    .unwrap();
+    std::fs::write(
+        mailbox.join("mailbox.json"),
+        serde_json::json!({
+            "port":9,"smtp_port":1025,"sender":"test@example.invalid","owner_hash":"a".repeat(64)
+        })
+        .to_string(),
     )
     .unwrap();
     std::fs::create_dir(root.join("state")).unwrap();
     std::fs::write(root.join("state/retained"), "synthetic persistent state").unwrap();
-    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = socket.local_addr().unwrap();
-    drop(socket);
-    let mut document: toml::Value =
-        toml::from_str(include_str!("../deploy/config.standalone.toml")).unwrap();
-    document["standalone"]["state_directory"] = root.to_str().unwrap().into();
-    document["standalone"]["listen_addr"] = address.to_string().into();
-    document["standalone"]["bridge"]["certificate_file"] =
-        root.join("cert.pem").to_str().unwrap().into();
-    document["standalone"]["bridge"]["credential_file"] =
-        root.join("credential.toml").to_str().unwrap().into();
-    // Closed loopback port: successful startup/discovery must not require IMAP.
-    document["standalone"]["bridge"]["address"] = "127.0.0.1:9".into();
-    std::fs::write(
-        root.join("config.toml"),
-        toml::to_string(&document).unwrap(),
-    )
-    .unwrap();
     let mut retained_keys = None;
     for _ in 0..2 {
-        let mut process = Process(
-            Command::new(env!("CARGO_BIN_EXE_proton-mcp"))
-                .args(["serve", "--config"])
-                .arg(root.join("config.toml"))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        drop(socket);
+        std::os::unix::fs::symlink("mail-test", root.join("current")).unwrap();
+        let mut config: proton_mcp::config::Config =
+            toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
+        config.listen_addr = address;
+        config.guided_mailbox = root.to_owned();
+        config.guided.poll_interval_ms = 25;
+        config.dashboard.token_file = root.join("token-copy");
+        config.reference_key_file = root.join("keys/reference-key");
+        config.static_token.as_mut().unwrap().token_file = root.join("keys/mcp-token");
+        config.state_directory = root.join("state");
+        config.index.database_file = root.join("index/search.db");
+        config.index.key_file = root.join("keys/index-key");
+        config.index.status_file = root.join("status.json");
+        let process = tokio::spawn(proton_mcp::runtime::serve(config));
         let client = reqwest::Client::new();
         let mut ready = false;
         for _ in 0..100 {
@@ -67,8 +56,8 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
                 break;
             }
             assert!(
-                process.0.try_wait().unwrap().is_none(),
-                "native server exited before readiness"
+                !process.is_finished(),
+                "managed server exited before readiness"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -107,14 +96,28 @@ async fn standalone_cli_generates_and_reuses_owned_keys_without_mailbox_access()
                 .status()
                 .is_success()
         );
+        let index_key = std::fs::read(root.join("keys/index-key")).unwrap();
+        assert_eq!(index_key.len(), 32);
+        assert!(root.join("index/search.db").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("token-copy")).unwrap(),
+            token
+        );
         if let Some(previous) = &retained_keys {
-            assert_eq!(previous, &(token.clone(), key.clone()));
+            assert_eq!(previous, &(token.clone(), key.clone(), index_key.clone()));
         }
-        retained_keys = Some((token, key));
+        retained_keys = Some((token, key, index_key));
         assert_eq!(
             std::fs::read_to_string(root.join("state/retained")).unwrap(),
             "synthetic persistent state"
         );
-        drop(process);
+        std::os::unix::fs::symlink("mail-next", root.join("next")).unwrap();
+        std::fs::rename(root.join("next"), root.join("current")).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), process)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        std::fs::remove_file(root.join("current")).unwrap();
     }
 }

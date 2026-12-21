@@ -21,11 +21,12 @@ For [Docker Compose](deployment-compose.md#compose-files), set the project name,
 
 `oauth.metadata_url` normally derives from the resource URL: `https://proton.example.com/mcp` produces `https://proton.example.com/.well-known/oauth-protected-resource/mcp`. Override it when discovery routing differs. A changed public MCP URL still needs matching `allowed_hosts` and, with OAuth, an exact resource audience; the application does not broaden trust automatically.
 
-## Optional flexibility
+## Search storage and optional features
+
+Every deployment uses the account dashboard and the Bridge helper. After activation, MCP opens the encrypted search index before it serves requests. Reserve storage for the cache and its journal even if clients only browse folders. Trace credentials, when configured, come from `/run/telemetry-secrets`.
 
 | Settings | Defaults and purpose |
 |---|---|
-| `index.enabled` | `false`; opt in to persistent encrypted full-text indexing. |
 | `events.enabled` | `false`. Enable [MCP Events](mcp-events.md) for managed static-token or OAuth deployments. Authenticated readers can send selected mail metadata to verified public HTTPS callbacks. |
 | `index.max_database_bytes` | 1 GiB for the main database; reserve extra journal space. |
 | `index.rebuild_generation` | `0`; increment for an explicit cache rebuild, never decrease. |
@@ -34,7 +35,6 @@ For [Docker Compose](deployment-compose.md#compose-files), set the project name,
 | `observability.traces.enabled`, `.endpoint` | Disabled; enabling requires the full OTLP HTTP/protobuf signal URL. |
 | `observability.traces.sample_ratio` | `1.0`; control trace volume. |
 | `observability.traces.bearer_token`, `.custom_ca` | `false`; enable loading `bearer-token` and/or `ca.pem` from telemetry secrets. Bearer authentication requires HTTPS. |
-| `deployment.telemetry_secrets_directory` | Native process only. Defaults to `private/telemetry` relative to the working directory. Managed deployments mount credentials at `/run/telemetry-secrets`. |
 
 Kubernetes images, namespace, storage class, PVC sizes, resources and Secret mounts remain installation-overlay settings. Its tunnel and monitoring components must match the selected application features. See [Kubernetes deployment](deployment-kubernetes.md).
 
@@ -55,13 +55,5 @@ Managed state uses fixed paths. Compose mounts the owned directories directly. K
 | [Operational state and key](state-schema.md) | `/var/lib/proton-mcp/state/state.db`, `/etc/proton-mcp/state-key` | `/var/lib/proton-mcp/state/data/state.db`, `/etc/proton-mcp/data/state-key` |
 
 Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and operational state. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
-
-## Standalone operation
-
-[config.standalone.toml](../deploy/config.standalone.toml) serves an externally managed Bridge without the account dashboard. Set the absolute `standalone.state_directory` and the external Bridge address, TLS server name, pinned public certificate file and credential file under `[standalone.bridge]`. Credentials use `username` and `password` TOML fields; never put them in the operator config. STARTTLS and certificate verification remain mandatory.
-
-The native listener defaults to `127.0.0.1:8765`; `standalone.listen_addr` can select another interface or port. Standalone operation uses the direct route. It does not support events or indexing because there is no helper-published authoritative Proton account binding. If enabling writes, supply `standalone.sender` and, if different from the default, `standalone.smtp_address` (loopback STARTTLS, default port 1025).
-
-Run `proton-mcp serve --config /absolute/path/config.toml`. MCP generates missing keys under `state_directory/keys/` and reuses them on restart; retrieve `keys/mcp-token` through your local secret-management workflow. When sending or events are enabled, MCP stores [operational state](state-schema.md) in `state_directory/state/state.db` and its encryption key in `state_directory/keys/state-key`. Keep the state directory across restarts. No dashboard token copy is published. Native metrics bind loopback on the fixed metrics ports. Optional trace credentials use the configured telemetry secrets directory with the same fixed filenames.
 
 [Documentation index](README.md) · [Authentication](authentication.md) · [Search index](search-index.md)

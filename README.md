@@ -1,6 +1,6 @@
 # Proton MCP
 
-Self-hosted Rust MCP server for one Proton Mail account. Search mail, optionally index message text, read messages and inspect attachments without changing unread status. Opt-in [write tools](docs/mail-writes.md) add drafts, sending and organization with separate read/unread permission.
+Self-hosted Rust MCP server for one Proton Mail account. Search an encrypted local index, read messages and inspect attachments without changing unread status. Opt-in [write tools](docs/mail-writes.md) add drafts, sending and organization with separate read/unread permission.
 
 Deploy with **Docker Compose** or **Kubernetes and Kustomize**. Both use the same images and private account dashboard. Requires a paid Proton Mail account and Linux amd64 containers.
 

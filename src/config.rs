@@ -24,8 +24,7 @@ pub struct Config {
     pub observability: crate::observability::Config,
     pub auth_mode: AuthMode,
     pub listen_addr: std::net::SocketAddr,
-    pub guided_mailbox: Option<PathBuf>,
-    pub dashboard_token_file: Option<PathBuf>,
+    pub guided_mailbox: PathBuf,
     pub http: HttpConfig,
     pub auth_limits: AuthLimits,
     pub dashboard: DashboardConfig,
@@ -42,10 +41,6 @@ pub struct Config {
     pub oauth: Option<OAuthConfig>,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
-}
-
-fn default_listen_addr() -> std::net::SocketAddr {
-    "127.0.0.1:8765".parse().unwrap()
 }
 
 #[derive(Clone)]
@@ -130,9 +125,7 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.events_enabled
-            && (self.auth_mode == AuthMode::None || self.guided_mailbox.is_none())
-        {
+        if self.events_enabled && self.auth_mode == AuthMode::None {
             return Err("events.enabled requires a managed deployment with static-token or OAuth authentication".into());
         }
         self.observability.validate()?;
@@ -155,12 +148,6 @@ impl Config {
         self.write.validate()?;
         if matches!(self.auth_mode, AuthMode::None) && self.write.permissions.any() {
             return Err("no-auth mode is read-only".into());
-        }
-        if self.write.permissions.any()
-            && self.guided_mailbox.is_none()
-            && !crate::mail::write::valid_sender(&self.write.sender)
-        {
-            return Err("standalone.sender must be a literal mailbox address".into());
         }
         self.index.validate()?;
         if [
@@ -214,19 +201,9 @@ impl Config {
                     .into(),
             );
         }
-        if self.index.enabled {
-            if self.guided_mailbox.is_none() {
-                return Err(
-                    "index.enabled requires a managed deployment with a published Proton account binding"
-                        .into(),
-                );
-            }
-            if self.index.fetch_bytes > self.mail.wire_bytes {
-                return Err("index.fetch_bytes must not exceed mail.wire_bytes".into());
-            }
+        if self.index.fetch_bytes > self.mail.wire_bytes {
+            return Err("index.fetch_bytes must not exceed mail.wire_bytes".into());
         }
-        // Offline rebuild remains available when indexing is disabled, so its
-        // deletable paths must always be isolated from credentials and keys.
         self.validate_index_paths()?;
         if self.mailbox_owner.is_empty()
             || self.mailbox_owner.len() > 256
@@ -309,9 +286,7 @@ impl Config {
         if let Some(token) = &self.static_token {
             paths.push(&token.token_file);
         }
-        if let Some(copy) = &self.dashboard_token_file {
-            paths.push(copy);
-        }
+        paths.push(&self.dashboard.token_file);
         for (position, path) in paths.iter().enumerate() {
             if normalized_path(path)?.starts_with(normalized_path(&self.state_directory)?) {
                 return Err("operational storage must use a separate directory".into());
@@ -390,10 +365,7 @@ mod tests {
                 assert!(config.is_err());
                 continue;
             }
-            let mut config = config.unwrap();
-            assert!(config.events_enabled);
-            config.guided_mailbox = None;
-            assert!(config.validate().is_err());
+            assert!(config.unwrap().events_enabled);
         }
         assert!(
             toml::from_str::<Config>("auth_mode='static-token'\n[events]\ninterval=1").is_err()
@@ -419,7 +391,6 @@ mod tests {
         config.dashboard.poll_interval_ms = 0;
         assert!(config.validate().is_err());
         config.dashboard.poll_interval_ms = 3000;
-        config.index.enabled = true;
         config.index.key_file = config.reference_key_file.clone();
         assert!(config.validate().is_err());
         let root = tempfile::tempdir().unwrap();
@@ -434,26 +405,8 @@ mod tests {
     }
 
     #[test]
-    fn persistent_index_requires_authoritative_account_binding() {
+    fn index_rebuild_paths_cannot_alias_secrets() {
         let mut config = example();
-        config.guided_mailbox = None;
-        config.index.enabled = false;
-        config.validate().unwrap();
-        config.index.enabled = true;
-        let error = config.validate().unwrap_err();
-        assert_eq!(
-            error,
-            "index.enabled requires a managed deployment with a published Proton account binding"
-        );
-        config.guided_mailbox = Some("/run/guided-mail".into());
-        config.validate().unwrap();
-    }
-
-    #[test]
-    fn disabled_index_rebuild_paths_cannot_alias_secrets() {
-        let mut config = example();
-        config.guided_mailbox = None;
-        config.index.enabled = false;
         config.validate().unwrap();
         config.index.database_file = config.reference_key_file.clone();
         assert!(config.validate().is_err());
@@ -467,20 +420,13 @@ mod tests {
     #[test]
     fn dashboard_token_copy_cannot_replace_persistent_keys_in_any_mode() {
         for mode in [AuthMode::None, AuthMode::StaticToken, AuthMode::OAuth] {
-            for guided in [false, true] {
-                let mut config = example();
-                config.auth_mode = mode;
-                config.index.enabled = false;
-                if !guided {
-                    config.guided_mailbox = None;
-                }
-                config.validate().unwrap();
-                config.dashboard_token_file = Some(config.reference_key_file.clone());
-                assert!(config.validate().is_err());
-                config.dashboard_token_file =
-                    Some(config.static_token.as_ref().unwrap().token_file.clone());
-                assert!(config.validate().is_err());
-            }
+            let mut config = example();
+            config.auth_mode = mode;
+            config.validate().unwrap();
+            config.dashboard.token_file = config.reference_key_file.clone();
+            assert!(config.validate().is_err());
+            config.dashboard.token_file = config.static_token.as_ref().unwrap().token_file.clone();
+            assert!(config.validate().is_err());
         }
     }
 
@@ -547,7 +493,7 @@ mod tests {
             include_str!("../deploy/kubernetes/example/config.toml"),
         ] {
             let c: Config = toml::from_str(source).unwrap();
-            assert!(!c.index.enabled && !c.observability.metrics.enabled);
+            assert!(!c.observability.metrics.enabled);
             assert_eq!(c.dashboard.origin, "http://127.0.0.1:8766");
             assert_eq!(c.dashboard.mcp_url, "http://127.0.0.1:8765/mcp");
         }
@@ -561,6 +507,10 @@ mod tests {
             "reference_key_file = '/tmp/key'",
             "guided_mailbox = '/tmp/mail'",
             "dashboard_token_file = '/tmp/token'",
+            "[standalone]",
+            "[index]\nenabled = true",
+            "[index]\nenabled = false",
+            "[deployment]\ntelemetry_secrets_directory = '/tmp/telemetry'",
             "[http]",
             "[auth_limits]",
             "[mail]",
@@ -614,14 +564,5 @@ mod tests {
             c.observability.traces.ca_certificate_file.unwrap(),
             Path::new("/run/telemetry-secrets/ca.pem")
         );
-        let source = include_str!("../deploy/config.standalone.toml");
-        let c: Config = toml::from_str(source).unwrap();
-        assert!(c.guided_mailbox.is_none() && c.dashboard_token_file.is_none());
-        assert!(c.listen_addr.ip().is_loopback());
-        assert_eq!(
-            c.reference_key_file,
-            Path::new("/var/lib/proton-mcp/keys/reference-key")
-        );
-        assert!(toml::from_str::<Config>(&format!("{source}\n[index]\nenabled = true")).is_err());
     }
 }

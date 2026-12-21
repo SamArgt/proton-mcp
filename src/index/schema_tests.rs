@@ -6,7 +6,6 @@ const KEY: [u8; 32] = [41; 32];
 
 fn configuration(root: &std::path::Path) -> IndexConfig {
     IndexConfig {
-        enabled: true,
         database_file: root.join("encrypted.db"),
         key_file: root.join("key"),
         status_file: root.join("status.json"),
@@ -26,7 +25,7 @@ async fn populated_database(config: &IndexConfig) {
     std::fs::write(&config.key_file, KEY).unwrap();
     drop(Index::open(config.clone(), OWNER.into()).await.unwrap());
     let db = connection(config);
-    db.execute("INSERT INTO folders VALUES('INBOX',7,300,5,1234,900)", [])
+    db.execute("INSERT INTO folders(name,generation,next_uid,expected,last_synced,upper_uid) VALUES('INBOX',7,300,5,1234,900)", [])
         .unwrap();
     db.execute(
         "INSERT INTO documents(folder,generation,uid,subject,sender,recipients,body,truncated,failed)
@@ -43,7 +42,7 @@ async fn populated_database(config: &IndexConfig) {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO sessions(id,folder,generation,filter,expires,uids)
+        "INSERT INTO sessions(id,folder,generation,filter,expires,candidates)
          VALUES(77,'INBOX',7,'prior-search',?,'[900]')",
         [now() + 3600],
     )
@@ -58,16 +57,32 @@ async fn encrypted_reopens_preserve_content_checkpoints_and_search() {
     for _ in 0..2 {
         let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
         let id = index
-            .snapshot("INBOX".into(), 7, "query".into(), "CAFE insurance".into())
+            .snapshot(&crate::index::Search::test(
+                "INBOX",
+                7,
+                "query",
+                "CAFE insurance",
+            ))
             .await
             .unwrap();
         let page = index
-            .page(id, "INBOX".into(), 7, "query".into(), 0, 20)
+            .page(
+                &crate::index::Search::test("INBOX", 7, "query", "CAFE insurance"),
+                id,
+                None,
+                20,
+            )
             .await
             .unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].uid, 900);
-        assert!(page.items[0].snippet.contains("EncryptedSchemaMarker"));
+        assert!(
+            page.items[0]
+                .snippet
+                .as_deref()
+                .unwrap()
+                .contains("EncryptedSchemaMarker")
+        );
         assert_eq!(
             (
                 page.coverage.indexed,
@@ -93,7 +108,12 @@ async fn encrypted_reopens_preserve_content_checkpoints_and_search() {
         assert_eq!(next, 300);
         assert!(matches!(
             index
-                .page(77, "INBOX".into(), 7, "prior-search".into(), 0, 20)
+                .page(
+                    &crate::index::Search::test("INBOX", 7, "prior-search", "test"),
+                    77,
+                    None,
+                    20
+                )
                 .await,
             Err(MailError::CursorExpired)
         ));
@@ -135,7 +155,7 @@ async fn altered_schema_or_account_is_rejected_without_writing() {
 
 #[tokio::test]
 async fn unsupported_versions_are_rejected_without_changing_content_or_sessions() {
-    for version in [0, 1, 3, i32::MAX] {
+    for version in [0, 1, 2, 4, i32::MAX] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;

@@ -46,9 +46,9 @@ impl WriteConfig {
         let address: std::net::SocketAddr = self
             .smtp_address
             .parse()
-            .map_err(|_| "invalid standalone.smtp_address")?;
+            .map_err(|_| "invalid SMTP address")?;
         if !address.ip().is_loopback() || address.port() == 0 {
-            return Err("standalone.smtp_address must use loopback and a nonzero port".into());
+            return Err("SMTP address must use loopback and a nonzero port".into());
         }
         Ok(())
     }

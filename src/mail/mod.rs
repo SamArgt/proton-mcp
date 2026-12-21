@@ -70,7 +70,6 @@ pub struct MailLimits {
     pub wire_line_bytes: usize,
     pub wire_depth: usize,
     pub scan_range: u32,
-    pub scan_ranges: usize,
     pub fetch_batch: usize,
     pub default_page_size: u32,
     pub max_page_size: u32,
@@ -102,7 +101,6 @@ impl Default for MailLimits {
             wire_line_bytes: 65536,
             wire_depth: 64,
             scan_range: 512,
-            scan_ranges: 8,
             fetch_batch: 10,
             default_page_size: 20,
             max_page_size: 50,
@@ -133,7 +131,6 @@ impl MailLimits {
             self.wire_bytes,
             self.wire_line_bytes,
             self.wire_depth,
-            self.scan_ranges,
             self.fetch_batch,
             self.max_folders,
             self.folder_name_bytes,
@@ -248,7 +245,7 @@ impl std::fmt::Display for MailError {
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",
             Self::StaleReference => "The folder generation changed; repeat the search.",
             Self::MessageNotFound => "The message is no longer in this folder.",
-            Self::IndexUnavailable => "The search index is unavailable or disabled.",
+            Self::IndexUnavailable => "The search index is unavailable or not ready.",
             Self::IndexStorageFull => "Search index storage is full. Increase index.max_database_bytes or free disk space, then restart MCP. No rebuild is required.",
             Self::SearchTooBroad => {
                 "Narrow the search; the result snapshot exceeds its configured limit."
@@ -274,9 +271,18 @@ impl std::fmt::Display for MailError {
 }
 impl std::error::Error for MailError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    ReceivedDesc,
+    Relevance,
+}
+
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
+    /// Defaults to relevance with a query and received_desc otherwise. Relevance requires a query.
+    pub sort: Option<SearchSort>,
     pub query: Option<String>,
     pub folder_ref: Option<String>,
     pub sender: Option<String>,
@@ -345,11 +351,11 @@ pub struct Folder {
 }
 #[derive(Debug, Serialize)]
 pub struct SearchResult {
+    pub sort: SearchSort,
     pub messages: Vec<SearchMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub index: Option<crate::index::Coverage>,
+    pub index: crate::index::Coverage,
 }
 #[derive(Debug, Serialize)]
 pub struct SearchMessage {

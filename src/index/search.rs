@@ -1,0 +1,337 @@
+//! Encrypted, expiring search snapshots. Live IMAP validation stays in the adapter.
+use super::*;
+use crate::mail::SearchSort;
+
+#[derive(Clone)]
+pub(crate) struct Search {
+    pub folder: String,
+    pub generation: u32,
+    pub filter: String,
+    pub query: Option<String>,
+    pub sort: SearchSort,
+    pub upper_uid: u32,
+    pub exists: u32,
+}
+
+#[cfg(test)]
+impl Search {
+    pub(crate) fn test(folder: &str, generation: u32, filter: &str, query: &str) -> Self {
+        Self {
+            folder: folder.into(),
+            generation,
+            filter: filter.into(),
+            query: Some(query.into()),
+            sort: SearchSort::Relevance,
+            upper_uid: u32::MAX,
+            exists: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum Position {
+    Offset(usize),
+    Before(i64, u32),
+}
+
+#[derive(Serialize, Deserialize)]
+enum Candidates {
+    Matches(Vec<u32>),
+    Browse { last_id: i64, upper_uid: u32 },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    candidates: Candidates,
+    coverage: Coverage,
+}
+
+#[derive(Debug)]
+pub(crate) struct Candidate {
+    pub uid: u32,
+    pub snippet: Option<String>,
+    pub position: Position,
+}
+
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    pub items: Vec<Candidate>,
+    pub more: bool,
+    pub coverage: Coverage,
+}
+
+impl Index {
+    pub(crate) async fn snapshot(&self, search: &Search) -> Result<i64, MailError> {
+        let search = search.clone();
+        let expression = search
+            .query
+            .as_deref()
+            .map(|q| expression(q, &self.config))
+            .transpose()?;
+        let full = self.storage_full.clone();
+        self.run(move |db, c| search.create(db, c, expression, full.load(Ordering::Relaxed)))
+            .await
+    }
+
+    pub(crate) async fn page(
+        &self,
+        search: &Search,
+        id: i64,
+        position: Option<Position>,
+        count: usize,
+    ) -> Result<Snapshot, MailError> {
+        let search = search.clone();
+        let full = self.storage_full.clone();
+        self.run(move |db, c| search.load(db, c, id, position, count, full.load(Ordering::Relaxed)))
+            .await
+    }
+}
+
+impl Search {
+    fn create(
+        self,
+        db: &mut Connection,
+        c: &IndexConfig,
+        expression: Option<String>,
+        full: bool,
+    ) -> Result<i64, MailError> {
+        let Search {
+            folder,
+            generation,
+            filter,
+            sort,
+            upper_uid,
+            exists,
+            ..
+        } = self;
+        require_folder(db, &folder, generation)?;
+        let tx = db.transaction().map_err(sql_error)?;
+        tx.execute("DELETE FROM sessions WHERE expires<=?", [now()])
+            .map_err(sql_error)?;
+        // Clients often read only the first page. Evict the oldest snapshot
+        // under the same transaction so abandoned cursors cannot block search.
+        tx.execute(
+            "DELETE FROM sessions WHERE id IN (
+                 SELECT id FROM sessions ORDER BY id DESC LIMIT -1 OFFSET ?
+             )",
+            [(c.max_sessions - 1) as i64],
+        )
+        .map_err(sql_error)?;
+        let candidates = if let Some(expression) = expression {
+            // Both fragments are constants. Mail and query data are always parameters.
+            let rank = match sort {
+                SearchSort::Relevance => "bm25(documents_fts,8.0,2.0,2.0,1.0),",
+                SearchSort::ReceivedDesc => "",
+            };
+            let mut q = tx
+                .prepare(&format!(
+                    "SELECT d.uid FROM documents_fts JOIN documents d ON d.id=documents_fts.rowid
+                 WHERE documents_fts MATCH ? AND d.folder=? AND d.generation=?
+                   AND d.failed=0 AND d.uid<=?
+                 ORDER BY {rank} d.received_at DESC, d.uid DESC LIMIT ?"
+                ))
+                .map_err(sql_error)?;
+            let ids = q
+                .query_map(
+                    params![
+                        expression,
+                        folder,
+                        generation,
+                        upper_uid,
+                        (c.max_results + 1) as i64
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?;
+            if ids.len() > c.max_results {
+                return Err(MailError::SearchTooBroad);
+            }
+            Candidates::Matches(ids)
+        } else {
+            // IDs are monotonic even across deletions and failed extraction retries.
+            // This boundary freezes membership without materializing a whole folder.
+            let last_id = tx
+                .query_row("SELECT coalesce(max(id),0) FROM documents", [], |r| {
+                    r.get(0)
+                })
+                .map_err(sql_error)?;
+            Candidates::Browse { last_id, upper_uid }
+        };
+        let mut coverage = coverage(&tx, c, Some(&folder), full)?;
+        let indexed_upper: u32 = tx
+            .query_row(
+                "SELECT upper_uid FROM folders WHERE name=?",
+                [&folder],
+                |r| r.get(0),
+            )
+            .map_err(sql_error)?;
+        let known = coverage.indexed + coverage.failed;
+        coverage.pending = coverage
+            .pending
+            .max(u64::from(exists).saturating_sub(known));
+        if !coverage.storage.full
+            && (upper_uid > indexed_upper || known != u64::from(exists) || coverage.pending > 0)
+        {
+            coverage.state = "indexing".into();
+        }
+        let stored = serde_json::to_string(&Stored {
+            candidates,
+            coverage,
+        })
+        .map_err(unavailable)?;
+        tx.execute(
+            "INSERT INTO sessions(folder,generation,filter,expires,candidates) VALUES(?,?,?,?,?)",
+            params![
+                folder,
+                generation,
+                filter,
+                now() + c.session_ttl_seconds as i64,
+                stored
+            ],
+        )
+        .map_err(sql_error)?;
+        let id = tx.last_insert_rowid();
+        tx.commit().map_err(sql_error)?;
+        Ok(id)
+    }
+
+    fn load(
+        self,
+        db: &Connection,
+        c: &IndexConfig,
+        id: i64,
+        position: Option<Position>,
+        count: usize,
+        full: bool,
+    ) -> Result<Snapshot, MailError> {
+        let Search {
+            folder,
+            generation,
+            filter,
+            query,
+            ..
+        } = self;
+        let stored = db
+            .query_row(
+                "SELECT folder,generation,filter,expires,candidates FROM sessions WHERE id=?",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u32>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql_error)?;
+        let Some((f, g, digest, expires, raw)) = stored else {
+            return Err(MailError::CursorExpired);
+        };
+        if expires <= now() {
+            return Err(MailError::CursorExpired);
+        }
+        if f != folder || g != generation || digest != filter {
+            return Err(MailError::InvalidReference);
+        }
+        let Stored {
+            candidates,
+            mut coverage,
+        } = serde_json::from_str(&raw).map_err(unavailable)?;
+        if full {
+            coverage.storage.full = true;
+            coverage.state = "storage_full".into();
+        }
+        let mut items = Vec::new();
+        let more = match (candidates, query) {
+            (Candidates::Matches(ids), Some(query)) => {
+                let Position::Offset(offset) = position.unwrap_or(Position::Offset(0)) else {
+                    return Err(MailError::InvalidReference);
+                };
+                if offset > ids.len() {
+                    return Err(MailError::InvalidReference);
+                }
+                let terms = expression(&query, c)?;
+                // FTS5 picks a matching body passage or the opening body text for header-only hits.
+                // Constrain the rowid lookup and transfer only the bounded excerpt.
+                let mut q = db
+                    .prepare(
+                        "SELECT substr(snippet(documents_fts,3,'','','…',24),1,?)
+                         FROM documents_fts WHERE documents_fts MATCH ? AND rowid=(
+                             SELECT id FROM documents
+                             WHERE folder=? AND generation=? AND uid=? AND failed=0
+                         )",
+                    )
+                    .map_err(sql_error)?;
+                for (n, &uid) in ids.iter().enumerate().skip(offset).take(count) {
+                    let mut snippet: Option<String> = q
+                        .query_row(
+                            params![c.snippet_bytes as i64, terms, folder, generation, uid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(sql_error)?;
+                    if let Some(text) = &mut snippet {
+                        truncate(text, c.snippet_bytes);
+                    }
+                    items.push(Candidate {
+                        uid,
+                        snippet,
+                        position: Position::Offset(n + 1),
+                    });
+                }
+                offset + items.len() < ids.len()
+            }
+            (Candidates::Browse { last_id, upper_uid }, None) => {
+                let Position::Before(date, uid) = position.unwrap_or(Position::Before(i64::MAX, 0))
+                else {
+                    return Err(MailError::InvalidReference);
+                };
+                let mut q = db
+                    .prepare(
+                        "SELECT uid,received_key FROM documents INDEXED BY documents_browse
+                         WHERE folder=? AND generation=? AND id<=? AND uid<=?
+                           AND (received_key,uid)<(?,?)
+                         ORDER BY received_key DESC,uid DESC LIMIT ?",
+                    )
+                    .map_err(sql_error)?;
+                items = q
+                    .query_map(
+                        params![
+                            folder,
+                            generation,
+                            last_id,
+                            upper_uid,
+                            date,
+                            uid,
+                            (count + 1) as i64
+                        ],
+                        |r| {
+                            let uid = r.get(0)?;
+                            Ok(Candidate {
+                                uid,
+                                snippet: None,
+                                position: Position::Before(r.get(1)?, uid),
+                            })
+                        },
+                    )
+                    .map_err(sql_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(sql_error)?;
+                let more = items.len() > count;
+                items.truncate(count);
+                more
+            }
+            _ => return Err(MailError::InvalidReference),
+        };
+        Ok(Snapshot {
+            items,
+            more,
+            coverage,
+        })
+    }
+}

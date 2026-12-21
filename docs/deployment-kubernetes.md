@@ -192,7 +192,7 @@ kubectl -n proton-mcp rollout status statefulset/proton-mcp
 
 For a pending Pod, inspect scheduling, PVC binding and events with `kubectl -n proton-mcp describe pod proton-mcp-0`. For storage errors, inspect the Bridge or MCP container logs. On the tunnel route, also check the `prepare-tunnel` logs. After correcting an unready StatefulSet template, it may be necessary to normally delete `proton-mcp-0` so the controller creates a Pod with the corrected template; retained PVCs are reused. Permissions failures require restoring correct ownership rather than weakening checks. `Running` does not establish mailbox readiness; verify a tool call after login.
 
-Enable indexing with `[index].enabled = true`, then apply the local Kustomization. Enable writes only after configuring the client's independent approval policies and the required `[write.permissions]` flags. No-auth rejects write grants. See [search indexing](search-index.md) and [mail writes](mail-writes.md).
+MCP starts indexing after account setup. Enable writes only after configuring the client's independent approval policies and the required `[write.permissions]` flags. No-auth rejects write grants. See [search indexing](search-index.md) and [mail writes](mail-writes.md).
 
 ## Persistent state
 
@@ -248,7 +248,7 @@ Run `python3 deploy/kubernetes/check.py` for offline rendering, `python3 deploy/
 Use only an explicitly provisioned test account containing synthetic messages:
 
 1. Sign in through the dashboard, list folders, read an unread message and list attachments; confirm it stays unread.
-2. Enable indexing, wait for a completed scan and check body search, coverage and pagination.
+2. Wait for a completed scan and check body search, coverage and pagination.
 3. Delete the StatefulSet Pod normally and let it be replaced. Confirm Bridge session/certificate binding, MCP keys, operational state and index persist without another login.
 4. Verify mailbox calls again, reconcile a moved/deleted synthetic message and check the selected direct or hosted tunnel client.
 5. For enabled write capabilities, follow [write acceptance](mail-writes.md#configuration-and-acceptance), including durable send-receipt replay.

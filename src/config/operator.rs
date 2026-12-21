@@ -20,7 +20,6 @@ pub(super) struct Settings {
     #[serde(default)]
     observability: Observability,
     oauth: Option<OAuth>,
-    standalone: Option<Standalone>,
     #[serde(default = "default_hosts")]
     allowed_hosts: Vec<String>,
     #[serde(default)]
@@ -33,7 +32,6 @@ struct Deployment {
     route: String,
     tunnel_id: Option<String>,
     oauth_trusted_origins: Option<String>,
-    telemetry_secrets_directory: PathBuf,
 }
 impl Default for Deployment {
     fn default() -> Self {
@@ -41,7 +39,6 @@ impl Default for Deployment {
             route: "direct".into(),
             tunnel_id: None,
             oauth_trusted_origins: None,
-            telemetry_secrets_directory: "private/telemetry".into(),
         }
     }
 }
@@ -62,7 +59,6 @@ struct Events {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Index {
-    enabled: bool,
     rebuild_generation: u64,
     max_database_bytes: Option<u64>,
 }
@@ -107,18 +103,6 @@ struct Traces {
     custom_ca: bool,
 }
 
-/// Native processes supply external Bridge inputs and one root for owned files.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Standalone {
-    state_directory: PathBuf,
-    #[serde(default = "default_listen_addr")]
-    listen_addr: std::net::SocketAddr,
-    bridge: BridgeConfig,
-    smtp_address: Option<String>,
-    sender: Option<String>,
-}
-
 impl TryFrom<Settings> for Config {
     type Error = String;
 
@@ -129,9 +113,6 @@ impl TryFrom<Settings> for Config {
 
 impl Config {
     pub(super) fn resolve(settings: Settings, kubernetes: bool) -> Result<Self, String> {
-        if kubernetes && settings.standalone.is_some() {
-            return Err("standalone settings are invalid in Kubernetes".into());
-        }
         // Compose mounts owned directories directly. Kubernetes mounts their parents.
         let volume = |root: &str| {
             let path = PathBuf::from(root);
@@ -192,8 +173,7 @@ impl Config {
             }
             .parse()
             .unwrap(),
-            guided_mailbox: Some(mail.clone()),
-            dashboard_token_file: Some(dashboard.token_file.clone()),
+            guided_mailbox: mail.clone(),
             mailbox_owner: "personal".into(),
             reference_key_file: keys.join("reference-key"),
             bridge: BridgeConfig {
@@ -238,7 +218,6 @@ impl Config {
                 key_file: keys.join("index-key"),
                 database_file: volume("/var/lib/proton-mcp/index").join("search.db"),
                 status_file: volume("/run/index-status").join("status.json"),
-                enabled: settings.index.enabled,
                 rebuild_generation: settings.index.rebuild_generation,
                 max_database_bytes: settings
                     .index
@@ -277,38 +256,7 @@ impl Config {
         if let Some(ratio) = t.sample_ratio {
             config.observability.traces.sample_ratio = ratio;
         }
-        let mut telemetry_secrets = PathBuf::from("/run/telemetry-secrets");
-        if let Some(s) = settings.standalone {
-            if d.route != "direct" {
-                return Err("standalone operation requires the direct route".into());
-            }
-            if !s.state_directory.is_absolute() {
-                return Err("standalone.state_directory must be absolute".into());
-            }
-            config.guided_mailbox = None;
-            config.dashboard_token_file = None;
-            config.listen_addr = s.listen_addr;
-            config.bridge = s.bridge;
-            config.reference_key_file = s.state_directory.join("keys/reference-key");
-            config.static_token.as_mut().unwrap().token_file =
-                s.state_directory.join("keys/mcp-token");
-            config.index.database_file = s.state_directory.join("index/search.db");
-            config.index.key_file = s.state_directory.join("keys/index-key");
-            config.index.status_file = s.state_directory.join("index-status/status.json");
-            config.state_directory = s.state_directory.join("state");
-            if let Some(address) = s.smtp_address {
-                config.write.smtp_address = address;
-            }
-            if let Some(sender) = s.sender {
-                config.write.sender = sender;
-            }
-            config.dashboard.listen_addr = "127.0.0.1:8766".parse().unwrap();
-            config.observability.metrics = observability::MetricsConfig {
-                enabled: config.observability.metrics.enabled,
-                ..observability::MetricsConfig::default()
-            };
-            telemetry_secrets = d.telemetry_secrets_directory.clone();
-        }
+        let telemetry_secrets = PathBuf::from("/run/telemetry-secrets");
         if t.bearer_token {
             config.observability.traces.bearer_token_file =
                 Some(telemetry_secrets.join("bearer-token"));

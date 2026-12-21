@@ -1,6 +1,6 @@
 //! Index integration owns live validation; SQLite never authorizes mailbox access.
 use super::*;
-use crate::index::{Document, Index};
+use crate::index::{Document, Index, Search};
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
@@ -85,9 +85,7 @@ impl MailAdapter {
             .await;
     }
     async fn run_indexer_inner(self, shutdown: CancellationToken) {
-        let Some(index) = self.index.clone() else {
-            return;
-        };
+        let index = self.index.clone();
         loop {
             let mut operation = obs::Operation::new("index_cycle");
             let cycle = tokio::select! {
@@ -230,33 +228,44 @@ impl MailAdapter {
         low: u32,
         high: u32,
     ) -> Result<Vec<u32>, MailError> {
-        let (uids, known) = self
+        // Capture folder membership and INTERNALDATE independently of MIME.
+        // A malformed body must not hide an otherwise browsable message.
+        let (dates, known) = self
             .index_read(async {
-                let uids = self
+                let dates = self
                     .bounded(async {
                         let mut session = self.connect().await?;
                         check_generation(&mut session, folder, generation).await?;
-                        let mut uids: Vec<_> = session
-                            .uid_search(format!("UID {low}:{high}"))
-                            .await
-                            .map_err(unavailable)?
-                            .into_iter()
-                            .filter(|u| *u >= low && *u <= high)
-                            .collect();
-                        uids.sort_unstable_by(|a, b| b.cmp(a));
-                        Ok(uids)
+                        let mut dates = BTreeMap::new();
+                        for entry in
+                            fetch(&mut session, &format!("{low}:{high}"), "(UID INTERNALDATE)")
+                                .await
+                                .map_err(unavailable)?
+                        {
+                            let uid = entry
+                                .uid
+                                .filter(|uid| (low..=high).contains(uid))
+                                .ok_or(MailError::Unavailable)?;
+                            if dates
+                                .insert(uid, entry.internal_date().map(|d| d.timestamp()))
+                                .is_some()
+                            {
+                                return Err(MailError::Unavailable);
+                            }
+                        }
+                        Ok(dates)
                     })
                     .await?;
                 let known = index
                     .known(folder.to_owned(), generation, low, high)
                     .await?;
-                Ok((uids, known))
+                Ok((dates, known))
             })
             .await?;
         let known: std::collections::HashSet<_> = known.into_iter().collect();
         let mut failures = ExtractionFailures::default();
         let mut consecutive_failures = 0;
-        for uid in &uids {
+        for (uid, &received_at) in dates.iter().rev() {
             if known.contains(uid) {
                 continue;
             }
@@ -265,7 +274,7 @@ impl MailAdapter {
                 .index_read(async {
                     // A write may have invalidated this folder since enumeration.
                     index.fresh_boundary(folder.to_owned(), generation).await?;
-                    self.index_document(folder, generation, *uid, index, &mut reason)
+                    self.index_document(folder, generation, *uid, received_at, index, &mut reason)
                         .await
                 })
                 .await;
@@ -288,7 +297,7 @@ impl MailAdapter {
                     return Err(error);
                 }
                 Err(error) => {
-                    self.index_read(index.failed(folder.to_owned(), generation, *uid))
+                    self.index_read(index.failed(folder.to_owned(), generation, *uid, received_at))
                         .await?;
                     failures.record(if error == MailError::MessageNotFound {
                         "message_missing"
@@ -309,13 +318,14 @@ impl MailAdapter {
             }
             tokio::task::yield_now().await;
         }
-        Ok(uids)
+        Ok(dates.into_keys().collect())
     }
     async fn index_document(
         &self,
         folder: &str,
         generation: u32,
         uid: u32,
+        received_at: Option<i64>,
         index: &Index,
         reason: &mut ExtractionReason,
     ) -> Result<Document, MailError> {
@@ -394,6 +404,7 @@ impl MailAdapter {
                 crate::index::truncate(&mut body, index.config.output_bytes);
             }
             Ok(Document {
+                received_at,
                 uid,
                 subject: envelope.subject.unwrap_or_default(),
                 sender: envelope.sender.unwrap_or_default(),
@@ -405,19 +416,25 @@ impl MailAdapter {
         .await
     }
 
-    pub(super) async fn search_index(&self, input: SearchInput) -> Result<SearchResult, MailError> {
+    pub async fn search(&self, input: SearchInput) -> Result<SearchResult, MailError> {
         // Keep the large IMAP future out of each enclosing HTTP dispatch frame.
         self.index_read(Box::pin(self.search_index_locked(input)))
             .await
     }
 
     async fn search_index_locked(&self, input: SearchInput) -> Result<SearchResult, MailError> {
-        let index = self.index.as_ref().ok_or(MailError::IndexUnavailable)?;
+        let index = &self.index;
         let folder = self.references.folder(input.folder_ref.as_deref())?;
-        let (filters, _, limit) = search_filters_configured(&input, &self.limits.settings)?;
-        let query = input.query.as_ref().ok_or(MailError::InvalidArguments)?;
+        let (filters, limit) = search_filters_configured(&input, &self.limits.settings)?;
+        let query = input.query;
+        let sort = match (input.sort, query.is_some()) {
+            (Some(SearchSort::Relevance), false) => return Err(MailError::InvalidArguments),
+            (Some(sort), _) => sort,
+            (None, true) => SearchSort::Relevance,
+            (None, false) => SearchSort::ReceivedDesc,
+        };
         let digest = STANDARD_NO_PAD.encode(Sha256::digest(
-            serde_json::to_vec(&(query, &filters)).map_err(unavailable)?,
+            serde_json::to_vec(&(&query, &filters, sort)).map_err(unavailable)?,
         ));
         let previous = match input
             .cursor
@@ -431,12 +448,12 @@ impl MailAdapter {
                 filter,
                 nonce,
                 session,
-                offset,
+                position,
             }) if *f == folder && filter == digest => {
                 if nonce != index.cursor_nonce() {
                     return Err(MailError::CursorExpired);
                 }
-                Some((generation, session, offset))
+                Some((generation, session, position))
             }
             None => None,
             _ => return Err(MailError::InvalidReference),
@@ -449,27 +466,34 @@ impl MailAdapter {
                 .uid_validity
                 .filter(|g| *g > 0)
                 .ok_or(MailError::Unavailable)?;
-            let (id, mut offset) = match previous {
-                Some((g, id, offset)) if g == generation => (id, offset),
-                Some(_) => return Err(MailError::StaleReference),
-                None => (
-                    index
-                        .snapshot(folder.clone(), generation, digest.clone(), query.clone())
-                        .await?,
-                    0,
-                ),
+            let search = Search {
+                folder: folder.clone(),
+                generation,
+                filter: digest.clone(),
+                query,
+                sort,
+                upper_uid: mailbox
+                    .uid_next
+                    .filter(|n| *n > 0)
+                    .ok_or(MailError::Unavailable)?
+                    - 1,
+                exists: mailbox.exists,
             };
-            let snapshot = index
-                .page(
-                    id,
-                    folder.clone(),
-                    generation,
-                    digest.clone(),
-                    offset,
-                    limit,
-                )
-                .await?;
+            let (id, position) = match previous {
+                Some((g, id, position)) if g == generation => (id, Some(position)),
+                Some(_) => return Err(MailError::StaleReference),
+                None => (index.snapshot(&search).await?, None),
+            };
+            // A sparse structured filter can inspect more UIDs without loading
+            // more headers or extracting more FTS snippets than the page limit.
+            let count = if search.query.is_none() {
+                self.limits.settings.scan_range as usize
+            } else {
+                limit
+            };
+            let snapshot = index.page(&search, id, position, count).await?;
             let mut messages = Vec::new();
+            let mut consumed = 0;
             if !snapshot.items.is_empty() {
                 let set = snapshot
                     .items
@@ -481,58 +505,80 @@ impl MailAdapter {
                     .uid_search(format!("CHARSET UTF-8 UID {set} {filters}"))
                     .await
                     .map_err(unavailable)?;
+                let selected: Vec<_> = snapshot
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| live.contains(&c.uid))
+                    .take(limit)
+                    .collect();
+                consumed = if selected.len() == limit {
+                    selected[limit - 1].0 + 1
+                } else {
+                    snapshot.items.len()
+                };
                 let header_bytes = self.limits.settings.header_bytes;
-                // Fixed candidate window bounds work even when deletions or filters remove every match.
-                for candidate in &snapshot.items {
-                    offset += 1;
-                    if !live.contains(&candidate.uid) {
-                        continue;
-                    }
-                    let entry = match fetch_one(
-                        &mut session,
-                        candidate.uid,
-                        &format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)"),
-                    )
-                    .await
+                let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
+                for batch in selected.chunks(self.limits.settings.fetch_batch) {
+                    let set = batch
+                        .iter()
+                        .map(|(_, c)| c.uid.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let mut fetched = BTreeMap::new();
+                    for entry in fetch(&mut session, &set, &query)
+                        .await
+                        .map_err(unavailable)?
                     {
-                        Err(MailError::MessageNotFound) => continue,
-                        result => result?,
-                    };
-                    let headers = entry.header().ok_or(MailError::Unavailable)?;
-                    if headers.len() > header_bytes {
-                        return Err(MailError::Unavailable);
+                        let uid = entry.uid.ok_or(MailError::Unavailable)?;
+                        if !batch.iter().any(|(_, c)| c.uid == uid)
+                            || fetched.insert(uid, entry).is_some()
+                        {
+                            return Err(MailError::Unavailable);
+                        }
                     }
-                    let envelope = mime::envelope(headers);
-                    messages.push(SearchMessage {
-                        message_ref: self.references.sign(Reference::Message {
-                            folder: folder.clone(),
-                            generation,
-                            uid: candidate.uid,
-                        }),
-                        sender: envelope.sender,
-                        subject: envelope.subject,
-                        received_at: entry.internal_date().map(|d| d.to_rfc3339()),
-                        snippet: Some(candidate.snippet.clone()),
-                    });
+                    // IMAP can return a different order or lose a UID after SEARCH.
+                    for (_, candidate) in batch {
+                        let Some(entry) = fetched.remove(&candidate.uid) else {
+                            continue;
+                        };
+                        let headers = entry.header().ok_or(MailError::Unavailable)?;
+                        if headers.len() > header_bytes {
+                            return Err(MailError::Unavailable);
+                        }
+                        let envelope = mime::envelope(headers);
+                        messages.push(SearchMessage {
+                            message_ref: self.references.sign(Reference::Message {
+                                folder: folder.clone(),
+                                generation,
+                                uid: candidate.uid,
+                            }),
+                            sender: envelope.sender,
+                            subject: envelope.subject,
+                            received_at: entry.internal_date().map(|d| d.to_rfc3339()),
+                            snippet: candidate.snippet.clone(),
+                        });
+                    }
                 }
             }
-            if offset >= snapshot.total {
-                index.close_snapshot(id).await?;
-            }
-            let next_cursor = (offset < snapshot.total).then(|| {
-                self.references.sign(Reference::IndexCursor {
+            let next_cursor = if snapshot.more || consumed < snapshot.items.len() {
+                Some(self.references.sign(Reference::IndexCursor {
                     folder,
                     generation,
                     filter: digest,
                     nonce: index.cursor_nonce().to_owned(),
-                    session: snapshot.id,
-                    offset,
-                })
-            });
+                    session: id,
+                    position: snapshot.items[consumed - 1].position,
+                }))
+            } else {
+                index.close_snapshot(id).await?;
+                None
+            };
             Ok(SearchResult {
+                sort,
                 messages,
                 next_cursor,
-                index: Some(snapshot.coverage),
+                index: snapshot.coverage,
             })
         })
         .await

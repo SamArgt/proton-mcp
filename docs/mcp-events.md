@@ -12,7 +12,7 @@
    ```
 
 2. Allow the MCP process to make outbound HTTPS connections to callback destinations. The tunnel handles incoming MCP requests separately. No new listener or public dashboard is needed.
-3. [Connect ChatGPT](codex-plugin.md#connect-chatgpt) through a Secure MCP Tunnel with static-token injection or OAuth, or through public HTTPS with OAuth. Other compatible clients can present a bearer token directly over HTTPS. Event support defaults off. Enabling it with server auth mode `none` or standalone mode fails startup.
+3. [Connect ChatGPT](codex-plugin.md#connect-chatgpt) through a Secure MCP Tunnel with static-token injection or OAuth, or through public HTTPS with OAuth. Other compatible clients can present a bearer token directly over HTTPS. Event support defaults off. Enabling it with server auth mode `none` fails startup.
 4. Refresh the custom MCP plugin in ChatGPT and check for `mail.received` alongside the tools. Workspace policy must allow event-triggered tasks. Installing the optional Codex skills alone does not connect a dot.
 5. Ask your dot to monitor mail. Ask it to confirm the filters it saved. To stop, tell it to stop monitoring that folder or rule.
 
@@ -30,7 +30,7 @@ The existing authenticated Streamable HTTP endpoint advertises `capabilities.eve
 | `events/subscribe` | Creates or renews a verified subscription. The client supplies the callback URL and signing secret. |
 | `events/unsubscribe` | Stops the matching subscription using its name, arguments and callback URL. Repeating the request succeeds. |
 
-All filters are optional and combine with AND. They use [live search](mail-tools.md) semantics.
+All filters are optional and combine with AND. They use the [structured search filters](mail-tools.md) directly against Bridge.
 
 | Argument | Meaning |
 |---|---|

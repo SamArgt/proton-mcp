@@ -56,7 +56,6 @@ async fn mail_stack() {
     .unwrap();
     let index = Index::open(
         IndexConfig {
-            enabled: true,
             // Stalwart 0.15 omits 1.MIME for single-part messages. Exercise
             // partial coverage across the three adjacent draft fixtures.
             max_consecutive_failures: 8,
@@ -90,9 +89,9 @@ async fn mail_stack() {
             },
             owner.clone(),
             vec![42; 32],
+            index.clone(),
         )
         .unwrap()
-        .with_index(index.clone())
         .with_writes(
             WriteConfig {
                 permissions,

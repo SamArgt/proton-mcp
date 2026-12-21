@@ -29,16 +29,15 @@ fn synthetic_service_process() {
     let mut config: proton_mcp::config::Config =
         toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
     config.listen_addr = fixture["listen_addr"].as_str().unwrap().parse().unwrap();
-    config.guided_mailbox = fixture["guided_mailbox"].as_str().map(Into::into);
-    config.dashboard_token_file = None;
+    config.guided_mailbox = fixture["guided_mailbox"].as_str().unwrap().into();
     config.reference_key_file = fixture["reference_key_file"].as_str().unwrap().into();
     if fixture["events_enabled"] == true {
         config.events_enabled = true;
         config.state_directory = config.reference_key_file.with_file_name("state");
     }
-    if fixture["index"]["enabled"] == true {
+    {
         let root = config.reference_key_file.parent().unwrap();
-        config.index.enabled = true;
+        config.dashboard.token_file = root.join("token-copy");
         config.index.max_consecutive_failures = 7;
         config.mail.deadline_seconds = 1;
         config.index.database_file = root.join("index.db");
@@ -46,15 +45,6 @@ fn synthetic_service_process() {
         config.index.status_file = root.join("status.json");
     }
     config.static_token.as_mut().unwrap().token_file = fixture["static_token"]["token_file"]
-        .as_str()
-        .unwrap()
-        .into();
-    config.bridge.address = fixture["bridge"]["address"].as_str().unwrap().into();
-    config.bridge.certificate_file = fixture["bridge"]["certificate_file"]
-        .as_str()
-        .unwrap()
-        .into();
-    config.bridge.credential_file = fixture["bridge"]["credential_file"]
         .as_str()
         .unwrap()
         .into();
@@ -130,20 +120,11 @@ impl Process {
         let dir = tempfile::tempdir().unwrap();
         let port = port();
         let metrics = crate::port();
-        let mut config = json!({"index": {}, "static_token": {}, "bridge": {},
+        let mut config = json!({"static_token": {},
             "observability": {"metrics": {}, "traces": {}}});
         config["listen_addr"] = format!("127.0.0.1:{port}").into();
         config["allowed_hosts"] = Value::Array(vec!["localhost".into(), "127.0.0.1".into()]);
-        config
-            .as_object_mut()
-            .unwrap()
-            .remove("dashboard_token_file");
-        if waiting {
-            config["guided_mailbox"] = dir.path().join("mailbox").to_str().unwrap().into();
-        } else {
-            config.as_object_mut().unwrap().remove("guided_mailbox");
-        }
-        config["index"]["enabled"] = false.into();
+        config["guided_mailbox"] = dir.path().join("mailbox").to_str().unwrap().into();
         for (field, filename, data) in [
             ("reference_key_file", "key", vec![7; 32]),
             ("unused", "token", SECRET.as_bytes().to_vec()),
@@ -162,10 +143,24 @@ impl Process {
             format!("username = '{SECRET}'\npassword = '{SECRET}'\n"),
         )
         .unwrap();
-        config["bridge"]["address"] = format!("127.0.0.1:{bridge}").into();
-        config["bridge"]["certificate_file"] = dir.path().join("cert.pem").to_str().unwrap().into();
-        config["bridge"]["credential_file"] =
-            dir.path().join("credential.toml").to_str().unwrap().into();
+        if !waiting {
+            let root = dir.path().join("mailbox");
+            let generation = root.join("mail-test");
+            std::fs::create_dir_all(&generation).unwrap();
+            for file in ["cert.pem", "credential.toml"] {
+                std::fs::copy(dir.path().join(file), generation.join(file)).unwrap();
+            }
+            std::fs::write(
+                generation.join("mailbox.json"),
+                json!({
+                    "port":bridge, "smtp_port":1025, "sender":"test@example.invalid",
+                    "owner_hash":"a".repeat(64)
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink("mail-test", root.join("current")).unwrap();
+        }
         config["observability"]["metrics"]["enabled"] = true.into();
         config["observability"]["metrics"]["mcp_listen_addr"] =
             format!("127.0.0.1:{metrics}").into();
@@ -219,7 +214,8 @@ impl Process {
             {
                 let body = response.text().await.unwrap();
                 if body.contains("state=\"serving\"} 1")
-                    || body.contains("state=\"waiting_for_mailbox\"} 1")
+                    || (!self.dir.path().join("mailbox/current").exists()
+                        && body.contains("state=\"waiting_for_mailbox\"} 1"))
                 {
                     return;
                 }
@@ -271,7 +267,9 @@ impl Process {
     }
 }
 
-async fn bridge() -> (
+async fn bridge(
+    failures: bool,
+) -> (
     String,
     u16,
     tokio::task::JoinHandle<()>,
@@ -326,12 +324,17 @@ async fn bridge() -> (
                     let tag = line.split_whitespace().next().unwrap();
                     let response = if line.contains(" LIST ") {
                         format!("* LIST () \"/\" \"{SECRET}\"\r\n{tag} OK LIST\r\n")
+                    } else if line.contains(" EXAMINE ") && !failures {
+                        format!(
+                            "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] generation\r\n* OK [UIDNEXT 1] next\r\n{tag} OK done\r\n"
+                        )
                     } else if line.contains(" EXAMINE ") {
                         format!(
                             "* 7 EXISTS\r\n* OK [UIDVALIDITY 7] generation\r\n* OK [UIDNEXT 8] next\r\n{tag} OK done\r\n"
                         )
-                    } else if line.contains(" UID SEARCH ") {
-                        format!("* SEARCH 1 2 3 4 5 6 7\r\n{tag} OK done\r\n")
+                    } else if line.contains(" UID FETCH 1:7 (UID INTERNALDATE)") {
+                        let dates = (1..=7).map(|uid|format!("* {uid} FETCH (UID {uid} INTERNALDATE \"30-Nov-2026 09:15:00 +0000\")\r\n")).collect::<String>();
+                        format!("{dates}{tag} OK done\r\n")
                     } else if line.contains(" UID FETCH ") {
                         // Exercise wire and parser errors carrying private data, a
                         // timeout, two missing structures and a missing body.
@@ -388,26 +391,8 @@ async fn bridge() -> (
 
 #[tokio::test]
 async fn index_failures_are_aggregated_and_private_even_when_a_batch_stops_early() {
-    let (pem, bridge_port, peer, _) = bridge().await;
-    let mut process = Process::configured(&pem, bridge_port, port(), true, 128, |config, dir| {
-        config["index"]["enabled"] = true.into();
-        let root = dir.join("mailbox");
-        let generation = root.join("mail-test");
-        std::fs::create_dir_all(&generation).unwrap();
-        for file in ["cert.pem", "credential.toml"] {
-            std::fs::copy(dir.join(file), generation.join(file)).unwrap();
-        }
-        std::fs::write(
-            generation.join("mailbox.json"),
-            json!({
-                "port":bridge_port, "smtp_port":1025, "sender":"test@example.invalid",
-                "owner_hash":"a".repeat(64)
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::os::unix::fs::symlink("mail-test", root.join("current")).unwrap();
-    });
+    let (pem, bridge_port, peer, _) = bridge(true).await;
+    let mut process = Process::start(&pem, bridge_port, port(), false, 128);
     process.ready().await;
     let metrics = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -488,7 +473,7 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
         .await
         .unwrap();
     });
-    let (pem, bridge_port, peer, connections) = bridge().await;
+    let (pem, bridge_port, peer, connections) = bridge(false).await;
     let mut process = Process::configured(
         &pem,
         bridge_port,
@@ -504,18 +489,20 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
     // probes and rejected requests must leave the IMAP connection count unchanged.
     let ready_url = format!("http://127.0.0.1:{}/readyz", process.port);
     tokio::time::timeout(Duration::from_secs(3), async {
-        while !process
-            .metrics()
-            .await
-            .contains("state=\"mailbox_ready\"} 1")
-        {
+        loop {
+            let metrics = process.metrics().await;
+            if metrics.contains("state=\"mailbox_ready\"} 1")
+                && metrics.contains("operation=\"index_cycle\"")
+            {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
     let baseline = connections.load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(baseline, 1);
+    assert_eq!(baseline, 3); // Readiness LIST, index LIST and EXAMINE.
     for _ in 0..3 {
         assert_eq!(reqwest::get(&ready_url).await.unwrap().status(), 200);
     }
@@ -622,7 +609,7 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
         .collect();
     let tool = spans
         .iter()
-        .find(|s| s.name == "mail_list_folders")
+        .find(|s| s.name == "mail_list_folders" && s.trace_id == (1..=16).collect::<Vec<u8>>())
         .expect("tool span exported");
     assert_eq!(tool.trace_id, (1..=16).collect::<Vec<u8>>());
     assert!(
@@ -641,7 +628,7 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_before_activation_and_collector_outage_are_bounded() {
-    let (pem, bridge_port, peer, _) = bridge().await;
+    let (pem, bridge_port, peer, _) = bridge(false).await;
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let collector_port = socket.local_addr().unwrap().port();
     let receiver = tokio::spawn(async move {
@@ -758,7 +745,7 @@ async fn authenticated_export_requires_trusted_tls_and_uses_only_configured_cred
     });
     for trusted in [false, true] {
         let before = received.load(Ordering::SeqCst);
-        let mut process = Process::configured(&pem, 1143, port, false, 2048, |config, dir| {
+        let mut process = Process::configured(&pem, 9, port, false, 2048, |config, dir| {
             let t = &mut config["observability"]["traces"];
             t["endpoint"] = format!("https://127.0.0.1:{port}/v1/traces").into();
             std::fs::write(dir.join("collector-token"), TOKEN).unwrap();

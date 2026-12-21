@@ -26,7 +26,6 @@ resource = "https://proton.example.com/mcp"
 # metadata_url = "https://proton.example.com/.well-known/oauth-protected-resource/mcp"
 
 [index]
-enabled = false
 max_database_bytes = 1073741824 # Main database budget; allow extra journal space.
 rebuild_generation = 0 # Maintenance: increment to rebuild, never decrease.
 

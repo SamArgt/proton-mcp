@@ -14,13 +14,13 @@ Acquire a permit from a shared Tokio semaphore, connect to Bridge at a configure
 |---|---|---|
 | List folders | `LIST` and filter nonselectable entries. | Folder names and flags. |
 | [Monitor arrivals](mcp-events.md) | `EXAMINE`, bounded UID searches and shared `BODY.PEEK` header fetches for active filters. | UIDVALIDITY, UIDNEXT, matched headers and internal dates. |
-| Search without `query` | Open the folder with `EXAMINE`, read UIDVALIDITY, and issue UID searches over bounded UID ranges with encoded filter values. Fetch matching envelopes in batches. | Headers and internal dates for the returned page. |
+| Search without `query` | Read a bounded date-ordered window from the encrypted index. Use `EXAMINE` and `UID SEARCH` to validate generation, existence and filters, then fetch matching headers in batches. | Headers and internal dates for the returned page. |
 | Search with `query` | Take candidates from the encrypted index snapshot. Use `EXAMINE` and UID searches to check the folder generation, existence and structured filters, then fetch matching headers. | Live headers and internal dates for the returned page; bounded body previews come from the index. |
 | Read | `EXAMINE`, verify the message reference, inspect `BODYSTRUCTURE`, choose the appropriate text part and issue bounded `UID FETCH` with `BODY.PEEK`. | Envelope, MIME headers and selected text bytes. |
 | List attachments | Verify the message reference in the same folder and inspect `BODYSTRUCTURE`. Fetch individual MIME headers with `BODY.PEEK` if needed to resolve a filename. | MIME part paths, content types, names and transfer sizes. |
 | Get/read attachment or read resource | Authenticate a part reference, `EXAMINE`, validate UIDVALIDITY and the current `BODYSTRUCTURE`, then fetch only that part's MIME headers and bounded body with `UID FETCH BODY.PEEK`. | One attachment's transfer bytes, decoded original file and optional preview. |
 
-Prefer the plain-text part of a multipart alternative. For HTML-only mail, extract readable text without loading external content. Enforce limits on fetched and decoded bytes and set `truncated` when the returned text is partial. An attachment's metadata should never require a full-message fetch. `EXAMINE` and `BODY.PEEK` preserve the unread flag. [IMAP specification](https://www.rfc-editor.org/rfc/rfc9051.html)
+Prefer the plain-text part of a multipart alternative. For HTML-only mail, extract readable text without loading external content. Before truncating read or index output, collapse runs of at least eight invisible padding characters separated only by whitespace. Preserve ordinary whitespace, isolated joiners and plain text. This does not change draft content, attachments or transfer limits. Enforce limits on fetched and decoded bytes and set `truncated` when the returned text is partial. An attachment's metadata should never require a full-message fetch. `EXAMINE` and `BODY.PEEK` preserve the unread flag. [IMAP specification](https://www.rfc-editor.org/rfc/rfc9051.html)
 
 ## Bridge BODYSTRUCTURE compatibility
 
@@ -32,7 +32,7 @@ When a response cannot be parsed or lacks a usable structure, extraction fails. 
 
 Each call has a 30-second deadline covering the permit wait and all network work, with at most four concurrent IMAP sessions. Each session accepts at most 4 MiB of cumulative response bytes. Before passing plaintext to the IMAP parser, the wire guard rejects protocol lines above 64 KiB, nesting beyond 64 levels and declared literals exceeding the remaining transfer budget. MIME traversal has its own stricter limits below. Headers are fetched with a 64 KiB cap, the selected text part with a 256 KiB transfer cap, and decoded output is limited to 64 KiB. A partial text result sets `truncated`; backend responses that exceed structural or wire budgets return `mail_unavailable`.
 
-The default folder-listing limit is 4,096 folders. MIME traversal defaults to at most 128 leaf parts and 32 levels. Search without `query` scans at most eight UID ranges of 512 UIDs per call by default, so sparse searches can return an empty page with a continuation. These operational limits are application-owned defaults in `MailLimits`; the internal `IndexConfig` supplies separate query, snapshot, background extraction and synchronization budgets. Neither exposes these bounds as TOML options.
+The default folder-listing limit is 4,096 folders. MIME traversal defaults to at most 128 leaf parts and 32 levels. Search without `query` validates up to 512 indexed UIDs per call. Text searches validate up to the requested page size. Header fetches use batches of up to ten. Sparse filters can return empty pages with a continuation. These operational limits are application-owned defaults in `MailLimits`; the internal `IndexConfig` supplies separate query, snapshot, background extraction and synchronization budgets. Neither exposes these bounds as TOML options.
 
 Folder names returned by `LIST` are decoded from IMAP modified UTF-7 for display; references retain the original wire name. MIME text uses the declared charset and transfer encoding; encoded headers and attachment parameter names are decoded through `mail-parser`. The reference key is a raw file of 32–4,096 bytes and is independent of every login credential.
 
@@ -44,7 +44,7 @@ PDF text extraction runs Poppler as a child process with fixed arguments, cleare
 
 Two folders may both contain UID 42. A resynchronized folder can also assign UID 42 to a different message. Authenticate a versioned message-reference payload covering the mailbox owner, folder identity, UIDVALIDITY and UID using the reference key. Include the reference type in the authenticated data so, for example, a cursor cannot be accepted as a message reference. Verify its authenticity and match its mailbox owner to the one resolved for the request before using any embedded identifiers. A part reference additionally binds the MIME part path.
 
-For a search without `query`, anchor the first page at the folder's upper UID boundary. Visit UID ranges in descending order. Sign the folder generation, owner, normalized filter digest and next unexamined UID boundary into the cursor. When a page fills partway through a range, resume below the last result returned so remaining matches in that range are retained. When a fully examined range exhausts the scan budget, resume below that range. New arrivals above the original boundary wait for a fresh search. Expunged messages can disappear between pages.
+Each search captures the upper UID from `EXAMINE`. A chronological browse also captures the largest indexed row ID and continues below the last examined received-time and UID pair. A text query snapshots the ranked UIDs and continues at a candidate offset. The adapter signs this position, the snapshot and instance identifiers, folder generation and a digest of the query, filters and effective sort. It restores index order even if Bridge returns headers out of order. Removed messages can disappear from results.
 
 ### What happens when a reference is reused
 
@@ -72,7 +72,7 @@ sequenceDiagram
 
 ## Indexed search
 
-The optional index worker reuses the same TLS, read-only IMAP and reference boundaries. It has a separate bounded extraction path so public `mail_read` output truncation does not silently define search coverage. Indexed search candidates are checked against the current Bridge folder generation, message existence and structured filters before returning references. Its cursors bind the owner, folder generation, query/filter digest, snapshot ID, offset and a random nonce generated whenever the index opens. An absent or different instance nonce returns `cursor_expired`, including when a rebuild or restore reuses a snapshot ID. Snapshots expire after the internal five-minute lifetime and on restart; they do not incorporate matches indexed after the first page. [Index lifecycle](search-index.md)
+The index worker reuses the same TLS, read-only IMAP and reference boundaries. It has a separate bounded extraction path so public `mail_read` output truncation does not silently define search coverage. Indexed search candidates are checked against the current Bridge folder generation, message existence and structured filters before returning references. Its cursors bind the owner, folder generation, query/filter/sort digest, snapshot ID, position and a random nonce generated whenever the index opens. An absent or different instance nonce returns `cursor_expired`, including when a rebuild or restore reuses a snapshot ID. Snapshots expire after the internal five-minute lifetime and on restart; they do not incorporate matches indexed after the first page. [Index lifecycle](search-index.md)
 
 ## Adapter checks
 
@@ -106,4 +106,4 @@ checkpoints or candidate snapshots. Every candidate is still checked live, so a
 removed UID cannot appear in results; new occurrences enter through the arrival
 scan, and bounded reconciliation removes cached rows for absent UIDs. Read-state
 changes retain cached text because searches check Seen live; star changes mark
-only the Starred view for reconciliation. Writes work without an index.
+only the Starred view for reconciliation. All writes share the active index.
