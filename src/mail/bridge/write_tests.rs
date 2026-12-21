@@ -895,17 +895,17 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
                 .await
                 .unwrap();
         }
-        let inbox = index
-            .page(
-                &crate::index::Search::test("INBOX", 7, "filter", "marker"),
-                snapshots[0],
-                None,
-                10,
-            )
-            .await
-            .unwrap();
+        let search = crate::index::Search::test("INBOX", 7, "filter", "marker");
+        let inbox = index.page(&search, snapshots[0], None, 10).await.unwrap();
         assert_eq!(inbox.coverage.indexed, 1);
-        assert_eq!(inbox.items[0].snippet.as_deref(), Some("marker"));
+        assert_eq!(
+            index
+                .snippets(&search, vec![inbox.items[0].uid])
+                .await
+                .unwrap()[0]
+                .as_deref(),
+            Some("marker")
+        );
         let star = index
             .page(
                 &crate::index::Search::test("Starred", 7, "filter", "marker"),

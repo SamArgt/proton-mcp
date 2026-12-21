@@ -470,7 +470,11 @@ impl MailAdapter {
                 .await?;
             result.previous_message_ref = Some(input.message_ref.clone());
             // The new copy must be readable before retiring the old one; never expunge.
-            if result.outcome == "partial" || result.message_ref == input.message_ref {
+            if result.outcome == "partial"
+                || self
+                    .references
+                    .same_message(&result.message_ref, &input.message_ref)?
+            {
                 result.outcome = "partial";
                 return Ok(result);
             }

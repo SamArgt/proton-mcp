@@ -56,29 +56,16 @@ async fn encrypted_reopens_preserve_content_checkpoints_and_search() {
     populated_database(&config).await;
     for _ in 0..2 {
         let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
-        let id = index
-            .snapshot(&crate::index::Search::test(
-                "INBOX",
-                7,
-                "query",
-                "CAFE insurance",
-            ))
-            .await
-            .unwrap();
-        let page = index
-            .page(
-                &crate::index::Search::test("INBOX", 7, "query", "CAFE insurance"),
-                id,
-                None,
-                20,
-            )
-            .await
-            .unwrap();
+        let search = crate::index::Search::test("INBOX", 7, "query", "CAFE insurance");
+        let id = index.snapshot(&search).await.unwrap();
+        let page = index.page(&search, id, None, 20).await.unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].uid, 900);
         assert!(
-            page.items[0]
-                .snippet
+            index
+                .snippets(&search, vec![page.items[0].uid])
+                .await
+                .unwrap()[0]
                 .as_deref()
                 .unwrap()
                 .contains("EncryptedSchemaMarker")

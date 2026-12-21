@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "proton",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Skills for searching, composing and organizing Proton Mail. Connect your Proton MCP server separately."
 }

@@ -16,14 +16,14 @@ independently authorized read/unread changes. Their complete inputs, outcomes,
 limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
 The six tools above and attachment resources remain side-effect free.
 
-A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Each search covers one folder. `limit` defaults to 20 and accepts 1 through 50. A continuation repeats the original folder, query, sort and filters.
+A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Each search covers one folder. `limit` defaults to 10 and accepts 1 through 50. A continuation repeats the original folder, query, sort and filters.
 
 | `sort` | When to use it |
 |---|---|
 | `received_desc` | Default without `query`. Newest IMAP internal date first, comparing instants across time zones. Missing dates come last. Equal dates use descending UID. Also valid with `query`. |
 | `relevance` | Default with `query`. Weighted full-text ranking favors subject matches. Ties use received time, then descending UID. Requires `query`. |
 
-Every search uses an encrypted index snapshot. The server validates candidates and structured filters against Bridge on each page. An empty page can have a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
+Every search uses an encrypted index snapshot. The server checks successive batches against live Bridge filters to fill the page. A [bounded scan](search-index.md#search-and-pagination) can return a short or empty page with a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
 
 Check `index.state`, `last_synced_at` and `pending` before relying on completeness. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
 

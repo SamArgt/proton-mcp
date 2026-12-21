@@ -49,7 +49,6 @@ struct Stored {
 #[derive(Debug)]
 pub(crate) struct Candidate {
     pub uid: u32,
-    pub snippet: Option<String>,
     pub position: Position,
 }
 
@@ -82,8 +81,52 @@ impl Index {
     ) -> Result<Snapshot, MailError> {
         let search = search.clone();
         let full = self.storage_full.clone();
-        self.run(move |db, c| search.load(db, c, id, position, count, full.load(Ordering::Relaxed)))
+        self.run(move |db, _| search.load(db, id, position, count, full.load(Ordering::Relaxed)))
             .await
+    }
+
+    // Compute excerpts only for the final page of live messages. Each UID
+    // keeps its slot even if the corresponding index row has disappeared.
+    pub(crate) async fn snippets(
+        &self,
+        search: &Search,
+        uids: Vec<u32>,
+    ) -> Result<Vec<Option<String>>, MailError> {
+        let terms = expression(
+            search.query.as_deref().ok_or(MailError::InvalidArguments)?,
+            &self.config,
+        )?;
+        let folder = search.folder.clone();
+        let generation = search.generation;
+        self.run(move |db, c| {
+            // An empty subquery must match no rows. FTS5 can treat a NULL
+            // scalar rowid constraint as an unrestricted text search.
+            let mut q = db
+                .prepare(
+                    "SELECT substr(snippet(documents_fts,3,'','','…',24),1,?)
+                     FROM documents_fts WHERE documents_fts MATCH ? AND rowid IN (
+                         SELECT id FROM documents
+                         WHERE folder=? AND generation=? AND uid=? AND failed=0
+                     )",
+                )
+                .map_err(sql_error)?;
+            uids.into_iter()
+                .map(|uid| {
+                    let mut snippet: Option<String> = q
+                        .query_row(
+                            params![c.snippet_bytes as i64, terms, folder, generation, uid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(sql_error)?;
+                    if let Some(text) = &mut snippet {
+                        truncate(text, c.snippet_bytes);
+                    }
+                    Ok(snippet)
+                })
+                .collect()
+        })
+        .await
     }
 }
 
@@ -200,7 +243,6 @@ impl Search {
     fn load(
         self,
         db: &Connection,
-        c: &IndexConfig,
         id: i64,
         position: Option<Position>,
         count: usize,
@@ -248,39 +290,16 @@ impl Search {
         }
         let mut items = Vec::new();
         let more = match (candidates, query) {
-            (Candidates::Matches(ids), Some(query)) => {
+            (Candidates::Matches(ids), Some(_)) => {
                 let Position::Offset(offset) = position.unwrap_or(Position::Offset(0)) else {
                     return Err(MailError::InvalidReference);
                 };
                 if offset > ids.len() {
                     return Err(MailError::InvalidReference);
                 }
-                let terms = expression(&query, c)?;
-                // FTS5 picks a matching body passage or the opening body text for header-only hits.
-                // Constrain the rowid lookup and transfer only the bounded excerpt.
-                let mut q = db
-                    .prepare(
-                        "SELECT substr(snippet(documents_fts,3,'','','…',24),1,?)
-                         FROM documents_fts WHERE documents_fts MATCH ? AND rowid=(
-                             SELECT id FROM documents
-                             WHERE folder=? AND generation=? AND uid=? AND failed=0
-                         )",
-                    )
-                    .map_err(sql_error)?;
                 for (n, &uid) in ids.iter().enumerate().skip(offset).take(count) {
-                    let mut snippet: Option<String> = q
-                        .query_row(
-                            params![c.snippet_bytes as i64, terms, folder, generation, uid],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(sql_error)?;
-                    if let Some(text) = &mut snippet {
-                        truncate(text, c.snippet_bytes);
-                    }
                     items.push(Candidate {
                         uid,
-                        snippet,
                         position: Position::Offset(n + 1),
                     });
                 }
@@ -314,7 +333,6 @@ impl Search {
                             let uid = r.get(0)?;
                             Ok(Candidate {
                                 uid,
-                                snippet: None,
                                 position: Position::Before(r.get(1)?, uid),
                             })
                         },
