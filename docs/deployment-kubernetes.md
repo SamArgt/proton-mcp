@@ -209,9 +209,9 @@ Bridge republishes mailbox settings after a restart. MCP regenerates the dashboa
 
 ### Rebuild the index
 
-For a compatible schema, leave the generation unchanged. MCP [rebuilds outdated content automatically](search-index.md#schema-and-rebuilds). Monitor dashboard coverage before relying on exhaustive search results.
+MCP [rebuilds outdated content automatically](search-index.md#schema-and-rebuilds). Monitor dashboard coverage before relying on exhaustive search results.
 
-Increment `[index].rebuild_generation` in `deploy/kubernetes/local/config.toml`, then apply and observe the rollout:
+To force a rebuild, increment `[index].rebuild_generation` in `deploy/kubernetes/local/config.toml`, then apply and observe the rollout:
 
 ```sh
 kubectl apply -k deploy/kubernetes/local

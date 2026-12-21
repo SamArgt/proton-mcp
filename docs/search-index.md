@@ -215,7 +215,7 @@ Check startup failures with `docker compose logs --tail 100 proton-mcp`. The aut
 
 `[index].rebuild_generation` is an operator-controlled unsigned integer, default `0`. Increment it in TOML to request one cache reset on the next start. It is independent of the schema version, which remains owned by the binary. Other configuration changes never implicitly reset the cache.
 
-MCP compares the requested generation with `search.db.generation` under the exclusive index lock. A missing marker means generation zero. An equal value reuses the cache; a higher value removes the derived database, SQLite sidecars and status, then initializes the current schema. A lower value rejects startup without changing the cache. Never decrease the generation.
+MCP compares the requested generation with `search.db.generation` under the exclusive index lock. A missing marker means generation zero. An equal value still allows automatic reindexing. A higher value removes the derived database, SQLite sidecars and status, then initializes the current schema. A lower value rejects startup without changing the cache. Never decrease the generation.
 
 The applied generation is atomically persisted and synced after successful database initialization, before background indexing starts. Interrupted initialization leaves the request pending; restarting during backfill retains progress. The marker is separate so an explicit increment works even when the database is corrupt or has an incompatible schema. A malformed/unreadable generation marker fails closed and must be restored separately. The existing encryption key must remain valid; a missing or malformed key is not repaired by incrementing the generation.
 
