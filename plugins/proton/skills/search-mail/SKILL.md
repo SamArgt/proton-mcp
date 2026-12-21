@@ -32,7 +32,15 @@ Disclose relevant gaps and avoid claiming completeness. Header-only entries can
 match sender, recipient and subject text but cannot match body text.
 Retry relevant dates, sender or subject without `query` to recover candidates
 from live headers. Start a fresh search after backfill.
-After a write, use its returned reference for immediate verification.
+After a write, inspect content with the returned message_ref if available. Bridge and
+the index can lag. Start a fresh search without a cursor to check Sent or
+Starred later. Never resend because a Sent search is empty.
+
+For invoices with files, try `{"subject":"invoice","has_attachments":true}`.
+Use `{"has_attachments":false}` for messages known to have no files.
+Both filters skip unknowns. Check `attachment_unknown_skipped` on each page
+and disclose gaps. To investigate, search again without the attachment filter
+and check unknowns with `mail_list_attachments`.
 
 Use the default `unread`, `starred` and `has_attachments` fields for triage.
 A null attachment hint means unknown. Check with `mail_list_attachments`

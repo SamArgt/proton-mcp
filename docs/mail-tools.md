@@ -5,7 +5,7 @@ These are the public inputs, outputs and error codes. All tools and attachment r
 | Tool | Input fields | Result fields |
 |---|---|---|
 | `mail_list_folders` | Empty object. | `folders[]` with `folder_ref`, `name`, `kind` and optional system `role` for each selectable folder. |
-| `mail_search` | Optional `query`, `sort`, `folder_ref` or `folder_role` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject`, `received_at`, `unread`, `starred` and `has_attachments`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
+| `mail_search` | Optional `query`, `sort`, `folder_ref` or `folder_role` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `has_attachments`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject`, `received_at`, `unread`, `starred` and `has_attachments`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
 | `mail_read` | Required `message_ref`; optional `draft` (false by default). | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. With `draft: true`, returns complete `content`, `revision`, `starred` and `message_ref` instead; unsupported drafts fail. |
 | `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. The filename is omitted when unavailable. Size is the IMAP-reported MIME body size in octets as transferred. |
 | `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
@@ -29,6 +29,8 @@ A search combines supplied filters with AND. `sender` and `subject` match case-i
 | `received_desc` | Default without `query`. Newest IMAP internal date first, comparing instants across time zones. Missing dates come last. Equal dates use descending UID. Also valid with `query`. |
 | `relevance` | Default with `query`. Weighted full-text ranking favors subject matches. Ties use received time, then descending UID. Requires `query`. |
 
+Set `has_attachments` to `true` for messages with files or `false` for messages known to have none. Omit it to include unknowns. Both filter values exclude unknowns. When this happens, `attachment_unknown_skipped` counts otherwise matching messages skipped **on that page**. Check every page before claiming completeness. To investigate gaps, start a fresh search without this filter and use `mail_list_attachments` for null hints.
+
 Every search uses an encrypted index snapshot. The server checks successive batches against live Bridge filters to fill the page. A [bounded scan](search-index.md#search-and-pagination) can return a short or empty page with a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
 
 For a verified individual match, report limitations only when relevant to the answer. For exhaustive requests, totals, reconciliation and negative answers, check `index.sync_state`, `last_synced_at`, `pending`, `failed`, `header_only` and `truncated`. Explain relevant gaps. A synchronized scan can have partial coverage. Retry suitable sender, subject or date filters without `query` to find candidates via live headers. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
@@ -47,10 +49,10 @@ Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The e
 
 ## Example lookup
 
-The MCP client can ask for one unread invoice in Inbox using the following `mail_search` arguments.
+The MCP client can ask for one unread invoice with an attachment in Inbox using the following `mail_search` arguments.
 
 ```json
-{"sender":"billing@example.org","subject":"invoice","unread":true,"limit":1}
+{"sender":"billing@example.org","subject":"invoice","unread":true,"has_attachments":true,"limit":1}
 ```
 
 A synthetic response is shown below. The strings beginning with `example-` stand in for generated opaque values.
@@ -78,7 +80,7 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 }
 ```
 
-Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. Search includes live unread and starred flags by default. The cached `has_attachments` value is `null` when unknown, including for messages indexed before schema version 4. Use `mail_list_attachments` to check those messages. A text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
+Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. Search includes live unread and starred flags by default. The cached `has_attachments` value is `null` when extraction failed or only headers were recovered. Use `mail_list_attachments` to check those messages. A text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
 
 ## Attachment reading and downloads
 

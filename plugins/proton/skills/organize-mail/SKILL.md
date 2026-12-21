@@ -23,6 +23,11 @@ only some changes completed; inspect the mailbox before proposing more writes.
 Never use raw IMAP, a Deleted flag, expunge or a different tool to bypass a
 server restriction.
 
+Use the returned message_ref with mail_read to inspect content immediately.
+For live flags, match that reference in a fresh search of the original folder.
+The live starred flag can change before Starred membership catches up.
+Check folder membership later with a fresh search without a cursor.
+
 Read/unread is an independent action. Only call mail_set_read_state when the
 user explicitly requests that state change for the selected message. Reading,
 summarizing, starring, filing or labeling does not imply it. The client must

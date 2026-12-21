@@ -21,6 +21,8 @@ const STRUCTURE: &str = "(((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \
 struct State {
     commands: Mutex<Vec<String>>,
     inbox_only: AtomicBool,
+    delayed_folder: Mutex<Option<&'static str>>,
+    visible: AtomicBool,
     generation: AtomicU32,
     rotate_after_structure: AtomicBool,
     next_uid: AtomicU32,
@@ -99,6 +101,8 @@ impl Fixture {
         let state = Arc::new(State {
             commands: Mutex::new(Vec::new()),
             inbox_only: AtomicBool::new(false),
+            delayed_folder: Mutex::default(),
+            visible: AtomicBool::new(false),
             generation: AtomicU32::new(7),
             rotate_after_structure: AtomicBool::new(false),
             next_uid: AtomicU32::new(43),
@@ -130,6 +134,26 @@ impl Fixture {
             task,
         }
     }
+    pub(super) async fn delayed_view(writer: &MailAdapter, folder: &'static str) -> Self {
+        let mut fixture = Self::new().await;
+        // The scripted write peer handles one submission. Use its index, queue
+        // and references with the multi-session read peer for reconciliation.
+        fixture.adapter.index = writer.index.clone();
+        fixture.adapter.refresh = writer.refresh.clone();
+        fixture.adapter.references = writer.references.clone();
+        fixture.adapter.write_gate = writer.write_gate.clone();
+        *fixture.state.delayed_folder.lock().unwrap() = Some(folder);
+        fixture.set_boundary(7, 2);
+        if folder == "Starred" {
+            fixture.state.unread_through.store(0, Ordering::SeqCst);
+        }
+        fixture
+    }
+
+    pub(super) fn publish_view(&self) {
+        self.state.visible.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn set_boundary(&self, generation: u32, next: u32) {
         self.state.generation.store(generation, Ordering::SeqCst);
         self.state.next_uid.store(next, Ordering::SeqCst);
@@ -183,6 +207,9 @@ impl Fixture {
             .2
     }
     async fn seed(&self, folder: &str, count: u32) {
+        self.seed_with_files(folder, count, &[]).await;
+    }
+    async fn seed_with_files(&self, folder: &str, count: u32, files: &[u32]) {
         let index = &self.adapter.index;
         index
             .prepare_folder(folder.into(), 7, count, count)
@@ -201,7 +228,7 @@ impl Fixture {
                         recipients: String::new(),
                         body: "Bonjour é".into(),
                         truncated: false,
-                        has_attachments: false,
+                        has_attachments: files.contains(&uid),
                     },
                 )
                 .await
@@ -234,6 +261,7 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         }
     }
     let _active = Active(state.clone());
+    let mut hidden = false;
     let mut stream = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -246,17 +274,32 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         if command.starts_with("LOGIN ") {
             // Authentication is only possible after the TLS handshake.
         } else if command.starts_with("LIST ") {
-            if state.inbox_only.load(Ordering::SeqCst) {
+            if let Some(folder) = *state.delayed_folder.lock().unwrap() {
+                output.push_str(&format!(
+                    "* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"{folder}\"\r\n"
+                ));
+            } else if state.inbox_only.load(Ordering::SeqCst) {
                 output.push_str("* LIST () \"/\" \"INBOX\"\r\n");
             } else {
                 output.push_str("* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Folders/Caf&AOk-\"\r\n");
             }
         } else if command.starts_with("EXAMINE ") {
+            hidden = state
+                .delayed_folder
+                .lock()
+                .unwrap()
+                .is_some_and(|folder| command.contains(folder))
+                && !state.visible.load(Ordering::SeqCst);
+            let next = if hidden {
+                1
+            } else {
+                state.next_uid.load(Ordering::SeqCst)
+            };
             output.push_str(&format!(
                 "* {} EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
-                state.next_uid.load(Ordering::SeqCst).saturating_sub(1),
+                next.saturating_sub(1),
                 state.generation.load(Ordering::SeqCst),
-                state.next_uid.load(Ordering::SeqCst)
+                next
             ));
         } else if command.starts_with("UID SEARCH ") {
             let range = command
@@ -274,7 +317,7 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 })
                 .collect();
             output.push_str("* SEARCH");
-            if !command.contains("no-match") {
+            if !hidden && !command.contains("no-match") {
                 let mut last = state.next_uid.load(Ordering::SeqCst).saturating_sub(1);
                 if command.contains("UNSEEN") {
                     last = last.min(state.unread_through.load(Ordering::SeqCst));
@@ -1002,6 +1045,93 @@ async fn html_padding_does_not_consume_read_or_index_budget_and_late_matches_get
 }
 
 #[tokio::test]
+async fn attachment_filter_skips_unknowns_and_binds_continuations() {
+    let mut fixture = Fixture::new().await;
+    fixture.set_boundary(7, 6);
+    fixture.seed_with_files("INBOX", 5, &[2, 4]).await;
+    fixture
+        .adapter
+        .index
+        .incomplete(
+            "INBOX".into(),
+            7,
+            5,
+            None,
+            Some(Envelope {
+                subject: Some("Facture".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let all = fixture
+        .adapter
+        .search(SearchInput::default())
+        .await
+        .unwrap();
+    assert_eq!(all.messages.len(), 5);
+    assert_eq!(all.messages[0].has_attachments, None);
+    assert_eq!(all.attachment_unknown_skipped, None);
+
+    fixture.adapter.limits.settings.search_rounds = 1;
+    for query in [None, Some("facture".into())] {
+        for (required, expected) in [(true, vec![4, 2]), (false, vec![3, 1])] {
+            let input = SearchInput {
+                query: query.clone(),
+                has_attachments: Some(required),
+                sort: Some(SearchSort::ReceivedDesc),
+                limit: Some(1),
+                ..Default::default()
+            };
+            let first = fixture.adapter.search(input.clone()).await.unwrap();
+            assert!(first.messages.is_empty());
+            assert_eq!(first.attachment_unknown_skipped, Some(1));
+            let mut cursor = first.next_cursor;
+            assert!(cursor.is_some());
+            for changed in [None, Some(!required)] {
+                assert!(matches!(
+                    fixture
+                        .adapter
+                        .search(SearchInput {
+                            cursor: cursor.clone(),
+                            has_attachments: changed,
+                            ..input.clone()
+                        })
+                        .await,
+                    Err(MailError::InvalidReference)
+                ));
+            }
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let page = fixture
+                    .adapter
+                    .search(SearchInput {
+                        cursor: Some(cursor.take().unwrap()),
+                        ..input.clone()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page.attachment_unknown_skipped, None);
+                for hit in page.messages {
+                    assert_eq!(hit.has_attachments, Some(required));
+                    seen.push(fixture.uid(&hit));
+                }
+                cursor = page.next_cursor;
+            }
+            assert!(cursor.is_none());
+            assert_eq!(seen, expected);
+        }
+    }
+    assert!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|cmd| cmd.starts_with("UID FETCH"))
+            .all(|cmd| cmd.contains("BODY.PEEK[HEADER]") && !cmd.contains("BODYSTRUCTURE"))
+    );
+}
+
+#[tokio::test]
 async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
     let mut fixture = Fixture::new().await;
     fixture.state.next_uid.store(5, Ordering::SeqCst);
@@ -1095,6 +1225,64 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
             && !c.contains("STORE")
             && !c.contains("BODY.PEEK[2]"))
     );
+}
+
+#[tokio::test]
+async fn attachment_hints_match_live_listings_after_automatic_and_manual_rebuilds() {
+    for attached in [true, false] {
+        let mut fixture = Fixture::new().await;
+        fixture.state.inbox_only.store(true, Ordering::SeqCst);
+        fixture.set_boundary(7, 2);
+        if !attached {
+            *fixture.state.html.lock().unwrap() = Some("<p>Plain message</p>".into());
+        }
+        let adapter = &mut fixture.adapter;
+        let original = adapter.index.clone();
+        let mut config = crate::index::IndexConfig {
+            database_file: fixture._dir.path().join("rebuild.db"),
+            key_file: fixture._dir.path().join("rebuild.key"),
+            status_file: fixture._dir.path().join("rebuild.json"),
+            ..Default::default()
+        };
+        for stage in ["fresh", "automatic", "manual"] {
+            if stage == "automatic" {
+                adapter.index.simulate_old_content().await;
+            }
+            adapter.index = original.clone();
+            if stage == "manual" {
+                config.rebuild_generation += 1;
+            }
+            adapter.index = crate::index::Index::open(config.clone(), "test-owner".into())
+                .await
+                .unwrap();
+            if stage != "fresh" {
+                assert!(matches!(
+                    adapter.search(SearchInput::default()).await,
+                    Err(MailError::IndexUnavailable)
+                ));
+            }
+            adapter.index_cycle(&adapter.index).await.unwrap();
+            let result = adapter.search(SearchInput::default()).await.unwrap();
+            assert_eq!(result.messages.len(), 1);
+            let hit = &result.messages[0];
+            let listing = adapter
+                .list_attachments(MessageInput {
+                    message_ref: hit.message_ref.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(!listing.attachments.is_empty(), attached);
+            assert_eq!(hit.has_attachments, Some(attached), "{stage}");
+        }
+        assert!(
+            fixture
+                .commands()
+                .iter()
+                .all(|cmd| !cmd.starts_with("SELECT ")
+                    && !cmd.contains("BODY[")
+                    && !cmd.contains("STORE "))
+        );
+    }
 }
 
 #[tokio::test]

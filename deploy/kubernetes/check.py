@@ -59,6 +59,9 @@ def verify(objects, route, mode, monitored=False):
     assert not any("hostPath" in v for v in volumes.values())
     containers = {c["name"]: c for c in pod["containers"]}
     assert set(containers) == {"bridge", "proton-mcp", "dashboard"} | ({"tunnel-client"} if route == "tunnel" else set())
+    if not (ROOT.parent / "images.json").exists():
+        assert containers["proton-mcp"]["image"] == "ghcr.io/samargt/proton-mcp/proton-mcp:latest"
+        assert containers["bridge"]["image"] == "ghcr.io/samargt/proton-mcp/proton-bridge:latest"
     assert containers["dashboard"]["image"] == containers["proton-mcp"]["image"]
     assert "livenessProbe" not in containers["proton-mcp"] and "startupProbe" not in containers["proton-mcp"]
     assert containers["proton-mcp"]["readinessProbe"]["exec"]["command"][-1] == "mcp"

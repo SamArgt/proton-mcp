@@ -1,5 +1,7 @@
 # Development tools
 
+See [native Codex result measurements](codex-context.md) for the synthetic MCP response and model input comparison.
+
 ## Local prerequisites
 
 PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads) · [Extraction resource limits](mail-adapter.md#resource-limits)
@@ -16,7 +18,7 @@ integration/.venv/bin/python integration/run.py mail oauth sdk dashboard
 | Suite | Coverage |
 |---|---|
 | `mail` | Python MCP SDK exercises all 13 tools. Independent IMAP checks cover unread state, multiple labels, draft replacement and delivery. A separate IMAP client moves an indexed message. The suite also cancels a read and interrupts Stalwart with another request outstanding. A second account sends a multipart SMTP message to trigger a signed event. The test stops the process with delivery pending, restarts it, verifies the event and reads its message. |
-| `mail` recovery | Temporary storage failure, same-key concurrent sends, interruption before submission and after SMTP returns, draft replacement, interrupted indexing and generation rebuild. Replay after an uncertain send must return unknown without resubmitting. Two account directories share the test reference key so owner checks matter. |
+| `mail` recovery | Temporary storage failure, same-key concurrent sends, interruption before submission and after SMTP returns, draft replacement, interrupted indexing, content upgrade and generation rebuild. Replay after an uncertain send must return unknown without resubmitting. Two account directories share the test reference key so owner checks matter. |
 | `oauth` | Keycloak imports a disposable realm. Authorization code with PKCE, HTTPS discovery, JWKS rotation, expiry, refresh, scope and deployment permission intersection, owner and audience rejection, event verification, issuer outage and restart. |
 | `sdk` | The official TypeScript SDK connects twice, discovers tools, makes concurrent calls, checks enriched search results and both JSON representations, downloads a 1 MiB attachment through a resource link and handles an invalid reference. |
 | `dashboard` | Chromium drives the embedded dashboard and real HTTP routes. A synthetic Unix socket replaces the login helper. The suite exercises rejected login, cancel, reload, two challenges, token controls, index status, mobile width, logout and helper recovery. No Docker required. |
@@ -139,9 +141,11 @@ Test initialization, rollback, restart after interruption and rejection of unexp
 
 ## Index schema
 
-The encrypted search cache uses an embedded [base schema](../src/index/schema.sql) and the attachment and [header recovery](../src/index/coverage.sql) additions applied by the schema module. The [schema module](../src/index/schema.rs) validates supported versions, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.
+The [index migration runner](../src/index/schema.rs) uses `rusqlite_migration` to apply the [initial schema](../src/index/migrations/001_index.sql) and bind the account and content version in one transaction. Before reuse, MCP replays migrations to the stored version in memory and compares the database definitions and account binding.
 
-Keep the version 3 base schema stable for in-place upgrades to version 5. Explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
+For structural changes, append a numbered SQL file to `src/index/migrations/` and register it in order in `migrations()`. Keep released migrations unchanged. Increment `CONTENT_VERSION` when existing messages need re-extraction, for example after a MIME decoding change. Adding a derived message field may require both changes. Adding a SQL index only requires a migration.
+
+Explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
 
 Use encrypted synthetic databases to verify initialization and rollback, repeated opens, retained messages/FTS results/checkpoints, and rejection of altered definitions, unsupported versions, wrong accounts and wrong keys. Run the required Rust checks and `python3 deploy/check.py`. [Schema and recovery behavior](search-index.md#schema-and-rebuilds)
 

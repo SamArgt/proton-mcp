@@ -689,21 +689,108 @@ async fn smtp_disconnect_never_resubmits_and_bcc_is_envelope_only() {
     assert_eq!(commands.iter().filter(|c| c.as_str() == "DATA").count(), 1);
 }
 
+fn submission_steps(reject: bool) -> Vec<Step> {
+    let mut steps = vec![
+        step("EHLO", "250-synthetic\r\n250 AUTH PLAIN\r\n"),
+        step("AUTH PLAIN ", "235 authenticated\r\n"),
+        step("MAIL FROM:<me@example.org>", "250 sender\r\n"),
+        step("RCPT TO:<to@example.org>", "250 recipient\r\n"),
+    ];
+    if reject {
+        steps.push(step("RCPT TO:<hidden@example.org>", "550 rejected\r\n"));
+    } else {
+        steps.push(step("RCPT TO:<hidden@example.org>", "250 recipient\r\n"));
+        steps.push(step("DATA", "354 data\r\n|250 accepted\r\n"));
+    }
+    steps
+}
+
+async fn search_view(fixture: &tests::Fixture, role: FolderRole) -> Vec<SearchMessage> {
+    fixture
+        .adapter
+        .search(SearchInput {
+            folder_role: Some(role),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .messages
+}
+
+#[tokio::test]
+async fn delayed_sent_visibility_does_not_require_a_second_submission() {
+    let mut config = permissions();
+    config.permissions.send = true;
+    let peer = TestPeer::new(submission_steps(false), true, config).await;
+    let fixture = tests::Fixture::delayed_view(&peer.adapter, "Sent").await;
+    let adapter = &fixture.adapter;
+    let send = || SendInput {
+        idempotency_key: "synthetic-delayed-send".into(),
+        content: DraftContent {
+            subject: "Facture é".into(),
+            ..content()
+        },
+    };
+    let first = peer.adapter.send(send()).await.unwrap();
+    assert_eq!(first.outcome, SendOutcome::Accepted);
+    assert!(!first.replayed);
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    assert!(search_view(&fixture, FolderRole::Sent).await.is_empty());
+
+    let replay = peer.adapter.send(send()).await.unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.outcome, SendOutcome::Accepted);
+    let commands = peer.task.await.unwrap();
+    assert_eq!(commands.iter().filter(|cmd| *cmd == "DATA").count(), 1);
+    fixture.publish_view();
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let sent = search_view(&fixture, FolderRole::Sent).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].subject.as_deref(), Some("Facture é"));
+}
+
+#[tokio::test]
+async fn delayed_starred_membership_catches_up_to_live_flag() {
+    let peer = TestPeer::new(
+        vec![
+            select("SELECT \"INBOX\""),
+            flags(1, "\\Seen"),
+            ok("UID STORE 1 +FLAGS.SILENT (\\Flagged)"),
+        ],
+        false,
+        permissions(),
+    )
+    .await;
+    let result = peer
+        .adapter
+        .set_starred(StarredInput {
+            message_ref: peer.reference("INBOX", 1),
+            starred: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, "applied");
+    peer.task.await.unwrap();
+    let fixture = tests::Fixture::delayed_view(&peer.adapter, "Starred").await;
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let inbox = search_view(&fixture, FolderRole::Inbox).await;
+    assert_eq!(inbox[0].message_ref, result.message_ref);
+    assert!(inbox[0].starred);
+    assert!(search_view(&fixture, FolderRole::Starred).await.is_empty());
+
+    fixture.publish_view();
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let starred = search_view(&fixture, FolderRole::Starred).await;
+    assert_eq!(starred.len(), 1);
+    assert!(starred[0].starred);
+    assert_eq!(starred[0].subject, inbox[0].subject);
+}
+
 #[tokio::test]
 async fn smtp_acceptance_and_recipient_rejection_are_durable() {
     for reject in [false, true] {
-        let mut steps = vec![
-            step("EHLO", "250-synthetic\r\n250 AUTH PLAIN\r\n"),
-            step("AUTH PLAIN ", "235 authenticated\r\n"),
-            step("MAIL FROM:<me@example.org>", "250 sender\r\n"),
-            step("RCPT TO:<to@example.org>", "250 recipient\r\n"),
-        ];
-        if reject {
-            steps.push(step("RCPT TO:<hidden@example.org>", "550 rejected\r\n"));
-        } else {
-            steps.push(step("RCPT TO:<hidden@example.org>", "250 recipient\r\n"));
-            steps.push(step("DATA", "354 data\r\n|250 accepted\r\n"));
-        }
+        let steps = submission_steps(reject);
         let peer = TestPeer::new(
             steps,
             true,

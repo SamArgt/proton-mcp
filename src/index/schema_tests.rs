@@ -124,6 +124,10 @@ async fn altered_schema_or_account_is_rejected_without_writing() {
          CREATE TRIGGER documents_au AFTER UPDATE ON documents BEGIN SELECT 1; END;",
         "ALTER TABLE documents DROP COLUMN failed_at",
         "DELETE FROM account_binding",
+        "DELETE FROM index_content",
+        "PRAGMA ignore_check_constraints=ON; INSERT INTO index_content VALUES (2,1)",
+        "UPDATE index_content SET version=999",
+        "UPDATE index_content SET version=1; UPDATE account_binding SET owner='other'",
         "UPDATE account_binding SET owner='different-owner'",
         "CREATE TABLE sqliteExtra(value)",
     ] {
@@ -142,7 +146,7 @@ async fn altered_schema_or_account_is_rejected_without_writing() {
 
 #[tokio::test]
 async fn unsupported_versions_are_rejected_without_changing_content_or_sessions() {
-    for version in [0, 1, 2, 3, 4, 6, i32::MAX] {
+    for version in [-1, 0, 2, 3, 4, 5, 6, i32::MAX] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
@@ -191,10 +195,9 @@ async fn schema_validation_preserves_token_boundaries_in_constraints() {
         .unwrap();
     db.execute("INSERT INTO account_binding VALUES(1,?)", [OWNER])
         .unwrap();
-    db.execute_batch(super::ADD_ATTACHMENTS).unwrap();
-    db.execute_batch(super::COVERAGE).unwrap();
-    db.pragma_update(None, "user_version", super::VERSION)
+    db.execute("INSERT INTO index_content VALUES(1,2)", [])
         .unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
     drop(db);
     let before = std::fs::read(&config.database_file).unwrap();
     assert!(Index::open(config.clone(), OWNER.into()).await.is_err());
@@ -208,7 +211,7 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
     std::fs::write(&config.key_file, KEY).unwrap();
     let mut db = connection(&config);
     let limit = db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1024).unwrap();
-    assert!(super::initialize(&mut db, &"x".repeat(2048), false).is_err());
+    assert!(super::initialize(&mut db, &"x".repeat(2048)).is_err());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
@@ -223,7 +226,7 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        super::VERSION
+        1
     );
     assert_eq!(
         db.query_row("SELECT owner FROM account_binding", [], |row| row
@@ -234,38 +237,51 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
 }
 
 #[tokio::test]
-async fn upgrades_preserve_index_and_leave_existing_attachment_hints_unknown() {
-    for version in [3, 4] {
+async fn upgrade_rebuilds_only_stale_content_and_resumes_after_restart() {
+    for stale in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
-        {
-            let db = connection(&config);
-            db.execute_batch("DROP TRIGGER header_only_ai; DROP TRIGGER header_only_ad; DROP TRIGGER header_only_au;
-            ALTER TABLE documents DROP COLUMN header_only;
-            ALTER TABLE documents DROP COLUMN retry_stage;
-            ALTER TABLE documents DROP COLUMN retry_bridge;
-            ALTER TABLE folders DROP COLUMN header_only_count;").unwrap();
-            if version == 3 {
-                db.execute_batch("ALTER TABLE documents DROP COLUMN has_attachments")
-                    .unwrap();
-            }
-            db.pragma_update(None, "user_version", version).unwrap();
+        if stale {
+            connection(&config)
+                .execute_batch("UPDATE index_content SET version=1")
+                .unwrap();
+        } else {
+            connection(&config)
+                .execute_batch("UPDATE documents SET has_attachments=0 WHERE failed=0")
+                .unwrap();
         }
         let before = std::fs::read(&config.database_file).unwrap();
         assert!(Index::open(config.clone(), "other".into()).await.is_err());
         assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
-        for _ in 0..2 {
-            let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
-            let search = crate::index::Search::test("INBOX", 7, "query", "CAFE insurance");
-            let id = index.snapshot(&search).await.unwrap();
-            let page = index.page(&search, id, None, 20).await.unwrap();
-            assert_eq!(page.items[0].uid, 900);
+        drop(Index::open(config.clone(), OWNER.into()).await.unwrap());
+        assert_eq!(std::fs::read(&config.key_file).unwrap(), KEY);
+        {
+            let db = connection(&config);
+            let count: i64 = db
+                .query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, if stale { 0 } else { 3 });
             assert_eq!(
-                index.search_hints(&search, vec![900, 700]).await.unwrap(),
-                [(None, false), (None, false)]
+                super::validate(&db, OWNER, true).unwrap(),
+                super::CONTENT_VERSION
             );
-            assert_eq!(index.fresh_boundary("INBOX".into(), 7).await.unwrap(), 900);
+            if stale {
+                // Simulate a committed first batch before the next restart.
+                db.execute_batch("INSERT INTO folders(name,generation,next_uid,expected,upper_uid) VALUES('INBOX',7,300,5,900);
+                INSERT INTO documents(folder,generation,uid,subject,sender,recipients,body,truncated,failed,has_attachments)
+                VALUES('INBOX',7,900,'','','','café insurance',0,0,1)").unwrap();
+            }
         }
+        let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
+        let search = crate::index::Search::test("INBOX", 7, "query", "CAFE insurance");
+        let id = index.snapshot(&search).await.unwrap();
+        let page = index.page(&search, id, None, 20).await.unwrap();
+        assert_eq!(page.items[0].uid, 900);
+        assert_eq!(
+            index.search_hints(&search, vec![900]).await.unwrap(),
+            [(Some(stale), false)]
+        );
+        assert_eq!(index.fresh_boundary("INBOX".into(), 7).await.unwrap(), 900);
     }
 }
