@@ -1098,6 +1098,69 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
 }
 
 #[tokio::test]
+async fn attachment_hints_match_live_listings_after_automatic_and_manual_rebuilds() {
+    for attached in [true, false] {
+        let mut fixture = Fixture::new().await;
+        fixture.state.inbox_only.store(true, Ordering::SeqCst);
+        fixture.set_boundary(7, 2);
+        if !attached {
+            *fixture.state.html.lock().unwrap() = Some("<p>Plain message</p>".into());
+        }
+        let adapter = &mut fixture.adapter;
+        let original = adapter.index.clone();
+        let mut config = crate::index::IndexConfig {
+            database_file: fixture._dir.path().join("legacy.db"),
+            key_file: fixture._dir.path().join("legacy.key"),
+            status_file: fixture._dir.path().join("legacy.json"),
+            ..Default::default()
+        };
+        for stage in ["fresh", "legacy", "automatic", "manual"] {
+            if stage == "legacy" {
+                adapter.index.simulate_migrated_v5().await;
+            } else {
+                adapter.index = original.clone();
+                if stage == "manual" {
+                    config.rebuild_generation += 1;
+                }
+                adapter.index = crate::index::Index::open(config.clone(), "test-owner".into())
+                    .await
+                    .unwrap();
+                if stage != "fresh" {
+                    assert!(matches!(
+                        adapter.search(SearchInput::default()).await,
+                        Err(MailError::IndexUnavailable)
+                    ));
+                }
+                adapter.index_cycle(&adapter.index).await.unwrap();
+            }
+            let result = adapter.search(SearchInput::default()).await.unwrap();
+            assert_eq!(result.messages.len(), 1);
+            let hit = &result.messages[0];
+            let listing = adapter
+                .list_attachments(MessageInput {
+                    message_ref: hit.message_ref.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(!listing.attachments.is_empty(), attached);
+            assert_eq!(
+                hit.has_attachments,
+                (stage != "legacy").then_some(attached),
+                "{stage}"
+            );
+        }
+        assert!(
+            fixture
+                .commands()
+                .iter()
+                .all(|cmd| !cmd.starts_with("SELECT ")
+                    && !cmd.contains("BODY[")
+                    && !cmd.contains("STORE "))
+        );
+    }
+}
+
+#[tokio::test]
 async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
     let mut fixture = Fixture::new().await;
     fixture.state.next_uid.store(5, Ordering::SeqCst);

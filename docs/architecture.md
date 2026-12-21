@@ -83,6 +83,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
 | [Operational state](state-schema.md) | MCP stores send receipts, event subscriptions, checkpoints and queued deliveries in one encrypted `state.db` on `mcp-state`. The separate `state-key` stays in `guided-keys`. |
 | Index progress | MCP writes sanitized counts, timestamps and database capacity status to `index-status`; the dashboard has read-only access. |
+| Index content version | MCP stores the extraction version in the encrypted database and rebuilds outdated content on startup. |
 | Applied rebuild generation | MCP stores a nonsecret counter beside the cache in `mail-index`; an explicit higher `index.rebuild_generation` resets only derived search data on startup. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 

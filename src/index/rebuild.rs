@@ -1,4 +1,4 @@
-//! Operator-requested cache resets. The generation survives an unreadable database.
+//! Search cache resets. The generation survives an unreadable database.
 use super::{IndexConfig, sidecar};
 use std::io::{Read, Write};
 

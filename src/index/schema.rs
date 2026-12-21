@@ -1,7 +1,13 @@
 //! Initialize and validate the current encrypted search-cache schema.
 use rusqlite::Connection;
 
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
+// Version 1 predates attachment hints. Bump only when historical mail needs re-extraction.
+pub(super) const CONTENT_VERSION: i64 = 2;
+const CONTENT: &str = "CREATE TABLE index_content (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    version INTEGER NOT NULL CHECK(version>0)
+) STRICT";
 const COVERAGE: &str = include_str!("coverage.sql");
 const ADD_ATTACHMENTS: &str = "ALTER TABLE documents ADD COLUMN has_attachments INTEGER";
 const SQL: &str = include_str!("schema.sql");
@@ -24,7 +30,11 @@ pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Re
         if version < 4 {
             transaction.execute_batch(ADD_ATTACHMENTS)?;
         }
-        transaction.execute_batch(COVERAGE)?;
+        if version < 5 {
+            transaction.execute_batch(COVERAGE)?;
+        }
+        transaction.execute_batch(CONTENT)?;
+        transaction.execute("INSERT INTO index_content VALUES (1,?)", [CONTENT_VERSION])?;
         transaction.pragma_update(None, "user_version", VERSION)?;
         transaction.commit()
     };
@@ -47,7 +57,7 @@ pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i
     if version == 0 && actual.is_empty() {
         return Ok(0);
     }
-    if !existing || !matches!(version, 3 | 4 | VERSION) {
+    if !existing || !matches!(version, 3..=VERSION) {
         return Err(SCHEMA_ERROR.into());
     }
 
@@ -61,6 +71,9 @@ pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i
     }
     if version >= 5 {
         expected.execute_batch(COVERAGE).map_err(|_| SCHEMA_ERROR)?;
+    }
+    if version >= 6 {
+        expected.execute_batch(CONTENT).map_err(|_| SCHEMA_ERROR)?;
     }
     if actual != schema_objects(&expected).map_err(|_| SCHEMA_ERROR)? {
         return Err(SCHEMA_ERROR.into());
@@ -76,6 +89,37 @@ pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i
         return Err(SCHEMA_ERROR.into());
     }
     Ok(version)
+}
+
+/// Only called after validating the exact schema and account. A failed
+/// compatibility check must never be treated as permission to discard mail data.
+pub(super) fn content_version(db: &Connection, schema: i64) -> Result<i64, String> {
+    let query = match schema {
+        0 => return Ok(CONTENT_VERSION),
+        3 => "SELECT EXISTS(SELECT 1 FROM documents WHERE failed=0)",
+        4 => "SELECT EXISTS(SELECT 1 FROM documents WHERE failed=0 AND has_attachments IS NULL)",
+        5 => {
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE failed=0 AND header_only=0 AND has_attachments IS NULL)"
+        }
+        _ => {
+            let version: i64 = db
+                .query_row(
+                    "SELECT min(version) FROM index_content HAVING count(*)=1 AND min(singleton)=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| SCHEMA_ERROR)?;
+            return (1..=CONTENT_VERSION)
+                .contains(&version)
+                .then_some(version)
+                .ok_or_else(|| SCHEMA_ERROR.into());
+        }
+    };
+    // Compatible legacy data is always v2, even after future content bumps.
+    db.query_row(query, [], |row| {
+        Ok(if row.get::<_, bool>(0)? { 1 } else { 2 })
+    })
+    .map_err(|_| "cannot check legacy search content compatibility".into())
 }
 
 fn schema_objects(db: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {

@@ -387,6 +387,13 @@ async def recovery(root, ports):
         async with stack(root, ports) as (call, _, control, _, _):
             control("index")
             assert len((await call("search", query="orchid"))["messages"]) == 4
+            control("old-content")
+        interrupted(root, ports, "index-initialized")
+        async with stack(root, ports) as (call, _, control, _, _):
+            await call("search", error="index_unavailable", query="orchid")
+            control("index")
+            assert len((await call("search", query="orchid"))["messages"]) == 4
+            assert (await call("send", **SEND))["replayed"]
         interrupted(root, ports, "index-initialized", generation=1)
         async with stack(root, ports, TEST_GENERATION="1") as (call, _, control, _, child):
             control("index")

@@ -63,6 +63,7 @@ The database contains these application objects:
 | Object | Purpose |
 |---|---|
 | `account_binding` | The single mailbox-owner/account binding, independent of schema versioning. |
+| `index_content` | Content version used to decide whether historical mail needs re-extraction. |
 | `folders` | Folder generations, expected counts, historical and arrival checkpoints, last completed scan time. |
 | `documents` | Decoded searchable fields and truncated/failed extraction state, keyed by folder, generation and UID. |
 | `documents_fts` | FTS5 search structures maintained by insert/update/delete triggers. |
@@ -153,7 +154,7 @@ Without `query`, `received_desc` orders messages by IMAP internal date. The snap
 
 With `query`, ordinary words combine with AND and double quotes group a phrase. Unicode matching ignores case and diacritics. User text is quoted into a controlled FTS expression. The default `relevance` order uses FTS5 BM25 with weights 8 for subject, 2 each for sender and recipients, and 1 for body. Tied scores use `received_desc`. Clients can request `received_desc` directly. The snapshot retains at most 10,000 ordered UIDs before live filters. A larger match set produces `search_too_broad`. Narrow the text query itself. Only text searches provide snippets. MCP extracts them after live validation and header retrieval, using a matching body passage or the start of the body for a header match. Each snippet is capped at 512 UTF-8 bytes.
 
-Every result includes live unread and starred flags from the same IMAP fetch as its headers. The indexer records whether a MIME attachment exists during its bounded structure traversal. Search reads this indicator for the final page without fetching attachments. Failed extractions and older entries without an indicator return `has_attachments: null`.
+Every result includes live unread and starred flags from the same IMAP fetch as its headers. The indexer records whether a MIME attachment exists during its bounded structure traversal. Search reads this indicator for the final page without fetching attachments. Failed and header-only extractions return `has_attachments: null`.
 
 The result limit defaults to 10 and accepts 1 through 50. To fill a page, MCP checks up to eight batches of candidates in one Bridge session. Each batch contains up to 512 UIDs without `query` or 64 UIDs with `query`. This bounds each request to 4,096 or 512 candidate checks respectively, regardless of the requested result count. MCP stops when the page fills, the snapshot runs out or the batch budget is spent. The cursor resumes before the first matching candidate that did not fit. If a message disappears before its header arrives, MCP uses any remaining batches to fill the gap.
 
@@ -179,11 +180,17 @@ Increase `index.max_database_bytes` and recreate MCP, or free filesystem space a
 
 ## Schema and rebuilds
 
-The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column and [coverage migration](../src/index/coverage.sql) in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **5**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
+The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column and [coverage migration](../src/index/coverage.sql) in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **6**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
 Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the internal operation deadline and configured database page budget. Failure rolls back the transaction and stops startup.
 
-Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. Versions 3 and 4 upgrade in place without re-fetching existing mail. A rollback to an older binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
+Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. MCP upgrades compatible indexes in place. It checks the stored content version independently of the schema. An older content version triggers one full cache rebuild under the writer lock. Missing, invalid or newer content metadata in schema 6 stops startup.
+
+On the first upgrade from schemas 3–5, MCP checks for successfully extracted messages missing attachment flags. Schema 3 lacks the column entirely. Schemas 4 and 5 may contain unknown flags from a previous migration. Any such message triggers a rebuild. Failed and header-only rows alone never trigger it. Already corrected caches retain their checkpoints.
+
+The new cache records the current content version before background indexing begins. Restarts resume progress. Search may return `index_unavailable` or incomplete results while coverage recovers. Watch the dashboard and repeat searches with fresh cursors. Automatic rebuilds leave the operator generation, Bridge state, keys, receipts and event subscriptions intact.
+
+A rollback to an older binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
 
 Keep the version 3 base schema stable for in-place upgrades. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 
@@ -195,7 +202,8 @@ flowchart LR
     Generation -->|Lower generation| Reject["Reject stale configuration"]
     Reset --> Open
     Open --> Validate["Validate schema and account"]
-    Validate -->|Current schema and account| Ready["Expire snapshots and serve"]
+    Validate -->|Compatible content| Ready["Apply migrations, expire snapshots and serve"]
+    Validate -->|Outdated content| Reset
     Validate -->|Empty database| Create["Create schema, binding and version atomically"]
     Validate -->|Unsupported schema, wrong account or corruption| Stop["Stop MCP startup; retain state"]
     Create -->|Commit| Record["Persist applied generation before indexing"]
@@ -203,7 +211,7 @@ flowchart LR
     Create -->|Failure: roll back| Stop
 ```
 
-Check startup failures with `docker compose logs --tail 100 proton-mcp`. Rebuild the index to apply changes in extraction limits or decoding behavior to already indexed messages. Repeat searches to obtain fresh cursors.
+Check startup failures with `docker compose logs --tail 100 proton-mcp`. The automatic rebuild log reports the previous and current content versions.
 
 ### Rebuild generation
 
@@ -254,7 +262,7 @@ A different Proton account uses a new deployment with separate state.
 
 ## Verification
 
-Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage, storage-full reporting/recovery, one-time generation resets and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment-compose.md#cold-restart-test).
+Synthetic database and IMAP tests cover encryption/account binding, atomic schema initialization and rollback, rejection of unsupported schemas, controlled query syntax, MIME extraction, coverage, storage-full reporting/recovery, automatic content upgrades, one-time generation resets and search pagination. The full Rust suite and deployment checker validate local contracts. Live Bridge synchronization, cold restart, performance and hosted-client compatibility require an explicitly provisioned test account. Follow the [deployment acceptance test](deployment-compose.md#cold-restart-test).
 
 [Documentation index](README.md) · [Mail tools](mail-tools.md) · [Mail adapter](mail-adapter.md)
 
@@ -272,5 +280,4 @@ candidates against Bridge and include lock waits in their mail deadline.
 These write tools use the current schema. Durable send receipts are separate and
 must survive an index rebuild.
 
-Schema edits may update the development schema directly with an explicit cache
-rebuild. Never reset Bridge, keys or send receipts as part of an index rebuild.
+Follow the [schema development guidance](development.md#index-schema) when changing extraction or storage.

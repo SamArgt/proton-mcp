@@ -246,6 +246,32 @@ impl Index {
     pub(crate) fn cursor_nonce(&self) -> [u8; 32] {
         self.cursor_nonce
     }
+
+    #[cfg(test)]
+    pub(crate) async fn simulate_old_content(&self) {
+        self.run(|db, _| {
+            db.execute("UPDATE index_content SET version=1", [])
+                .map_err(unavailable)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn simulate_migrated_v5(&self) {
+        self.run(|db, _| {
+            db.execute_batch(
+                "DROP TABLE index_content;
+                UPDATE documents SET has_attachments=NULL;
+                PRAGMA user_version=5;",
+            )
+            .map_err(unavailable)
+        })
+        .await
+        .unwrap();
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection, &IndexConfig) -> Result<T, MailError> + Send + 'static,
@@ -859,6 +885,40 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
             "Rebuilding search index by operator request"
         );
     }
+    let deadline = Instant::now() + Duration::from_secs(c.operation_timeout_seconds);
+    let (mut db, mut existing, content) = open_cache(c, owner, &key, deadline)?;
+    if content < schema::CONTENT_VERSION {
+        tracing::info!(
+            previous_content_version = content,
+            content_version = schema::CONTENT_VERSION,
+            "Rebuilding search index for updated message extraction"
+        );
+        db.close()
+            .map_err(|_| "cannot close outdated search index")?;
+        rebuild::remove_cache(c)?;
+        (db, existing, _) = open_cache(c, owner, &key, deadline)?;
+    }
+    schema::initialize(&mut db, owner, existing)?;
+    // Sessions are process-lifetime snapshots; no stale cursors survive restart.
+    db.execute("DELETE FROM sessions", [])
+        .map_err(|_| "cannot expire index sessions")?;
+    db.progress_handler(0, None::<fn() -> bool>)
+        .map_err(|_| "cannot reset index initialization deadline")?;
+    #[cfg(test)]
+    crate::mail::interrupt_at("index-initialized");
+    if c.rebuild_generation > generation {
+        rebuild::record_generation(c)?;
+    }
+    Ok((db, lock))
+}
+
+fn open_cache(
+    c: &IndexConfig,
+    owner: &str,
+    key: &[u8],
+    deadline: Instant,
+) -> Result<(Connection, bool, i64), String> {
+    let error = |_| "cannot access index database".to_owned();
     let existing = c.database_file.try_exists().map_err(error)?;
     let mut db = Connection::open(&c.database_file).map_err(|_| "cannot open search index")?;
     #[cfg(unix)]
@@ -876,13 +936,13 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
     if cipher.is_empty() {
         return Err("SQLCipher encryption is unavailable".into());
     }
-    let deadline = Instant::now() + Duration::from_secs(c.operation_timeout_seconds);
     db.busy_timeout(Duration::from_secs(c.operation_timeout_seconds))
         .map_err(|_| "cannot bound index initialization")?;
     db.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(|_| "cannot bound index initialization")?;
     // Reject another account or unsupported schema before persistent PRAGMAs.
-    schema::validate(&db, owner, existing)?;
+    let version = schema::validate(&db, owner, existing)?;
+    let content = schema::content_version(&db, version)?;
     let init = || -> rusqlite::Result<()> {
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "secure_delete", true)?;
@@ -914,19 +974,9 @@ fn open_database(c: &IndexConfig, owner: &str) -> Result<(Connection, IndexLock)
             "cannot configure encrypted search storage"
         }
     })?;
-    schema::initialize(&mut db, owner, existing)?;
-    // Sessions are process-lifetime snapshots; no stale cursors survive restart.
-    db.execute("DELETE FROM sessions", [])
-        .map_err(|_| "cannot expire index sessions")?;
-    db.progress_handler(0, None::<fn() -> bool>)
-        .map_err(|_| "cannot reset index initialization deadline")?;
-    #[cfg(test)]
-    crate::mail::interrupt_at("index-initialized");
-    if c.rebuild_generation > generation {
-        rebuild::record_generation(c)?;
-    }
-    Ok((db, lock))
+    Ok((db, existing, content))
 }
+
 pub(crate) fn truncate(s: &mut String, limit: usize) {
     if s.len() > limit {
         let mut n = limit;
