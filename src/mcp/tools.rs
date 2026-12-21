@@ -246,8 +246,10 @@ const TOOL_SPECS: &[ToolSpec] = &[
         "mail_search",
         Capability::Read,
         concat!(
-            "Search one indexed folder by folder_role or folder_ref (default Inbox). Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. For exhaustive or negative answers, check index freshness and disclose gaps including header_only (body unavailable). Retry relevant filters without query. No general warning needed for a verified individual match. Filters combine with AND. Cached has_attachments excludes unknowns for both true and false. Check attachment_unknown_skipped on every page for incomplete results. Sender matches a case-insensitive substring of the displayed address. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 10 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
-            " After writes, Bridge and the index may lag. Use a returned message_ref to read content immediately. Start a fresh search without a cursor for new matches. Never resend because Sent is empty."
+            "Search one indexed folder without marking mail read. Filters and query terms combine with AND. Quote phrases. ",
+            "Sender matches address substrings, recipient matches To/Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). ",
+            "Repeat criteria with next_cursor even after empty pages. For exhaustive or negative answers, check index freshness, coverage and each page's attachment_unknown_skipped. ",
+            "Writes may lag. Search afresh for updates. Never resend because Sent is empty."
         ),
         true,
         false,
