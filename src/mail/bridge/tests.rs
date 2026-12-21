@@ -21,6 +21,8 @@ const STRUCTURE: &str = "(((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \
 struct State {
     commands: Mutex<Vec<String>>,
     inbox_only: AtomicBool,
+    delayed_folder: Mutex<Option<&'static str>>,
+    visible: AtomicBool,
     generation: AtomicU32,
     rotate_after_structure: AtomicBool,
     next_uid: AtomicU32,
@@ -99,6 +101,8 @@ impl Fixture {
         let state = Arc::new(State {
             commands: Mutex::new(Vec::new()),
             inbox_only: AtomicBool::new(false),
+            delayed_folder: Mutex::default(),
+            visible: AtomicBool::new(false),
             generation: AtomicU32::new(7),
             rotate_after_structure: AtomicBool::new(false),
             next_uid: AtomicU32::new(43),
@@ -130,6 +134,26 @@ impl Fixture {
             task,
         }
     }
+    pub(super) async fn delayed_view(writer: &MailAdapter, folder: &'static str) -> Self {
+        let mut fixture = Self::new().await;
+        // The scripted write peer handles one submission. Use its index, queue
+        // and references with the multi-session read peer for reconciliation.
+        fixture.adapter.index = writer.index.clone();
+        fixture.adapter.refresh = writer.refresh.clone();
+        fixture.adapter.references = writer.references.clone();
+        fixture.adapter.write_gate = writer.write_gate.clone();
+        *fixture.state.delayed_folder.lock().unwrap() = Some(folder);
+        fixture.set_boundary(7, 2);
+        if folder == "Starred" {
+            fixture.state.unread_through.store(0, Ordering::SeqCst);
+        }
+        fixture
+    }
+
+    pub(super) fn publish_view(&self) {
+        self.state.visible.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn set_boundary(&self, generation: u32, next: u32) {
         self.state.generation.store(generation, Ordering::SeqCst);
         self.state.next_uid.store(next, Ordering::SeqCst);
@@ -234,6 +258,7 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         }
     }
     let _active = Active(state.clone());
+    let mut hidden = false;
     let mut stream = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -246,17 +271,32 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         if command.starts_with("LOGIN ") {
             // Authentication is only possible after the TLS handshake.
         } else if command.starts_with("LIST ") {
-            if state.inbox_only.load(Ordering::SeqCst) {
+            if let Some(folder) = *state.delayed_folder.lock().unwrap() {
+                output.push_str(&format!(
+                    "* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"{folder}\"\r\n"
+                ));
+            } else if state.inbox_only.load(Ordering::SeqCst) {
                 output.push_str("* LIST () \"/\" \"INBOX\"\r\n");
             } else {
                 output.push_str("* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Folders/Caf&AOk-\"\r\n");
             }
         } else if command.starts_with("EXAMINE ") {
+            hidden = state
+                .delayed_folder
+                .lock()
+                .unwrap()
+                .is_some_and(|folder| command.contains(folder))
+                && !state.visible.load(Ordering::SeqCst);
+            let next = if hidden {
+                1
+            } else {
+                state.next_uid.load(Ordering::SeqCst)
+            };
             output.push_str(&format!(
                 "* {} EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
-                state.next_uid.load(Ordering::SeqCst).saturating_sub(1),
+                next.saturating_sub(1),
                 state.generation.load(Ordering::SeqCst),
-                state.next_uid.load(Ordering::SeqCst)
+                next
             ));
         } else if command.starts_with("UID SEARCH ") {
             let range = command
@@ -274,7 +314,7 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 })
                 .collect();
             output.push_str("* SEARCH");
-            if !command.contains("no-match") {
+            if !hidden && !command.contains("no-match") {
                 let mut last = state.next_uid.load(Ordering::SeqCst).saturating_sub(1);
                 if command.contains("UNSEEN") {
                     last = last.min(state.unread_through.load(Ordering::SeqCst));
