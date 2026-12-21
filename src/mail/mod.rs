@@ -311,7 +311,11 @@ pub struct SearchInput {
     pub sender: Option<String>,
     pub recipient: Option<String>,
     pub subject: Option<String>,
+    /// Inclusive lower bound on the IMAP internal date (YYYY-MM-DD).
+    #[schemars(regex(pattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))]
     pub since: Option<String>,
+    /// Exclusive upper bound on the IMAP internal date (YYYY-MM-DD).
+    #[schemars(regex(pattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))]
     pub before: Option<String>,
     pub unread: Option<bool>,
     /// Match known attachment presence or absence. Both values skip unknowns and report attachment_unknown_skipped on affected pages.
@@ -347,7 +351,7 @@ pub struct AttachmentFile {
     #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
-    /// Decoded file length, unlike the transfer size in an attachment listing.
+    /// File size in decoded octets after MIME transfer decoding.
     pub size_bytes: usize,
     pub sha256: String,
     #[serde(skip)]
@@ -409,6 +413,7 @@ pub struct SearchMessage {
     pub snippet: Option<String>,
     pub unread: bool,
     pub starred: bool,
+    /// A null value means unknown. Use mail_list_attachments to verify.
     pub has_attachments: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub header_only: bool,
@@ -445,6 +450,7 @@ pub struct Attachment {
     #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
+    /// IMAP body size in transfer-encoded octets before MIME decoding.
     pub size_bytes: u32,
 }
 

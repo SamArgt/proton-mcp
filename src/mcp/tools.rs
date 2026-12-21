@@ -333,10 +333,29 @@ mod tests {
         };
         for name in ["mail_read_attachment", "mail_get_attachment"] {
             let fields = &schema(name)["anyOf"][0]["properties"];
+            assert!(
+                fields["size_bytes"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("decoded octets")
+            );
             assert!(fields.get("sha256").is_some());
             assert!(fields.get("bytes").is_none());
             assert!(fields.get("charset").is_none());
         }
+        let listing =
+            &schema("mail_list_attachments")["anyOf"][0]["properties"]["attachments"]["items"];
+        assert!(
+            listing["properties"]["size_bytes"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("transfer-encoded octets")
+        );
+        let reference = &schema("mail_update_labels")["anyOf"][0]["properties"]["message_ref"];
+        let guidance = reference["description"].as_str().unwrap();
+        assert!(
+            guidance.contains("Label removal") && guidance.contains("Discard the old reference")
+        );
         let variants = schema("mail_read")["anyOf"][0]["anyOf"].as_array().unwrap();
         for key in ["envelope", "revision"] {
             assert!(
@@ -360,6 +379,12 @@ mod tests {
             "integer"
         );
         let hit = &schema("mail_search")["anyOf"][0]["properties"]["messages"]["items"];
+        let status = hit["properties"]["has_attachments"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            status.contains("null value means unknown") && status.contains("mail_list_attachments")
+        );
         let required = hit["required"].as_array().unwrap();
         assert!(!required.contains(&json!("sender")));
         assert_eq!(hit["properties"]["sender"]["type"], "string");
@@ -409,8 +434,6 @@ mod tests {
             "sender",
             "recipient",
             "subject",
-            "since",
-            "before",
             "cursor",
         ] {
             assert_eq!(
@@ -426,6 +449,20 @@ mod tests {
             search["properties"]["limit"],
             json!({"anyOf": [{"type": "integer"}, {"type": "null"}], "minimum": 1, "maximum": 50, "format": "uint32"})
         );
+
+        for (field, boundary) in [("since", "Inclusive"), ("before", "Exclusive")] {
+            let date = &search["properties"][field];
+            assert_eq!(date["anyOf"], json!([{"type":"string"}, {"type":"null"}]));
+            assert_eq!(date["pattern"], "^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+            let description = date["description"].as_str().unwrap();
+            assert!(description.contains(boundary) && description.contains("YYYY-MM-DD"));
+        }
+        let send = tools.iter().find(|t| t.name == "mail_send").unwrap();
+        let key = &send.input_schema["properties"]["idempotency_key"];
+        assert_eq!(key["minLength"], 16);
+        assert_eq!(key["maxLength"], 128);
+        assert_eq!(key["pattern"], "^[A-Za-z0-9_-]+$");
+        assert!(key["description"].as_str().unwrap().contains("ASCII"));
 
         let draft = &tools
             .iter()
