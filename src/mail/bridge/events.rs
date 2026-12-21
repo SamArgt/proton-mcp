@@ -65,7 +65,7 @@ impl MailAdapter {
                 .iter()
                 .filter(|w| w.generation == generation && w.next < scan.next)
             {
-                let (filters, _, _) = search_filters_configured(&w.search, limits)?;
+                let (filters, _) = search_filters_configured(&w.search, limits)?;
                 searches.entry(filters).or_default().push(w.seq);
             }
             // Share identical predicates and fetch each matching header only once.

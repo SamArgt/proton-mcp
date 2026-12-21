@@ -5,7 +5,7 @@ These are the public inputs, outputs and error codes. All tools and attachment r
 | Tool | Input fields | Result fields |
 |---|---|---|
 | `mail_list_folders` | Empty object. | `folders[]` with `folder_ref`, `name`, `kind` and optional system `role` for each selectable folder. |
-| `mail_search` | Optional `query`, `folder_ref` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | `messages[]` with `message_ref`, `sender`, `subject` and `received_at`. An optional `next_cursor` continues the search. Indexed searches also return `index` coverage and optional per-message `snippet`. |
+| `mail_search` | Optional `query`, `sort`, `folder_ref` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject` and `received_at`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
 | `mail_read` | Required `message_ref`; optional `draft` (false by default). | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. With `draft: true`, returns complete `content`, `revision`, `starred` and `message_ref` instead; unsupported drafts fail. |
 | `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
 | `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
@@ -16,21 +16,28 @@ independently authorized read/unread changes. Their complete inputs, outcomes,
 limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
 The six tools above and attachment resources remain side-effect free.
 
-A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Results are ordered by descending UID in a single folder. `limit` defaults to 20 and accepts 1 through 50. A continuation repeats the original folder, query and filters.
+A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Each search covers one folder. `limit` defaults to 20 and accepts 1 through 50. A continuation repeats the original folder, query, sort and filters.
 
-Without `query`, a search scans live IMAP within its original upper UID boundary. A page may be empty and still have a `next_cursor` when the scan budget runs out before finding a match. Absence of `next_cursor` means that bounded search is exhausted; new arrivals require a fresh search.
+| `sort` | When to use it |
+|---|---|
+| `received_desc` | Default without `query`. Newest IMAP internal date first, comparing instants across time zones. Missing dates come last. Equal dates use descending UID. Also valid with `query`. |
+| `relevance` | Default with `query`. Weighted full-text ranking favors subject matches. Ties use received time, then descending UID. Requires `query`. |
+
+Every search uses an encrypted index snapshot. The server validates candidates and structured filters against Bridge on each page. An empty page can have a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
+
+Check `index.state`, `last_synced_at` and `pending` before relying on completeness. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
 
 Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
 
 ## Full-text query
 
-When indexing is enabled, supply `query` to search decoded subject, sender, recipients and body text. Words combine with AND; double quotes group a phrase. Matching is case-insensitive and accent-insensitive. Queries must contain searchable words, contain no control characters, close all quoted phrases and fit `index.query_bytes` and `index.query_terms`. Arbitrary FTS expressions and substring matching are not supported. Existing structured filters continue to combine with AND, and ordering remains descending UID within one folder.
+Supply `query` to search decoded subject, sender, recipients and body text. Words combine with AND; double quotes group a phrase. Matching is case-insensitive and accent-insensitive. Queries must contain searchable words, contain no control characters, close all quoted phrases and fit `index.query_bytes` and `index.query_terms`. Arbitrary FTS expressions and substring matching are not supported. To find the newest match, include `"sort":"received_desc"`.
 
 ```json
 {"query":"annual insurance", "since":"2026-01-01", "limit":20}
 ```
 
-Indexed responses include coverage counts, synchronization timestamps and `storage` in `index`. The storage object has `database_bytes`, `max_database_bytes` and `full`; these describe the whole index, while coverage counts are scoped to the searched folder. A reported storage-full condition uses state `storage_full` until MCP restarts. Results may have a bounded body prefix in `snippet`; it is not a match-centered excerpt. Pending, failed or truncated messages can contain matches absent from the index. Indexed cursors refer to bounded snapshots, expire after five minutes and expire on restart. Bridge remains required to validate each page against the current folder generation, message existence and structured filters. Pages can be empty with a continuation when candidates are deleted or filtered out. No continuation means the snapshot is exhausted, which does not establish complete mailbox coverage. The snapshot result cap applies before structured filtering; narrow the text query if it exceeds the budget. [Index behavior and configuration](search-index.md)
+Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The excerpt shows a matching body passage or the opening body text for header-only matches. Pending, failed or truncated text can hide matches. The 10,000-result cap applies to text matches before structured filtering, so narrow the text query itself after `search_too_broad`. Browsing without a text query uses an ordered index scan and has no such result cap. [Coverage, storage and pagination](search-index.md#search-and-pagination)
 
 ## Example lookup
 
@@ -44,6 +51,12 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 
 ```json
 {
+  "sort": "received_desc",
+  "index": {
+    "state": "ready", "updated_at": 1796031000, "last_synced_at": 1796030990,
+    "indexed": 42, "pending": 0, "failed": 0, "truncated": 0,
+    "storage": {"database_bytes": 262144, "max_database_bytes": 1073741824, "full": false}
+  },
   "messages": [
     {
       "message_ref": "example-message-ref",
@@ -56,7 +69,7 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 }
 ```
 
-Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. This search returns headers; an indexed search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
+Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. This search returns headers; a text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
 
 ## Attachment reading and downloads
 
@@ -106,10 +119,10 @@ The client saves the bytes or presents its own download UI. The server does not 
 | `invalid_reference` | A reference or cursor is malformed, fails authentication, belongs to another mailbox owner, or disagrees with the current search. | Discard it and start again from a folder listing or search. |
 | `stale_reference` | The folder generation changed after a reference or cursor was issued. | Run a new search and use its message reference. |
 | `message_not_found` | The folder generation still matches, but the UID has disappeared. | Refresh results. The message may have moved. |
-| `index_unavailable` | Indexing is disabled, not ready, at its session capacity or unavailable. | Check index status and configuration; retry after recovery. |
+| `index_unavailable` | The folder index is unavailable or still being prepared. | Check index status and configuration; retry after recovery. |
 | `index_storage_full` | A database write exceeded the configured page budget or filesystem capacity. | Increase `index.max_database_bytes` or free disk space and restart MCP; no rebuild is required. |
 | `search_too_broad` | The indexed match snapshot exceeds the application's result budget. | Narrow the text query. |
-| `cursor_expired` | The indexed search session expired, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
+| `cursor_expired` | The snapshot expired or was evicted, MCP restarted, or the index was rebuilt/restored. | Repeat the search without the cursor. |
 | `attachment_too_large` | Attachment transfer or decoded file size exceeds its supported limit. | Use another mail client for this attachment. |
 | `unsupported_attachment` | Reading this format or character encoding is unsupported. | Retrieve the original with `mail_get_attachment`. |
 | `invalid_attachment` | MIME transfer decoding failed, transfer length disagrees with BODYSTRUCTURE, or content is invalid. | Retrieve through another mail client; never treat partial bytes as a complete file. |

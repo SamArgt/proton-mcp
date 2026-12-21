@@ -69,6 +69,17 @@ async fn app_with_readiness(
         },
         "test-owner".into(),
         vec![7; 32],
+        proton_mcp::index::Index::open(
+            proton_mcp::index::IndexConfig {
+                database_file: dir.path().join("search.db"),
+                status_file: dir.path().join("status.json"),
+                key_file: dir.path().join("index-key"),
+                ..Default::default()
+            },
+            "test-owner".into(),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
     let router = server::router_with_limits(
@@ -220,6 +231,8 @@ async fn no_auth_mode_rejects_bad_arguments_and_exposes_only_read_tools() {
     let (_files, app) = app(AuthMode::None).await;
     for (name, arguments) in [
         ("mail_search", json!({"limit":51})),
+        ("mail_search", json!({"sort":"uid_desc"})),
+        ("mail_search", json!({"sort":"relevance"})),
         ("mail_search", json!({"since":"not-a-date"})),
         ("mail_read", json!({})),
         ("mail_read_attachment", json!({})),

@@ -35,7 +35,7 @@ struct Dashboard {
     slots: tokio::sync::Semaphore,
     settings: DashboardConfig,
     max_token_bytes: usize,
-    index_status_file: Option<PathBuf>,
+    index_status_file: PathBuf,
     route: String,
 }
 
@@ -53,9 +53,6 @@ enum Action {
 
 pub async fn serve(options: Options) -> Result<(), String> {
     let config = Config::load(&options.config)?;
-    if config.guided_mailbox.is_none() {
-        return Err("the account dashboard requires a managed deployment".into());
-    }
     let telemetry = obs::Runtime::start(&config.observability, true).await?;
     let result = serve_config(config).await;
     telemetry.shutdown().await;
@@ -89,7 +86,7 @@ async fn serve_config(config: Config) -> Result<(), String> {
         slots: tokio::sync::Semaphore::new(options.max_concurrent_requests),
         settings: options.clone(),
         max_token_bytes: config.auth_limits.max_token_bytes,
-        index_status_file: config.index.enabled.then_some(config.index.status_file),
+        index_status_file: config.index.status_file,
         route: config
             .deployment
             .get("route")
@@ -312,10 +309,7 @@ async fn status(State(state): State<Arc<Dashboard>>) -> Result<Json<Snapshot>, S
 async fn index_status(
     State(state): State<Arc<Dashboard>>,
 ) -> Result<Json<IndexStatus>, StatusCode> {
-    let Some(path) = &state.index_status_file else {
-        return Err(StatusCode::NOT_FOUND);
-    };
-    let path = path.clone();
+    let path = state.index_status_file.clone();
     let max_bytes = state.settings.index_status_bytes;
     let bytes = tokio::task::spawn_blocking(move || {
         use std::io::Read;
@@ -415,7 +409,7 @@ mod tests {
             slots: tokio::sync::Semaphore::new(1),
             settings: DashboardConfig::default(),
             max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
-            index_status_file: None,
+            index_status_file: PathBuf::new(),
             route: "direct".into(),
         })
     }
@@ -430,7 +424,7 @@ mod tests {
         let state = Arc::get_mut(&mut dashboard).unwrap();
         state.origin = format!("http://{authority}");
         state.authority = authority.clone();
-        state.index_status_file = Some(root.join("index.json"));
+        state.index_status_file = root.join("index.json");
         println!("\nSTACK http://{authority}");
         axum::serve(listener, router(dashboard)).await.unwrap();
     }
@@ -610,7 +604,7 @@ mod tests {
         let path = temp.path().join("index.json");
         let mut state = test_dashboard(AuthMode::None, temp.path());
         let settings = Arc::get_mut(&mut state).unwrap();
-        settings.index_status_file = Some(path.clone());
+        settings.index_status_file = path.clone();
         let app = router(state);
         for (contents, expected, state_name) in [
             (serde_json::json!({"state":"storage_full","updated_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),"indexed":10,"pending":2,"truncated":1,"failed":0,"last_synced_at":1,"storage":{"database_bytes":1044480,"max_database_bytes":1048576,"full":true}}).to_string(), StatusCode::OK, Some("storage_full")),
@@ -640,7 +634,7 @@ mod tests {
             slots: tokio::sync::Semaphore::new(1),
             settings: DashboardConfig::default(),
             max_token_bytes: proton_mcp::auth::AuthLimits::default().max_token_bytes,
-            index_status_file: None,
+            index_status_file: PathBuf::new(),
             route: "direct".into(),
         });
         let app = router(state);

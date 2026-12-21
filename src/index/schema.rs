@@ -1,7 +1,7 @@
 //! Initialize and validate the current encrypted search-cache schema.
 use rusqlite::Connection;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const SQL: &str = include_str!("schema.sql");
 const SCHEMA_ERROR: &str = "search index schema or account binding is invalid; restore matching state or rebuild the index";
 

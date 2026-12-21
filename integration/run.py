@@ -164,7 +164,9 @@ async def workflows(root, name, ports):
             assert len((await client.list_tools()).tools) == 13
             folders = {f["name"]: f for f in (await call("list_folders"))["folders"]}
             assert folders["Labels/Work"]["kind"] == "label" and "Folders/Café" in folders
+            control("index")
             page = await call("search", limit=1)
+            assert page["sort"] == "received_desc"
             ref = page["messages"][0]["message_ref"]
             seed(m, "Later")
             second = await call("search", limit=1, cursor=page["next_cursor"])
@@ -180,6 +182,7 @@ async def workflows(root, name, ports):
             resource = await client.read_resource(AnyUrl(file["uri"]))
             assert base64.b64decode(resource.contents[0].blob) == b"exact bytes\n"
             assert len(ids(m, "INBOX", "UNSEEN")) == 3
+            control("index")
             filtered = await call(
                 "search", sender="robot", recipient="alice", since="2020-01-01", before="2100-01-01"
             )
@@ -397,7 +400,8 @@ async def recovery(root, ports):
 async def sdk(root, ports):
     with mailbox(root / "mail", ports[0]) as m:
         seed(m, "SDK fixture", body="SDK body", attachment=bytes(range(256)) * 4096)
-    async with stack(root, ports) as (_, _, _, info, _):
+    async with stack(root, ports) as (_, _, control, info, _):
+        control("index")
         await asyncio.to_thread(
             subprocess.run,
             ["node", HERE / "sdk.mjs", info["url"]],

@@ -52,7 +52,7 @@ pub struct MailAdapter {
     tls: TlsConnector,
     references: References,
     limits: Limits,
-    index: Option<Arc<crate::index::Index>>,
+    index: Arc<crate::index::Index>,
     writes: Option<Arc<writing::Writes>>,
     write_gate: Arc<tokio::sync::RwLock<()>>,
 }
@@ -62,25 +62,28 @@ impl MailAdapter {
         config: BridgeConfig,
         owner: String,
         reference_key: Vec<u8>,
+        index: Arc<crate::index::Index>,
     ) -> Result<Self, String> {
-        Self::new_configured(config, owner, reference_key, MailLimits::default())
+        Self::new_configured(config, owner, reference_key, index, MailLimits::default())
     }
 
     pub fn new_configured(
         config: BridgeConfig,
         owner: String,
         reference_key: Vec<u8>,
+        index: Arc<crate::index::Index>,
         settings: MailLimits,
     ) -> Result<Self, String> {
         settings.validate()?;
         let material = BridgeMaterial::load(&config, &settings)?;
-        Self::from_material(config, owner, reference_key, settings, material)
+        Self::from_material(config, owner, reference_key, index, settings, material)
     }
 
     pub(crate) fn from_material(
         config: BridgeConfig,
         owner: String,
         reference_key: Vec<u8>,
+        index: Arc<crate::index::Index>,
         settings: MailLimits,
         material: BridgeMaterial,
     ) -> Result<Self, String> {
@@ -125,15 +128,10 @@ impl MailAdapter {
             tls: TlsConnector::from(Arc::new(tls)),
             references: References::new(owner, reference_key)?.with_limit(settings.reference_bytes),
             limits: Limits::new(settings),
-            index: None,
+            index,
             writes: None,
             write_gate: Arc::new(tokio::sync::RwLock::new(())),
         })
-    }
-
-    pub fn with_index(mut self, index: Arc<crate::index::Index>) -> Self {
-        self.index = Some(index);
-        self
     }
 
     async fn bounded<T>(
@@ -243,138 +241,6 @@ impl MailAdapter {
                 })
                 .collect::<Result<Vec<_>, MailError>>()?;
             Ok(Folders { folders })
-        })
-        .await
-    }
-
-    pub async fn search(&self, input: SearchInput) -> Result<SearchResult, MailError> {
-        if input.query.is_some() {
-            return self.search_index(input).await;
-        }
-        let folder = self.references.folder(input.folder_ref.as_deref())?;
-        let (filters, digest, limit) = search_filters_configured(&input, &self.limits.settings)?;
-        let header_bytes = self.limits.settings.header_bytes;
-        let cursor = input
-            .cursor
-            .as_deref()
-            .map(|c| self.references.verify(c))
-            .transpose()?;
-        let previous = match cursor {
-            Some(Reference::Cursor {
-                folder: ref cursor_folder,
-                generation,
-                ref filter,
-                next_uid,
-            }) if *cursor_folder == folder && *filter == digest && next_uid > 0 => {
-                Some((generation, next_uid))
-            }
-            None => None,
-            _ => return Err(MailError::InvalidReference),
-        };
-        self.bounded(async {
-            let mut session = self.connect().await?;
-            let mailbox = session.examine(&folder).await.map_err(unavailable)?;
-            let generation = mailbox
-                .uid_validity
-                .filter(|g| *g > 0)
-                .ok_or(MailError::Unavailable)?;
-            let mut next = match previous {
-                Some((old_generation, next)) if old_generation == generation => next,
-                Some(_) => return Err(MailError::StaleReference),
-                None if mailbox.exists == 0 => 0,
-                None => mailbox
-                    .uid_next
-                    .ok_or(MailError::Unavailable)?
-                    .saturating_sub(1),
-            };
-            let mut messages = Vec::new();
-            for _ in 0..self.limits.settings.scan_ranges {
-                if next == 0 || messages.len() == limit {
-                    break;
-                }
-                let low = next
-                    .saturating_sub(self.limits.settings.scan_range - 1)
-                    .max(1);
-                let query = format!("CHARSET UTF-8 UID {low}:{next} {filters}");
-                let mut uids: Vec<_> = session
-                    .uid_search(query)
-                    .await
-                    .map_err(unavailable)?
-                    .into_iter()
-                    .filter(|uid| *uid >= low && *uid <= next)
-                    .collect();
-                uids.sort_unstable_by(|a, b| b.cmp(a));
-                // Only fetch the page's candidate headers; disappeared UIDs are harmless.
-                let mut reached_limit = false;
-                let mut candidate = 0;
-                while candidate < uids.len() {
-                    let count = (limit - messages.len())
-                        .min(self.limits.settings.fetch_batch)
-                        .min(uids.len() - candidate);
-                    let batch = &uids[candidate..candidate + count];
-                    candidate += count;
-                    if batch.is_empty() {
-                        break;
-                    }
-                    let set = batch
-                        .iter()
-                        .map(u32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
-                    let mut fetched = fetch(&mut session, &set, &query)
-                        .await
-                        .map_err(unavailable)?;
-                    fetched.sort_unstable_by_key(|f| std::cmp::Reverse(f.uid.unwrap_or(0)));
-                    for entry in fetched {
-                        let uid = entry.uid.ok_or(MailError::Unavailable)?;
-                        if !batch.contains(&uid) {
-                            return Err(MailError::Unavailable);
-                        }
-                        let header = entry.header().ok_or(MailError::Unavailable)?;
-                        if header.len() > header_bytes {
-                            return Err(MailError::Unavailable);
-                        }
-                        let envelope = mime::envelope(header);
-                        messages.push(SearchMessage {
-                            message_ref: self.references.sign(Reference::Message {
-                                folder: folder.clone(),
-                                generation,
-                                uid,
-                            }),
-                            sender: envelope.sender,
-                            subject: envelope.subject,
-                            received_at: entry.internal_date().map(|d| d.to_rfc3339()),
-                            snippet: None,
-                        });
-                        if messages.len() == limit {
-                            next = uid.saturating_sub(1);
-                            reached_limit = true;
-                            break;
-                        }
-                    }
-                    if reached_limit {
-                        break;
-                    }
-                }
-                if reached_limit {
-                    break;
-                }
-                next = low.saturating_sub(1);
-            }
-            let next_cursor = (next > 0).then(|| {
-                self.references.sign(Reference::Cursor {
-                    folder,
-                    generation,
-                    filter: digest,
-                    next_uid: next,
-                })
-            });
-            Ok(SearchResult {
-                messages,
-                next_cursor,
-                index: None,
-            })
         })
         .await
     }
@@ -561,13 +427,13 @@ fn unavailable<E>(_: E) -> MailError {
 }
 
 #[cfg(test)]
-fn search_filters(input: &SearchInput) -> Result<(String, String, usize), MailError> {
+fn search_filters(input: &SearchInput) -> Result<(String, usize), MailError> {
     search_filters_configured(input, &MailLimits::default())
 }
 fn search_filters_configured(
     input: &SearchInput,
     limits: &MailLimits,
-) -> Result<(String, String, usize), MailError> {
+) -> Result<(String, usize), MailError> {
     let limit = input.limit.unwrap_or(limits.default_page_size);
     if !(1..=limits.max_page_size).contains(&limit) {
         return Err(MailError::InvalidArguments);
@@ -603,8 +469,7 @@ fn search_filters_configured(
         filters.push("ALL".into());
     }
     let filters = filters.join(" ");
-    let digest = STANDARD_NO_PAD.encode(Sha256::digest(filters.as_bytes()));
-    Ok((filters, digest, limit as usize))
+    Ok((filters, limit as usize))
 }
 #[cfg(test)]
 fn quote(value: &str) -> Result<String, MailError> {

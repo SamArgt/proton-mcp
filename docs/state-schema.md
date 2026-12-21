@@ -8,7 +8,6 @@ MCP opens one encrypted `state.db` when either [sending](mail-writes.md#sending-
 |---|---|---|
 | Compose | `/var/lib/proton-mcp/state/state.db` | `/etc/proton-mcp/state-key` |
 | Kubernetes | `/var/lib/proton-mcp/state/data/state.db` | `/etc/proton-mcp/data/state-key` |
-| Standalone | `<state_directory>/state/state.db` | `<state_directory>/keys/state-key` |
 
 Managed deployments keep `state.db` on the `mcp-state` volume and its 32-byte encryption key on `guided-keys`. Only MCP mounts both. The state directory must be private to the MCP user (0700), with owner-only files (0600). Keep the matching reference key too. It authenticates mail references and the digests used for send retries.
 
@@ -22,7 +21,7 @@ MCP finalizes the key after the database is durable. If initialization stops par
 
 | Table | Columns and constraints |
 |---|---|
-| `account_binding` | Single checked primary key `singleton = 1` and `owner`. Managed installations bind the configured owner to the published Proton account. Standalone uses the configured owner. |
+| `account_binding` | Single checked primary key `singleton = 1` and `owner`. Managed installations bind the configured owner to the published Proton account. |
 | `send_receipts` | Primary key `idempotency_key`, keyed request `digest` and `outcome` (`pending`, `accepted`, `rejected` or `unknown`). Rows never expire. |
 | `subscriptions` | Autoincrement `seq` identifies this creation. Unique `id` is the stable client identity for `mail.received`. `principal` binds to the active authentication policy. `arguments` stores the canonical filters. |
 | `subscriptions` delivery fields | Verified `url`, decoded signing `secret`, nullable `previous` secret and `rotation_until`, last verification time `verified` and grant deadline `expires`. |

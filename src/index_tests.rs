@@ -2,7 +2,6 @@ use super::*;
 
 fn configuration(root: &std::path::Path) -> IndexConfig {
     IndexConfig {
-        enabled: true,
         database_file: root.join("index.db"),
         key_file: root.join("key"),
         status_file: root.join("status.json"),
@@ -11,6 +10,7 @@ fn configuration(root: &std::path::Path) -> IndexConfig {
 }
 fn document(uid: u32, body: &str) -> Document {
     Document {
+        received_at: None,
         uid,
         subject: "Synthetic insurance".into(),
         sender: "billing@example.invalid".into(),
@@ -182,16 +182,21 @@ async fn encrypted_persistence_unicode_search_and_account_binding() {
         .await
         .unwrap();
     let id = index
-        .snapshot(
-            "INBOX".into(),
+        .snapshot(&crate::index::Search::test(
+            "INBOX",
             1,
-            "filters".into(),
-            "CINEMA \"annual insurance\"".into(),
-        )
+            "filters",
+            "CINEMA \"annual insurance\"",
+        ))
         .await
         .unwrap();
     let page = index
-        .page(id, "INBOX".into(), 1, "filters".into(), 0, 20)
+        .page(
+            &crate::index::Search::test("INBOX", 1, "filters", "CINEMA \"annual insurance\""),
+            id,
+            None,
+            20,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -202,7 +207,12 @@ async fn encrypted_persistence_unicode_search_and_account_binding() {
     assert_eq!(page.coverage.pending, 0);
     assert!(matches!(
         index
-            .page(id, "INBOX".into(), 1, "other".into(), 0, 20)
+            .page(
+                &crate::index::Search::test("INBOX", 1, "other", "test"),
+                id,
+                None,
+                20
+            )
             .await,
         Err(MailError::InvalidReference)
     ));
@@ -242,7 +252,7 @@ async fn snapshots_remain_ordered_and_reconciliation_removes_deleted_text() {
             .unwrap();
     }
     let id = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .snapshot(&crate::index::Search::test("INBOX", 1, "f", "needle"))
         .await
         .unwrap();
     index
@@ -251,7 +261,12 @@ async fn snapshots_remain_ordered_and_reconciliation_removes_deleted_text() {
         .unwrap();
     assert_eq!(
         index
-            .page(id, "INBOX".into(), 1, "f".into(), 1, 1)
+            .page(
+                &crate::index::Search::test("INBOX", 1, "f", "needle"),
+                id,
+                Some(crate::index::Position::Offset(1)),
+                1
+            )
             .await
             .unwrap()
             .items[0]
@@ -263,12 +278,17 @@ async fn snapshots_remain_ordered_and_reconciliation_removes_deleted_text() {
         .await
         .unwrap();
     let fresh = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .snapshot(&crate::index::Search::test("INBOX", 1, "f", "needle"))
         .await
         .unwrap();
     assert_eq!(
         index
-            .page(fresh, "INBOX".into(), 1, "f".into(), 0, 20)
+            .page(
+                &crate::index::Search::test("INBOX", 1, "f", "needle"),
+                fresh,
+                None,
+                20
+            )
             .await
             .unwrap()
             .items
@@ -287,7 +307,12 @@ async fn snapshots_remain_ordered_and_reconciliation_removes_deleted_text() {
     );
     assert!(
         index
-            .page(id, "INBOX".into(), 1, "f".into(), 0, 1)
+            .page(
+                &crate::index::Search::test("INBOX", 1, "f", "needle"),
+                id,
+                None,
+                1
+            )
             .await
             .is_err()
     );
@@ -303,13 +328,18 @@ async fn failed_and_truncated_messages_are_reported_and_sessions_expire() {
     let mut d = document(3, "needle");
     d.truncated = true;
     index.put("INBOX".into(), 1, d).await.unwrap();
-    index.failed("INBOX".into(), 1, 2).await.unwrap();
+    index.failed("INBOX".into(), 1, 2, None).await.unwrap();
     let id = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .snapshot(&crate::index::Search::test("INBOX", 1, "f", "needle"))
         .await
         .unwrap();
     let page = index
-        .page(id, "INBOX".into(), 1, "f".into(), 0, 20)
+        .page(
+            &crate::index::Search::test("INBOX", 1, "f", "needle"),
+            id,
+            None,
+            20,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -330,7 +360,14 @@ async fn failed_and_truncated_messages_are_reported_and_sessions_expire() {
         .await
         .unwrap();
     assert!(matches!(
-        index.page(id, "INBOX".into(), 1, "f".into(), 0, 20).await,
+        index
+            .page(
+                &crate::index::Search::test("INBOX", 1, "f", "needle"),
+                id,
+                None,
+                20
+            )
+            .await,
         Err(MailError::CursorExpired)
     ));
 }
@@ -414,7 +451,7 @@ async fn failed_messages_wait_before_retrying_and_recovery_clears_failure() {
         .await
         .unwrap();
     index.prepare_folder("INBOX".into(), 1, 3, 1).await.unwrap();
-    index.failed("INBOX".into(), 1, 3).await.unwrap();
+    index.failed("INBOX".into(), 1, 3, None).await.unwrap();
     assert_eq!(index.known("INBOX".into(), 1, 1, 3).await.unwrap(), vec![3]);
     index
         .run(|db, _| {
@@ -473,7 +510,7 @@ async fn status_writes_are_throttled_but_failure_and_recovery_are_immediate() {
 }
 
 #[tokio::test]
-async fn snapshot_capacity_is_released_and_broad_queries_are_rejected() {
+async fn snapshot_capacity_evicts_abandoned_cursors_and_rejects_broad_queries() {
     let root = tempfile::tempdir().unwrap();
     let config = IndexConfig {
         max_results: 1,
@@ -486,29 +523,25 @@ async fn snapshot_capacity_is_released_and_broad_queries_are_rejected() {
         .put("INBOX".into(), 1, document(1, "needle"))
         .await
         .unwrap();
-    let id = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
-        .await
-        .unwrap();
+    let search = Search::test("INBOX", 1, "f", "needle");
+    let id = index.snapshot(&search).await.unwrap();
+    let next = index.snapshot(&search).await.unwrap();
     assert!(matches!(
-        index
-            .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
-            .await,
-        Err(MailError::IndexUnavailable)
+        index.page(&search, id, None, 1).await,
+        Err(MailError::CursorExpired)
     ));
-    index.close_snapshot(id).await.unwrap();
-    let id = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
-        .await
-        .unwrap();
-    index.close_snapshot(id).await.unwrap();
+    assert_eq!(
+        index.page(&search, next, None, 1).await.unwrap().items[0].uid,
+        1
+    );
+    index.close_snapshot(next).await.unwrap();
     index
         .put("INBOX".into(), 1, document(2, "needle"))
         .await
         .unwrap();
     assert!(matches!(
         index
-            .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+            .snapshot(&crate::index::Search::test("INBOX", 1, "f", "needle"))
             .await,
         Err(MailError::SearchTooBroad)
     ));
@@ -535,12 +568,17 @@ async fn database_budget_failure_preserves_existing_searchable_content() {
     ));
     assert!(std::fs::metadata(&config.database_file).unwrap().len() <= config.max_database_bytes);
     let id = index
-        .snapshot("INBOX".into(), 1, "f".into(), "needle".into())
+        .snapshot(&crate::index::Search::test("INBOX", 1, "f", "needle"))
         .await
         .unwrap();
     assert_eq!(
         index
-            .page(id, "INBOX".into(), 1, "f".into(), 0, 20)
+            .page(
+                &crate::index::Search::test("INBOX", 1, "f", "needle"),
+                id,
+                None,
+                20
+            )
             .await
             .unwrap()
             .items[0]
@@ -687,13 +725,18 @@ async fn writes_preserve_content_snapshots_and_checkpoints_but_reject_stale_work
             .unwrap();
     }
     let drafts = index
-        .snapshot("Drafts".into(), 7, "filter".into(), "marker".into())
+        .snapshot(&crate::index::Search::test("Drafts", 7, "filter", "marker"))
         .await
         .unwrap();
     let stale = index.worker_view();
     index.invalidate(vec!["Drafts".into()]).await.unwrap();
     let page = index
-        .page(drafts, "Drafts".into(), 7, "filter".into(), 0, 10)
+        .page(
+            &crate::index::Search::test("Drafts", 7, "filter", "marker"),
+            drafts,
+            None,
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(page.items[0].uid, 999);
@@ -717,7 +760,7 @@ async fn writes_preserve_content_snapshots_and_checkpoints_but_reject_stale_work
         Err(MailError::IndexUnavailable)
     );
     assert_eq!(
-        stale.failed("Drafts".into(), 7, 998).await,
+        stale.failed("Drafts".into(), 7, 998, None).await,
         Err(MailError::IndexUnavailable)
     );
     assert_eq!(
@@ -784,4 +827,123 @@ async fn status_writer_waits_and_failures_do_not_block_database_work() {
         Err(MailError::IndexUnavailable)
     );
     assert_eq!(index.known("INBOX".into(), 7, 1, 1).await.unwrap(), vec![1]);
+}
+
+#[tokio::test]
+async fn weighted_relevance_prefers_subject_and_shows_body_for_header_hits() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 4, 4).await.unwrap();
+    for (uid, subject, body, received_at) in [
+        (1, "Orchid", "garden", Some(100)),
+        (2, "Garden", "orchid", Some(300)),
+        (3, "Garden", "orchid", Some(200)),
+        (4, "Garden", "orchid", None),
+    ] {
+        let mut d = document(uid, body);
+        d.subject = subject.into();
+        d.received_at = received_at;
+        index.put("INBOX".into(), 1, d).await.unwrap();
+    }
+    let mut search = Search::test("INBOX", 1, "digest", "orchid");
+    for (sort, expected) in [
+        (crate::mail::SearchSort::Relevance, [1, 2, 3, 4]),
+        (crate::mail::SearchSort::ReceivedDesc, [2, 3, 1, 4]),
+    ] {
+        search.sort = sort;
+        let id = index.snapshot(&search).await.unwrap();
+        let page = index.page(&search, id, None, 10).await.unwrap();
+        assert_eq!(
+            page.items.iter().map(|item| item.uid).collect::<Vec<_>>(),
+            expected
+        );
+        let header = page.items.iter().find(|item| item.uid == 1).unwrap();
+        assert_eq!(header.snippet.as_deref(), Some("garden"));
+    }
+}
+
+#[tokio::test]
+async fn browse_snapshot_survives_backfill_and_retry_beyond_the_text_result_cap() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(
+        IndexConfig {
+            max_results: 2,
+            ..configuration(root.path())
+        },
+        "owner".into(),
+    )
+    .await
+    .unwrap();
+    index.prepare_folder("INBOX".into(), 1, 7, 7).await.unwrap();
+    for uid in [1, 2, 4, 7] {
+        index
+            .put("INBOX".into(), 1, document(uid, "needle"))
+            .await
+            .unwrap();
+    }
+    index.failed("INBOX".into(), 1, 5, None).await.unwrap();
+    let mut search = Search::test("INBOX", 1, "digest", "needle");
+    assert_eq!(
+        index.snapshot(&search).await.unwrap_err(),
+        MailError::SearchTooBroad
+    );
+    search.query = None;
+    search.sort = crate::mail::SearchSort::ReceivedDesc;
+    let id = index.snapshot(&search).await.unwrap();
+    let first = index.page(&search, id, None, 1).await.unwrap();
+    assert_eq!(first.items[0].uid, 7);
+    assert!(first.more);
+    for uid in [5, 6] {
+        index
+            .put("INBOX".into(), 1, document(uid, "needle"))
+            .await
+            .unwrap();
+    }
+    let next = index
+        .page(&search, id, Some(first.items[0].position), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        next.items.iter().map(|i| i.uid).collect::<Vec<_>>(),
+        [5, 4, 2, 1]
+    );
+    assert!(!next.more);
+    assert_eq!(next.coverage.failed, 1);
+}
+
+#[tokio::test]
+async fn coverage_counts_follow_retries_removal_and_generation_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let index = Index::open(configuration(root.path()), "owner".into())
+        .await
+        .unwrap();
+    for folder in ["INBOX", "Sent"] {
+        index.prepare_folder(folder.into(), 1, 2, 2).await.unwrap();
+        let mut d = document(1, "partial");
+        d.truncated = true;
+        index.put(folder.into(), 1, d).await.unwrap();
+        index.failed(folder.into(), 1, 2, None).await.unwrap();
+    }
+    let counts = || {
+        index.run(|db, c| {
+            let status = coverage(db, c, None, false)?;
+            Ok((status.indexed, status.truncated, status.failed))
+        })
+    };
+    assert_eq!(counts().await.unwrap(), (2, 2, 2));
+    index.failed("INBOX".into(), 1, 1, None).await.unwrap();
+    assert_eq!(counts().await.unwrap(), (1, 1, 3));
+    index
+        .put("INBOX".into(), 1, document(1, "recovered"))
+        .await
+        .unwrap();
+    index
+        .finish_range("INBOX".into(), 1, 1, 2, vec![1])
+        .await
+        .unwrap();
+    assert_eq!(counts().await.unwrap(), (2, 1, 1));
+    index.prepare_folder("Sent".into(), 2, 0, 0).await.unwrap();
+    assert_eq!(counts().await.unwrap(), (1, 0, 0));
 }

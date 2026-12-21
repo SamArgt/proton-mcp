@@ -17,7 +17,7 @@ docker compose up -d
 
 From a **release bundle**, verify the published SHA-256 checksum and extract the archive into a fresh directory. Run the same commands there, replacing the build step with `docker compose pull bridge proton-mcp`. The bundle pins both images by digest and requires amd64 support. The dashboard reuses the MCP image.
 
-[config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. The services read `config.toml` at startup. You can change authentication, enable indexing or adjust mail permissions there. Docker settings live in [Compose files](#compose-files).
+[config.example.toml](../deploy/config.example.toml) selects **direct + static-token**. The services read `config.toml` at startup. You can change authentication, tune index storage or adjust mail permissions there. Docker settings live in [Compose files](#compose-files).
 
 1. Open [the dashboard](http://127.0.0.1:8766). Use this exact address with the default configuration; `localhost` is a different browser origin.
 2. Choose **Connect Proton Mail** and complete any authenticator-code or mailbox-password prompt. For an existing connected account, choose **Use signed-in account**.
@@ -41,7 +41,7 @@ services:
     ports: !override ["127.0.0.1:9877:8766"]
 ```
 
-For [monitoring](observability.md#standalone-docker-compose), supply your own collector access and credential mounts. Check `docker compose config` before starting. Keep published ports on loopback. Never add a host MCP mapping to the tunnel route. Keep the same MCP image for `proton-mcp`, `dashboard` and `prepare-tunnel` when overriding images. To isolate a second installation, choose a distinct project name with `docker compose -p NAME` and separate host ports and configuration.
+For [monitoring](observability.md#docker-compose), supply your own collector access and credential mounts. Check `docker compose config` before starting. Keep published ports on loopback. Never add a host MCP mapping to the tunnel route. Keep the same MCP image for `proton-mcp`, `dashboard` and `prepare-tunnel` when overriding images. To isolate a second installation, choose a distinct project name with `docker compose -p NAME` and separate host ports and configuration.
 
 ## Deployment architecture
 
@@ -156,9 +156,9 @@ After changing route, auth mode or tunnel settings, stop the whole stack with th
 
 For **OAuth**, set `deployment.oauth_trusted_origins` to newline-separated authorization-server discovery origins. Set `oauth.metadata_url` to the metadata URL reachable by the tunnel client, and `oauth.resource` to the exact resource advertised after tunnel rewriting. Match that audience on the authorization server and keep browser login reachable. Validate discovery and an authenticated call through the hosted client. The initializer generates the pinned tunnel client's configuration from TOML. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md)
 
-## Enable full-text indexing
+## Search index
 
-Set `enabled = true` in the `[index]` section of `config.toml`, then recreate MCP and the dashboard from `deploy/`:
+Indexing starts automatically after account setup. After changing storage settings in `config.toml`, recreate the affected services from `deploy/`.
 
 ```sh
 docker compose up -d --force-recreate proton-mcp dashboard
@@ -174,7 +174,7 @@ Indexed body extraction has a larger internal bounded budget than interactive `m
 
 ## Configuration and limits
 
-The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Edit managed deployment defaults in place. Uncomment placeholders only when needed. See [configuration ownership](configuration.md) for standalone operation and fixed state locations.
+The [complete example](../deploy/config.example.toml) lists every operator setting with its description and default. Edit managed deployment defaults in place. Uncomment placeholders only when needed. See [configuration ownership](configuration.md) for fixed state locations.
 
 The server rejects unknown settings. Internal timeouts, buffer sizes, parser limits and generated-file paths are owned by the application.
 
@@ -184,14 +184,14 @@ Keep the same Compose project name and volumes. `docker compose down -v` deletes
 
 [MCP Events](mcp-events.md) uses outbound HTTPS. Events and sending share `/var/lib/proton-mcp/state/state.db` on `mcp-state`. MCP keeps the separate `state-key` in `guided-keys`. Both routes use the same mounts.
 
-Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#enable-full-text-indexing) in `mail-index` without touching the other volumes.
+Bridge republishes its connection settings in `guided-mail`. You can [rebuild the search index](#search-index) in `mail-index` without touching the other volumes.
 
 ## Cold-restart test
 
 Use an explicitly provisioned test account containing synthetic messages. Do not use a personal mailbox for automated acceptance.
 
 1. Connect the account through the dashboard. Search, read an unread test message, and list its attachment metadata; verify it stays unread.
-2. With indexing enabled, wait for a completed scan and search for body text, including encoded and HTML messages. Verify coverage, pagination and restart resume.
+2. Wait for a completed scan and search for body text, including encoded and HTML messages. Verify coverage, pagination and restart resume.
 3. Run `docker compose down` without `-v`, then `docker compose up -d`. Confirm Bridge reuses its session, certificate binding and keychain, and MCP reuses its keys/index.
 4. Repeat tool calls and verify unread status. Delete or move a synthetic message and confirm index reconciliation, then test the selected direct or hosted tunnel client.
 
@@ -203,7 +203,7 @@ Synthetic tests and Docker rendering do not establish live Proton login, persist
 - MCP waiting for mailbox: connect or explicitly use the signed-in account in the dashboard.
 - HTTP 401/403: check selected auth mode, token/owner/scope and Host/Origin allowlists.
 - `mail_unavailable`: check Bridge status, certificate binding, resource limits and retry with backoff.
-- `index_unavailable`: indexing is disabled, not ready or failed. Check index status; do not interpret this as no matching mail.
+- `index_unavailable`: the folder index is unavailable or still initializing. Check index status; do not interpret this as no matching mail.
 - If startup fails, check `docker compose ps` and service logs. Compare `config.toml` with the example. `docker compose config` validates the YAML only.
 
 [Documentation index](README.md) · [Architecture](architecture.md) · [Authentication](authentication.md)

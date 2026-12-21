@@ -28,6 +28,8 @@ struct State {
     fetch_started: AtomicUsize,
     active: AtomicUsize,
     attachment: Mutex<Option<TestAttachment>>,
+    internal_dates: Mutex<std::collections::BTreeMap<u32, Option<&'static str>>>,
+    html: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -88,6 +90,7 @@ impl Fixture {
             },
             "test-owner".into(),
             vec![42; 32],
+            crate::index::Index::for_test(dir.path(), "test-owner").await,
         )
         .unwrap();
         let state = Arc::new(State {
@@ -100,6 +103,8 @@ impl Fixture {
             fetch_started: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
             attachment: Mutex::new(None),
+            internal_dates: Mutex::default(),
+            html: Mutex::default(),
         });
         let server_state = state.clone();
         let task = tokio::spawn(async move {
@@ -158,16 +163,36 @@ impl Fixture {
             .part_ref
     }
     async fn reference(&self) -> String {
-        self.adapter
-            .search(SearchInput {
-                limit: Some(1),
-                ..Default::default()
-            })
+        self.adapter.references.sign(Reference::Message {
+            folder: "INBOX".into(),
+            generation: 7,
+            uid: 42,
+        })
+    }
+    async fn seed(&self, folder: &str, count: u32) {
+        let index = &self.adapter.index;
+        index
+            .prepare_folder(folder.into(), 7, count, count)
             .await
-            .unwrap()
-            .messages
-            .remove(0)
-            .message_ref
+            .unwrap();
+        for uid in 1..=count {
+            index
+                .put(
+                    folder.into(),
+                    7,
+                    crate::index::Document {
+                        uid,
+                        received_at: Some(1796030100),
+                        subject: "Facture é".into(),
+                        sender: "robot@example.org".into(),
+                        recipients: String::new(),
+                        body: "Bonjour é".into(),
+                        truncated: false,
+                    },
+                )
+                .await
+                .unwrap();
+        }
     }
 }
 
@@ -250,20 +275,46 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
             }
             output.push_str("\r\n");
         } else if let Some(rest) = command.strip_prefix("UID FETCH ") {
-            state.fetch_started.fetch_add(1, Ordering::SeqCst);
-            if state.delay.load(Ordering::SeqCst) {
+            let metadata = command.ends_with("(UID INTERNALDATE)");
+            if !metadata {
+                state.fetch_started.fetch_add(1, Ordering::SeqCst);
+            }
+            if !metadata && state.delay.load(Ordering::SeqCst) {
                 // Wait for the client to close while the response is outstanding.
                 let mut pending = String::new();
                 let _ = stream.read_line(&mut pending).await;
                 return Ok(());
             }
             let (uids, query) = rest.split_once(' ').unwrap();
-            for uid in uids.split(',').map(|s| s.parse::<u32>().unwrap()) {
+            let requested: Vec<u32> = if let Some((low, high)) = uids.split_once(':') {
+                (low.parse::<u32>().unwrap()..=high.parse::<u32>().unwrap().min(42)).collect()
+            } else {
+                uids.split(',').rev().map(|s| s.parse().unwrap()).collect()
+            };
+            for uid in requested {
                 if uid == state.vanish.load(Ordering::SeqCst) {
                     continue;
                 }
                 output.push_str(&format!("* 1 FETCH (UID {uid}"));
-                if query.contains("BODYSTRUCTURE") {
+                let html = state.html.lock().unwrap();
+                if let Some(body) = &*html {
+                    if query.contains("BODYSTRUCTURE") {
+                        output.push_str(&format!(
+                            " BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"8BIT\" {} 1)",
+                            body.len()
+                        ));
+                    }
+                    if query.contains("BODY.PEEK[1.MIME]") {
+                        literal(
+                            &mut output,
+                            "1.MIME",
+                            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+                        );
+                    }
+                    if query.contains("BODY.PEEK[1]") {
+                        literal(&mut output, "1", body);
+                    }
+                } else if query.contains("BODYSTRUCTURE") {
                     let attachment = state.attachment.lock().unwrap();
                     let structure = attachment
                         .as_ref()
@@ -271,8 +322,16 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                         .unwrap_or(STRUCTURE);
                     output.push_str(&format!(" BODYSTRUCTURE {structure}"));
                 }
-                if query.contains("INTERNALDATE") {
-                    output.push_str(" INTERNALDATE \"30-Nov-2026 09:15:00 +0000\"");
+                if query.contains("INTERNALDATE")
+                    && let Some(date) = state
+                        .internal_dates
+                        .lock()
+                        .unwrap()
+                        .get(&uid)
+                        .copied()
+                        .unwrap_or(Some("30-Nov-2026 09:15:00 +0000"))
+                {
+                    output.push_str(&format!(" INTERNALDATE \"{date}\""));
                 }
                 if query.contains("BODY.PEEK[HEADER]") {
                     literal(&mut output, "HEADER", HEADER);
@@ -365,6 +424,7 @@ async fn synthetic_starttls_reads_unicode_and_metadata_without_marking_seen() {
 #[tokio::test]
 async fn search_cursor_is_stable_across_arrivals_and_continues_after_expunge() {
     let fixture = Fixture::new().await;
+    fixture.seed("INBOX", 42).await;
     fixture.state.vanish.store(42, Ordering::SeqCst);
     let page = fixture
         .adapter
@@ -424,39 +484,38 @@ async fn search_cursor_is_stable_across_arrivals_and_continues_after_expunge() {
 
 #[tokio::test]
 async fn empty_bounded_search_has_a_continuation() {
-    let fixture = Fixture::new().await;
-    fixture.state.next_uid.store(8193, Ordering::SeqCst);
-    let page = fixture
+    let mut fixture = Fixture::new().await;
+    fixture.adapter.limits.settings.scan_range = 2;
+    fixture.seed("INBOX", 3).await;
+    let input = SearchInput {
+        subject: Some("no-match".into()),
+        ..Default::default()
+    };
+    let first = fixture.adapter.search(input.clone()).await.unwrap();
+    assert!(first.messages.is_empty());
+    assert!(first.next_cursor.is_some());
+    let last = fixture
         .adapter
         .search(SearchInput {
-            subject: Some("no-match".into()),
-            ..Default::default()
+            cursor: first.next_cursor,
+            ..input
         })
         .await
         .unwrap();
-    assert!(page.messages.is_empty());
-    match fixture
-        .adapter
-        .references
-        .verify(page.next_cursor.as_deref().unwrap())
-        .unwrap()
-    {
-        Reference::Cursor { next_uid, .. } => assert_eq!(next_uid, 4096),
-        _ => panic!(),
-    }
-    assert_eq!(
+    assert!(last.messages.is_empty());
+    assert!(last.next_cursor.is_none());
+    assert!(
         fixture
             .commands()
             .iter()
-            .filter(|c| c.starts_with("UID SEARCH"))
-            .count(),
-        8
+            .all(|c| !c.starts_with("UID FETCH"))
     );
 }
 
 #[tokio::test]
 async fn references_bind_folder_and_reject_generation_change_and_missing_uid() {
     let fixture = Fixture::new().await;
+    fixture.seed("Folders/Caf&AOk-", 42).await;
     let reference = fixture.reference().await;
     let folder = fixture.adapter.references.sign(Reference::Folder {
         folder: "Folders/Caf&AOk-".into(),
@@ -573,7 +632,7 @@ fn validates_filters_and_modified_utf7() {
         })
         .is_err()
     );
-    let (query, _, _) = search_filters(&SearchInput {
+    let (query, _) = search_filters(&SearchInput {
         recipient: Some("person@example.org".into()),
         unread: Some(true),
         ..Default::default()
@@ -583,11 +642,149 @@ fn validates_filters_and_modified_utf7() {
 }
 
 #[tokio::test]
+async fn received_order_beats_uid_order_across_pages_and_rejects_sort_changes() {
+    let fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.set_boundary(7, 5);
+    // Same instant with different offsets, followed by March and an unknown date.
+    fixture.state.internal_dates.lock().unwrap().extend([
+        (1, Some("10-Dec-2026 10:00:00 +0000")),
+        (2, Some("10-Dec-2026 11:00:00 +0100")),
+        (3, None),
+        (4, Some("09-Mar-2026 10:00:00 +0000")),
+    ]);
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let uid = |m: &SearchMessage| adapter.references.message(&m.message_ref).unwrap().2;
+    let input = SearchInput {
+        limit: Some(1),
+        unread: Some(true),
+        ..Default::default()
+    };
+    let first = adapter.search(input.clone()).await.unwrap();
+    assert_eq!(first.sort, SearchSort::ReceivedDesc);
+    assert_eq!(first.index.pending, 0);
+    assert!(first.messages[0].snippet.is_none());
+    assert_eq!(uid(&first.messages[0]), 2);
+    fixture.set_boundary(7, 6);
+    let stale = adapter.search(input.clone()).await.unwrap();
+    assert_eq!(stale.index.pending, 1);
+    assert_eq!(stale.index.state, "indexing");
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let mut ids = vec![2];
+    let mut cursor = first.next_cursor;
+    while let Some(value) = cursor {
+        let next = adapter
+            .search(SearchInput {
+                cursor: Some(value),
+                ..input.clone()
+            })
+            .await
+            .unwrap();
+        ids.extend(next.messages.iter().map(uid));
+        cursor = next.next_cursor;
+    }
+    assert_eq!(ids, [2, 1, 4, 3]);
+    let query = SearchInput {
+        query: Some("bonjour".into()),
+        ..input
+    };
+    let text = adapter.search(query.clone()).await.unwrap();
+    assert_eq!(text.sort, SearchSort::Relevance);
+    assert_eq!(uid(&text.messages[0]), 2);
+    let commands = fixture.commands().len();
+    assert_eq!(
+        adapter
+            .search(SearchInput {
+                cursor: text.next_cursor,
+                sort: Some(SearchSort::ReceivedDesc),
+                ..query.clone()
+            })
+            .await
+            .unwrap_err(),
+        MailError::InvalidReference
+    );
+    assert_eq!(
+        adapter
+            .search(SearchInput {
+                sort: Some(SearchSort::Relevance),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+        MailError::InvalidArguments
+    );
+    assert_eq!(fixture.commands().len(), commands);
+    let by_date = adapter
+        .search(SearchInput {
+            sort: Some(SearchSort::ReceivedDesc),
+            limit: Some(10),
+            ..query
+        })
+        .await
+        .unwrap();
+    assert_eq!(by_date.sort, SearchSort::ReceivedDesc);
+    assert_eq!(
+        by_date.messages.iter().map(uid).collect::<Vec<_>>(),
+        [2, 1, 5, 4, 3]
+    );
+    assert!(
+        fixture
+            .commands()
+            .iter()
+            .any(|c| c.starts_with("UID SEARCH") && c.contains("UNSEEN"))
+    );
+}
+
+#[tokio::test]
+async fn html_padding_does_not_consume_read_or_index_budget_and_late_matches_get_context() {
+    let mut fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.set_boundary(7, 2);
+    let padding = "\u{200c}\u{a0}".repeat(15000);
+    let html = format!(
+        "<p>{padding}Welcome {}</p><p>Votre facture spéciale arrive demain.</p>",
+        "intro ".repeat(120)
+    );
+    *fixture.state.html.lock().unwrap() = Some(html);
+    Arc::get_mut(&mut fixture.adapter.index)
+        .unwrap()
+        .config
+        .output_bytes = 1024;
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let mut result = adapter
+        .search(SearchInput {
+            query: Some("speciale".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.index.truncated, 0);
+    let hit = result.messages.remove(0);
+    let snippet = hit.snippet.unwrap();
+    assert!(
+        snippet.contains("facture spéciale arrive")
+            && snippet.len() <= 512
+            && !snippet.contains("Welcome")
+    );
+    let message = adapter
+        .read(MessageInput {
+            message_ref: hit.message_ref,
+        })
+        .await
+        .unwrap();
+    assert!(
+        message.text.contains("Welcome") && message.text.contains("spéciale") && !message.truncated
+    );
+    assert!(message.text.len() < 1024);
+}
+
+#[tokio::test]
 async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
     let mut fixture = Fixture::new().await;
     fixture.state.next_uid.store(5, Ordering::SeqCst);
     let config = crate::index::IndexConfig {
-        enabled: true,
         database_file: fixture._dir.path().join("index.db"),
         key_file: fixture._dir.path().join("index.key"),
         status_file: fixture._dir.path().join("status.json"),
@@ -598,7 +795,7 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
     let index = crate::index::Index::open(config, "test-owner".into())
         .await
         .unwrap();
-    fixture.adapter = fixture.adapter.clone().with_index(index.clone());
+    fixture.adapter.index = index.clone();
     fixture.adapter.index_cycle(&index).await.unwrap();
     let input = SearchInput {
         query: Some("bonjour".into()),
@@ -608,7 +805,7 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
     let first = fixture.adapter.search(input.clone()).await.unwrap();
     assert_eq!(first.messages.len(), 1);
     assert_eq!(first.messages[0].snippet.as_deref(), Some("Bonjour é"));
-    assert_eq!(first.index.as_ref().unwrap().pending, 2);
+    assert_eq!(first.index.pending, 2);
     let cursor = first.next_cursor.clone().unwrap();
     // Adding the remainder of the backfill must not insert new results into this snapshot.
     fixture.state.next_uid.store(6, Ordering::SeqCst);
@@ -632,7 +829,7 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
         .await
         .unwrap();
     assert_eq!(fresh.messages.len(), 5);
-    assert_eq!(fresh.index.unwrap().pending, 0);
+    assert_eq!(fresh.index.pending, 0);
     // Expunged messages are never returned even before the next reconciliation.
     fixture.state.vanish.store(5, Ordering::SeqCst);
     let live = fixture.adapter.search(input.clone()).await.unwrap();
@@ -683,7 +880,6 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
     for recovery in ["rebuild", "generation", "restore", "restart"] {
         let directory = fixture._dir.path().join(recovery);
         let mut config = crate::index::IndexConfig {
-            enabled: true,
             database_file: directory.join("index.db"),
             key_file: directory.join("index.key"),
             status_file: directory.join("status.json"),
@@ -700,7 +896,7 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         let index = crate::index::Index::open(config.clone(), "test-owner".into())
             .await
             .unwrap();
-        fixture.adapter = base_adapter.clone().with_index(index.clone());
+        fixture.adapter.index = index.clone();
         let first = fixture.adapter.search(input.clone()).await.unwrap();
         let old_cursor = first.next_cursor.unwrap();
         let old_reference = fixture.adapter.references.verify(&old_cursor).unwrap();
@@ -725,7 +921,7 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         let index = crate::index::Index::open(config, "test-owner".into())
             .await
             .unwrap();
-        fixture.adapter = base_adapter.clone().with_index(index.clone());
+        fixture.adapter.index = index.clone();
         if matches!(recovery, "rebuild" | "generation") {
             fixture.adapter.index_cycle(&index).await.unwrap();
         }
@@ -806,7 +1002,6 @@ async fn query_requires_index_and_live_bridge() {
         MailError::IndexUnavailable
     );
     let config = crate::index::IndexConfig {
-        enabled: true,
         database_file: fixture._dir.path().join("index.db"),
         key_file: fixture._dir.path().join("index.key"),
         status_file: fixture._dir.path().join("status.json"),
@@ -815,7 +1010,7 @@ async fn query_requires_index_and_live_bridge() {
     let index = crate::index::Index::open(config, "test-owner".into())
         .await
         .unwrap();
-    fixture.adapter = fixture.adapter.clone().with_index(index);
+    fixture.adapter.index = index;
     fixture.task.abort();
     let _ = (&mut fixture.task).await;
     assert_eq!(
@@ -1263,7 +1458,6 @@ async fn indexer_yields_to_writes_and_does_not_restore_invalidated_content() {
     fixture.adapter.limits.deadline = Duration::from_millis(500);
     let index = crate::index::Index::open(
         crate::index::IndexConfig {
-            enabled: true,
             database_file: fixture._dir.path().join("index.db"),
             key_file: fixture._dir.path().join("index.key"),
             status_file: fixture._dir.path().join("status.json"),
@@ -1275,7 +1469,7 @@ async fn indexer_yields_to_writes_and_does_not_restore_invalidated_content() {
     )
     .await
     .unwrap();
-    fixture.adapter = fixture.adapter.clone().with_index(index.clone());
+    fixture.adapter.index = index.clone();
     let worker = tokio::spawn({
         let adapter = fixture.adapter.clone();
         let index = index.clone();
@@ -1329,11 +1523,21 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
     fixture.adapter.index_cycle(&index).await.unwrap();
     assert_eq!(fixture.state.fetch_started.load(Ordering::SeqCst), 2);
     let snapshot = index
-        .snapshot("INBOX".into(), 7, "filter".into(), "synthetic".into())
+        .snapshot(&crate::index::Search::test(
+            "INBOX",
+            7,
+            "filter",
+            "synthetic",
+        ))
         .await
         .unwrap();
     let page = index
-        .page(snapshot, "INBOX".into(), 7, "filter".into(), 0, 10)
+        .page(
+            &crate::index::Search::test("INBOX", 7, "filter", "synthetic"),
+            snapshot,
+            None,
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(page.coverage.failed, 2);

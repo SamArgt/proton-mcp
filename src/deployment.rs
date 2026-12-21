@@ -140,9 +140,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
     if let Some(token) = &config.static_token {
         protected.push(&token.token_file);
     }
-    if let Some(token) = &config.dashboard_token_file {
-        protected.push(token);
-    }
+    protected.push(&config.dashboard.token_file);
     for path in protected {
         let parent = path.parent().ok_or("invalid protected path")?;
         let parent = parent
@@ -154,13 +152,7 @@ pub fn prepare_tunnel(config: &Config, output: &Path) -> Result<(), String> {
             );
         }
     }
-    for directory in [
-        Some(&config.state_directory),
-        config.guided_mailbox.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for directory in [&config.state_directory, &config.guided_mailbox] {
         let directory = directory
             .canonicalize()
             .unwrap_or_else(|_| directory.clone());
@@ -275,9 +267,9 @@ mod tests {
         c.index.key_file = root.join("keys/index-key");
         c.index.database_file = root.join("index/search.db");
         c.index.status_file = root.join("status/status.json");
-        c.dashboard_token_file = Some(root.join("dashboard/mcp-token"));
+        c.dashboard.token_file = root.join("dashboard/mcp-token");
         c.state_directory = root.join("state");
-        c.guided_mailbox = Some(root.join("mailbox"));
+        c.guided_mailbox = root.join("mailbox");
         c.listen_addr = "127.0.0.1:8765".parse().unwrap();
         c.deployment.insert("route".into(), "tunnel".into());
         c

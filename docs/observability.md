@@ -21,7 +21,7 @@ flowchart LR
     UI -->|Query| Storage
 ```
 
-A collector is a running service, commonly an OpenTelemetry Collector or Grafana Alloy container. It receives, processes and forwards telemetry; storage and querying belong to the backends. An existing collector can serve multiple applications, including a standalone Compose deployment. Container stdout needs a collector on the Docker host or Kubernetes node; a remote OTLP endpoint alone cannot read those logs.
+A collector is a running service, commonly an OpenTelemetry Collector or Grafana Alloy container. It receives, processes and forwards telemetry; storage and querying belong to the backends. An existing collector can serve multiple applications, including a Compose deployment. Container stdout needs a collector on the Docker host or Kubernetes node; a remote OTLP endpoint alone cannot read those logs.
 
 ## Runtime configuration
 
@@ -42,11 +42,11 @@ sample_ratio = 0.1
 
 The endpoint is the complete OTLP HTTP/protobuf URL, including `/v1/traces`, normally on port 4318. OTLP gRPC/4317 is not supported. Use HTTPS across untrusted networks; bearer authentication requires it. CA verification remains enabled; an optional PEM adds trust without disabling hostname verification. Redirects and proxy environment variables are disabled. The bearer file contains only the token, without `Bearer `.
 
-Omitted observability settings disable both listeners/exporters. Native metrics bind loopback; managed deployments bind private container/Pod interfaces on fixed ports 9464 and 9465. Metrics remain disabled until selected. Queue, batch and timeout bounds are internal policy. Invalid enabled settings or unreadable configured secrets fail startup. Healthcheck, key preparation and index rebuild commands never bind metrics or create exporters.
+Omitted observability settings disable both listeners/exporters. Metrics bind private container/Pod interfaces on fixed ports 9464 and 9465. Metrics remain disabled until selected. Queue, batch and timeout bounds are internal policy. Invalid enabled settings or unreadable configured secrets fail startup. Healthcheck, key preparation and index rebuild commands never bind metrics or create exporters.
 
 The trace queue is bounded per process, including spans currently exporting. Full queues drop spans; requests do not wait for export. The SDK retries transient failures within the export time budget. Shutdown attempts a bounded flush; queued telemetry may be lost. Rust stdout uses a lossy 1,024-record queue so a slow log sink cannot block mail calls. Telemetry failure does not change mail results, health probes or readiness.
 
-## Standalone Docker Compose
+## Docker Compose
 
 Monitoring is optional and operator-managed. The supplied Compose files publish no metrics ports and mount no telemetry credentials. Use your own Docker network or local override to connect a trusted scraper to `bridge:9464/metrics` and `dashboard:9465/metrics`. MCP shares Bridge’s network namespace. Keep these unauthenticated endpoints private.
 

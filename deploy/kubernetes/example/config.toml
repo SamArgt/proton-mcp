@@ -24,8 +24,6 @@ route = "direct"
 # No default; required for tunnel + OAuth. Trusted HTTPS discovery origins,
 # separated by \n when more than one is needed. Example:
 # oauth_trusted_origins = "https://auth.example.com"
-# Native processes only: directory for trace credentials, relative to the working directory.
-# telemetry_secrets_directory = "private/telemetry"
 
 [dashboard]
 # Exact operator browser origin. Set when changing ports or using a proxy.
@@ -50,9 +48,8 @@ mcp_url = "http://127.0.0.1:8765/mcp"
 [events]
 enabled = false
 
-# Persist an encrypted full-text search cache; requires a managed Bridge deployment.
+# MCP always maintains its encrypted search index.
 [index]
-enabled = false
 # Main database budget (1 GiB); reserve extra disk space for journals.
 # Increase this and restart to resume after reaching capacity; no rebuild needed.
 max_database_bytes = 1073741824
@@ -91,28 +88,3 @@ sample_ratio = 1.0
 bearer_token = false
 # Load ca.pem to add collector trust; certificate/name verification remains enabled.
 custom_ca = false
-
-# Native process only: leave BOTH standalone sections commented in Compose/Kubernetes.
-# Default: absent (managed Bridge + dashboard). Selecting standalone requires the
-# direct route, an externally managed Bridge, and indexing disabled. For a minimal
-# native setup, see deploy/config.standalone.toml.
-# [standalone]
-# Absolute root for MCP keys, operational state and the search index. No default.
-# state_directory = "/var/lib/proton-mcp"
-# Native MCP bind address (only native processes can override the internal listener).
-# listen_addr = "127.0.0.1:8765"
-# External Bridge SMTP STARTTLS endpoint; loopback only.
-# smtp_address = "127.0.0.1:1025"
-# No default; required when any write permission is enabled. Account address example:
-# sender = "sender@example.org"
-
-# [standalone.bridge]
-# No defaults for these four external Bridge inputs; all required in standalone mode.
-# Numeric loopback IMAP STARTTLS endpoint. Example:
-# address = "127.0.0.1:1143"
-# Expected IP/DNS SAN on the pinned public certificate. Example:
-# tls_server_name = "127.0.0.1"
-# Exported public certificate pin(s), never a private key or system CA bundle. Example:
-# certificate_file = "/etc/proton-mcp/bridge-cert.pem"
-# Credential TOML containing username/password; keep it private. Example:
-# credential_file = "/etc/proton-mcp/bridge-client.toml"

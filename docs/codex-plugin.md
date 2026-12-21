@@ -115,7 +115,7 @@ codex plugin add proton@proton-mcp
 codex plugin list --marketplace proton-mcp
 ```
 
-Start a new session to use the skills. Version 0.3.0 includes [search-mail](../plugins/proton/skills/search-mail/SKILL.md), [compose-mail](../plugins/proton/skills/compose-mail/SKILL.md) and [organize-mail](../plugins/proton/skills/organize-mail/SKILL.md). The package contains no MCP server declaration, tunnel ID or credentials. ChatGPT's private MCP plugin is a separate connection and does not install these GitHub skills.
+Start a new session to use the skills. Version 0.4.0 includes [search-mail](../plugins/proton/skills/search-mail/SKILL.md), [compose-mail](../plugins/proton/skills/compose-mail/SKILL.md) and [organize-mail](../plugins/proton/skills/organize-mail/SKILL.md). The package contains no MCP server declaration, tunnel ID or credentials. ChatGPT's private MCP plugin is a separate connection and does not install these GitHub skills.
 
 The [plugin manifest](../plugins/proton/plugin.json) is versioned independently of the stack. Keep this example synchronized when [changing the package](ci-releases.md#plugin-version-gate).
 
@@ -123,7 +123,7 @@ The [plugin manifest](../plugins/proton/plugin.json) is versioned independently 
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "proton",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Skills for searching, composing and organizing Proton Mail. Connect your Proton MCP server separately."
 }
 ```
@@ -150,7 +150,7 @@ The skills package sets no approval policy. For a hosted connection, configure e
 
 1. Use an explicitly provisioned test account and a fresh client profile. Verify the selected connection and authentication mode before enabling writes.
 2. Ask “Use Proton Mail to list my folders with `mail_list_folders`.” Check that the selected server actually returns folders. Seeing skills or a saved configuration alone does not verify access.
-3. In a new conversation, request the filename on a synthetic test invoice. Verify that the client discovers the six read tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone. With indexing enabled, also search for known body text and check the returned coverage before treating missing matches as absent mail. [Search contract](mail-tools.md#full-text-query)
+3. In a new conversation, request the filename on a synthetic test invoice. Verify that the client discovers the six read tools, searches for the message, then passes its message reference to `mail_list_attachments`. The filename can be returned from metadata alone. Also search for known body text and check the returned coverage before treating missing matches as absent mail. [Search contract](mail-tools.md#full-text-query)
 4. Enable only the intended test capabilities and verify tool discovery. Exercise each write on synthetic mail; test that read/unread and send each prompt independently even when ordinary writes are allowed. Cancel each prompt and verify no mutation occurred. Run this for the actual host, plugin/direct registration, route and auth mode. Local protocol tests do not establish client approval behavior.
 5. Exercise the [acceptance checks](deployment-compose.md#cold-restart-test) for the selected route and mode, including rejection of another subject in OAuth mode.
 

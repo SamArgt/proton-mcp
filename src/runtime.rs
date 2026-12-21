@@ -15,18 +15,15 @@ use tokio_util::sync::CancellationToken;
 pub async fn serve(mut config: Config) -> Result<(), String> {
     let auth_mode = config.auth_mode;
     let listen_addr = config.listen_addr;
-    let guided_mailbox = config.guided_mailbox.clone();
-    let dashboard_token_file = config.dashboard_token_file.clone();
-    if let Some(path) = &dashboard_token_file {
-        guided::publish_dashboard_token_with_limit(None, path, config.auth_limits.max_token_bytes)?;
-    }
+    let root = config.guided_mailbox.clone();
+    let path = &config.dashboard.token_file;
+    guided::publish_dashboard_token_with_limit(None, path, config.auth_limits.max_token_bytes)?;
     guided::ensure_key(&config.reference_key_file)?;
     if let (AuthMode::StaticToken, Some(settings)) = (auth_mode, &config.static_token) {
         guided::ensure_key(&settings.token_file)?;
     }
     let reference_key = config.reference_key()?;
-    if let Some(path) = &dashboard_token_file
-        && auth_mode == AuthMode::StaticToken
+    if auth_mode == AuthMode::StaticToken
         && let Some(settings) = &mut config.static_token
     {
         guided::publish_dashboard_token_with_limit(
@@ -48,23 +45,10 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     .map_err(|error| error.to_string())?
     .with_permissions(config.write.permissions)
     .map_err(|error| error.to_string())?;
-    crate::observability::metrics().value(
-        "service",
-        "waiting_for_mailbox",
-        config.guided_mailbox.is_some() as i64,
-    );
-    let (reference_owner, generation, material) = if let Some(root) = guided_mailbox {
-        let (owner, name, material) = tokio::select! {
-            result = guided::activate(&mut config, &root) => result?,
-            _ = shutdown_signal() => return Ok(()),
-        };
-        (owner, Some((root, name)), material)
-    } else {
-        (
-            config.mailbox_owner.clone(),
-            None,
-            crate::mail::BridgeMaterial::load(&config.bridge, &config.mail)?,
-        )
+    crate::observability::metrics().value("service", "waiting_for_mailbox", 1);
+    let (reference_owner, generation, material) = tokio::select! {
+        result = guided::activate(&mut config, &root) => result?,
+        _ = shutdown_signal() => return Ok(()),
     };
     crate::observability::metrics().value("service", "waiting_for_mailbox", 0);
     let state = if config.events_enabled || config.write.permissions.send {
@@ -79,10 +63,12 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     } else {
         None
     };
-    let mut mail = MailAdapter::from_material(
+    let index = Index::open(config.index, reference_owner.clone()).await?;
+    let mail = MailAdapter::from_material(
         config.bridge,
         reference_owner.clone(),
         reference_key.clone(),
+        index,
         config.mail,
         material,
     )?
@@ -92,10 +78,6 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
         reference_key,
         state.clone(),
     )?;
-    if config.index.enabled {
-        let index = Index::open(config.index.clone(), reference_owner.clone()).await?;
-        mail = mail.with_index(index);
-    }
     let shutdown = CancellationToken::new();
     let mail = Arc::new(mail);
     let events = if config.events_enabled {
@@ -127,12 +109,10 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     if let Some(events) = events {
         workers.spawn(worker("events", events.run(shutdown.clone())));
     }
-    if config.index.enabled {
-        workers.spawn(worker(
-            "index",
-            (*mail).clone().run_indexer(shutdown.clone()),
-        ));
-    }
+    workers.spawn(worker(
+        "index",
+        (*mail).clone().run_indexer(shutdown.clone()),
+    ));
     workers.spawn(worker(
         "readiness",
         monitor_mailbox(mail, observations, shutdown.clone()),
@@ -140,15 +120,11 @@ pub async fn serve(mut config: Config) -> Result<(), String> {
     crate::observability::metrics().value("service", "serving", 1);
     tracing::info!(event = "service_serving", "MCP server listening");
     let stop = async {
-        if let Some((root, name)) = generation {
-            tokio::select! {
-                _ = shutdown_signal() => {},
-                _ = guided::wait_for_replacement(&root, &name, config.guided.poll_interval_ms) => {
-                    tracing::info!("Bridge mailbox settings changed; restarting MCP");
-                }
+        tokio::select! {
+            _ = shutdown_signal() => {},
+            _ = guided::wait_for_replacement(&root, &generation, config.guided.poll_interval_ms) => {
+                tracing::info!("Bridge mailbox settings changed; restarting MCP");
             }
-        } else {
-            shutdown_signal().await;
         }
     };
     let http = axum::serve(listener, app)

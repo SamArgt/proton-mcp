@@ -299,8 +299,9 @@ mod tests {
         // must never reopen the removed generation after activation.
         crate::mail::MailAdapter::from_material(
             config.bridge,
-            owner,
+            owner.clone(),
             vec![7; 32],
+            crate::index::Index::for_test(temp.path(), &owner).await,
             config.mail,
             material,
         )

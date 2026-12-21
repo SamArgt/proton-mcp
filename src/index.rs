@@ -1,9 +1,11 @@
 //! Encrypted, account-bound, disposable search cache. Only the mail adapter can feed it.
 mod rebuild;
 mod schema;
+mod search;
 use crate::mail::MailError;
 use crate::observability as obs;
 use rusqlite::{Connection, OptionalExtension, params};
+pub(crate) use search::{Position, Search};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
@@ -19,7 +21,6 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
 pub struct IndexConfig {
-    pub enabled: bool,
     pub rebuild_generation: u64,
     pub database_file: PathBuf,
     pub key_file: PathBuf,
@@ -45,7 +46,6 @@ pub struct IndexConfig {
 impl Default for IndexConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             rebuild_generation: 0,
             database_file: "/var/lib/proton-mcp/index/search.db".into(),
             key_file: "/etc/proton-mcp/index-key".into(),
@@ -153,24 +153,13 @@ pub struct Index {
 }
 #[derive(Debug)]
 pub(crate) struct Document {
+    pub received_at: Option<i64>,
     pub uid: u32,
     pub subject: String,
     pub sender: String,
     pub recipients: String,
     pub body: String,
     pub truncated: bool,
-}
-#[derive(Debug)]
-pub(crate) struct Candidate {
-    pub uid: u32,
-    pub snippet: String,
-}
-#[derive(Debug)]
-pub(crate) struct Snapshot {
-    pub id: i64,
-    pub items: Vec<Candidate>,
-    pub total: usize,
-    pub coverage: Coverage,
 }
 fn unavailable<E>(_: E) -> MailError {
     MailError::IndexUnavailable
@@ -187,6 +176,20 @@ pub(crate) fn now() -> i64 {
 }
 
 impl Index {
+    #[cfg(test)]
+    pub(crate) async fn for_test(root: &std::path::Path, owner: &str) -> Arc<Self> {
+        Self::open(
+            IndexConfig {
+                database_file: root.join("test-index.db"),
+                key_file: root.join("test-index.key"),
+                status_file: root.join("test-status.json"),
+                ..Default::default()
+            },
+            owner.into(),
+        )
+        .await
+        .unwrap()
+    }
     pub async fn open(config: IndexConfig, owner: String) -> Result<Arc<Self>, String> {
         config.validate()?;
         let c = config.clone();
@@ -391,10 +394,12 @@ impl Index {
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
             require_folder(db, &folder, generation)?;
+            // A retry only repairs text. The initial metadata and monotonic ID
+            // remain stable throughout this UID's lifetime, including on failure.
             db.execute(
                 "INSERT INTO documents(
-                     folder,generation,uid,subject,sender,recipients,body,truncated,failed
-                 ) VALUES(?,?,?,?,?,?,?,?,0)
+                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,failed
+                 ) VALUES(?,?,?,?,?,?,?,?,?,0)
                  ON CONFLICT(folder,generation,uid) DO UPDATE SET
                      subject=excluded.subject,sender=excluded.sender,
                      recipients=excluded.recipients,body=excluded.body,
@@ -403,6 +408,7 @@ impl Index {
                     folder,
                     generation,
                     document.uid,
+                    document.received_at,
                     document.subject,
                     document.sender,
                     document.recipients,
@@ -420,16 +426,17 @@ impl Index {
         folder: String,
         generation: u32,
         uid: u32,
+        received_at: Option<i64>,
     ) -> Result<(), MailError> {
         self.run(move |db, _| {
             require_folder(db, &folder, generation)?;
             db.execute(
                 "INSERT INTO documents(
-                     folder,generation,uid,subject,sender,recipients,body,truncated,failed,failed_at
-                 ) VALUES(?,?,?,'','','','',0,1,?)
+                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,failed,failed_at
+                 ) VALUES(?,?,?,?,'','','','',0,1,?)
                  ON CONFLICT(folder,generation,uid) DO UPDATE SET
                      failed=1,failed_at=excluded.failed_at",
-                params![folder, generation, uid, now()],
+                params![folder, generation, uid, received_at, now()],
             )
             .map_err(sql_error)?;
             Ok(())
@@ -572,131 +579,6 @@ impl Index {
         })
         .await
     }
-    pub(crate) async fn snapshot(
-        &self,
-        folder: String,
-        generation: u32,
-        filter: String,
-        query: String,
-    ) -> Result<i64, MailError> {
-        let expression = expression(&query, &self.config)?;
-        self.run(move |db, c| {
-            let g: Option<u32> = db
-                .query_row(
-                    "SELECT generation FROM folders WHERE name=?",
-                    [&folder],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql_error)?;
-            if g != Some(generation) {
-                return Err(MailError::IndexUnavailable);
-            }
-            let tx = db.transaction().map_err(sql_error)?;
-            tx.execute("DELETE FROM sessions WHERE expires<=?", [now()])
-                .map_err(sql_error)?;
-            let count: i64 = tx
-                .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
-                .map_err(sql_error)?;
-            if count >= c.max_sessions as i64 {
-                return Err(MailError::IndexUnavailable);
-            }
-            let ids: Vec<u32> = {
-                let mut q = tx
-                    .prepare(
-                        "SELECT d.uid FROM documents_fts
-                         JOIN documents d ON d.id=documents_fts.rowid
-                         WHERE documents_fts MATCH ? AND d.folder=? AND d.generation=? AND d.failed=0
-                         ORDER BY d.uid DESC LIMIT ?",
-                    )
-                    .map_err(sql_error)?;
-                q.query_map(
-                    params![expression, folder, generation, (c.max_results + 1) as i64],
-                    |r| r.get(0),
-                )
-                .map_err(sql_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_error)?
-            };
-            if ids.len() > c.max_results {
-                return Err(MailError::SearchTooBroad);
-            }
-            tx.execute(
-                "INSERT INTO sessions(folder,generation,filter,expires,uids)
-                 VALUES(?,?,?,?,?)",
-                params![
-                    folder,
-                    generation,
-                    filter,
-                    now() + c.session_ttl_seconds as i64,
-                    serde_json::to_string(&ids).map_err(unavailable)?
-                ],
-            )
-            .map_err(sql_error)?;
-            let id = tx.last_insert_rowid();
-            tx.commit().map_err(sql_error)?;
-            Ok(id)
-        })
-        .await
-    }
-
-    pub(crate) async fn page(
-        &self,
-        id: i64,
-        folder: String,
-        generation: u32,
-        filter: String,
-        offset: usize,
-        count: usize,
-    ) -> Result<Snapshot, MailError> {
-        let storage_full = self.storage_full.clone();
-        self.run(move |db, c| {
-            let session: Option<(String, u32, String, i64, String)> = db
-                .query_row(
-                    "SELECT folder,generation,filter,expires,uids FROM sessions
-                     WHERE id=?",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                )
-                .optional()
-                .map_err(sql_error)?;
-            let Some((f, g, q, expires, raw)) = session else {
-                return Err(MailError::CursorExpired);
-            };
-            if expires <= now() {
-                return Err(MailError::CursorExpired);
-            }
-            if f != folder || g != generation || q != filter {
-                return Err(MailError::InvalidReference);
-            }
-            let uids: Vec<u32> = serde_json::from_str(&raw).map_err(unavailable)?;
-            if offset > uids.len() {
-                return Err(MailError::InvalidReference);
-            }
-            let mut items = Vec::new();
-            for uid in uids.iter().skip(offset).take(count) {
-                let body: Option<String> = db
-                    .query_row(
-                        "SELECT substr(body,1,?) FROM documents
-                         WHERE folder=? AND generation=? AND uid=? AND failed=0",
-                        params![c.snippet_bytes as i64, folder, generation, uid],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(sql_error)?;
-                let mut snippet = body.unwrap_or_default();
-                truncate(&mut snippet, c.snippet_bytes);
-                items.push(Candidate { uid: *uid, snippet });
-            }
-            Ok(Snapshot {
-                id,
-                items,
-                total: uids.len(),
-                coverage: coverage(db, c, Some(&folder), storage_full.load(Ordering::Relaxed))?,
-            })
-        })
-        .await
-    }
     pub(crate) async fn close_snapshot(&self, id: i64) -> Result<(), MailError> {
         self.run(move |db, _| {
             db.execute("DELETE FROM sessions WHERE id=?", [id])
@@ -811,23 +693,35 @@ fn coverage(
         .pragma_query_value(None, "cipher_page_size", |r| r.get(0))
         .map_err(sql_error)?;
     let page_size: u32 = page_size.parse().map_err(unavailable)?;
-    let (indexed, truncated, failed): (i64, i64, i64) = db
-        .query_row(
-            "SELECT coalesce(sum(failed=0),0),coalesce(sum(truncated AND failed=0),0),
-                 coalesce(sum(failed),0)
-             FROM documents WHERE (? IS NULL OR folder=?)",
-            params![folder, folder],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(sql_error)?;
-    let (expected, unfinished, last): (i64, i64, Option<i64>) = db
-        .query_row(
-            "SELECT coalesce(sum(expected),0),
-                 coalesce(sum(next_uid>0 OR last_synced IS NULL),0),min(last_synced)
-             FROM folders WHERE (? IS NULL OR name=?)",
-            params![folder, folder],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    // Document triggers keep these totals current in the same transaction as
+    // the FTS postings. Opening a first page never scans the folder's messages.
+    let totals = "SELECT coalesce(sum(indexed_count),0),coalesce(sum(truncated_count),0),
+                  coalesce(sum(failed_count),0),coalesce(sum(expected),0),
+                  coalesce(sum(next_uid>0 OR last_synced IS NULL),0),min(last_synced)
+                  FROM folders";
+    let sql = if folder.is_some() {
+        format!("{totals} WHERE name=?")
+    } else {
+        totals.into()
+    };
+    let (indexed, truncated, failed, expected, unfinished, last): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+    ) = db
+        .query_row(&sql, rusqlite::params_from_iter(folder), |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
         .map_err(sql_error)?;
     Ok(Coverage {
         state: if full {

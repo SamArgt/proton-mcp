@@ -124,19 +124,24 @@ impl TestPeer {
         } else {
             None
         };
-        let adapter = MailAdapter::new(bridge, "owner".into(), vec![7; 32])
-            .unwrap()
-            .with_writes(
-                WriteConfig {
-                    sender: "me@example.org".into(),
-                    smtp_address: address,
-                    ..config
-                },
-                "owner".into(),
-                vec![7; 32],
-                state,
-            )
-            .unwrap();
+        let adapter = MailAdapter::new(
+            bridge,
+            "owner".into(),
+            vec![7; 32],
+            crate::index::Index::for_test(dir.path(), "owner").await,
+        )
+        .unwrap()
+        .with_writes(
+            WriteConfig {
+                sender: "me@example.org".into(),
+                smtp_address: address,
+                ..config
+            },
+            "owner".into(),
+            vec![7; 32],
+            state,
+        )
+        .unwrap();
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut plain = BufReader::new(stream);
@@ -831,7 +836,7 @@ async fn created_drafts_with_literal_replacement_characters_are_verified() {
 #[tokio::test]
 async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
     for starred in [false, true] {
-        let mut peer = TestPeer::new(
+        let peer = TestPeer::new(
             vec![
                 select("SELECT \"INBOX\""),
                 flags(1, ""),
@@ -845,17 +850,7 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
             permissions(),
         )
         .await;
-        let index = crate::index::Index::open(
-            crate::index::IndexConfig {
-                database_file: peer._dir.path().join("index.db"),
-                key_file: peer._dir.path().join("index.key"),
-                status_file: peer._dir.path().join("status.json"),
-                ..Default::default()
-            },
-            "owner".into(),
-        )
-        .await
-        .unwrap();
+        let index = peer.adapter.index.clone();
         let mut snapshots = Vec::new();
         for folder in ["INBOX", "Starred"] {
             index.prepare_folder(folder.into(), 7, 1, 1).await.unwrap();
@@ -865,6 +860,7 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
                     7,
                     crate::index::Document {
                         uid: 1,
+                        received_at: None,
                         subject: "synthetic".into(),
                         sender: "me@example.org".into(),
                         recipients: String::new(),
@@ -876,12 +872,11 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
                 .unwrap();
             snapshots.push(
                 index
-                    .snapshot(folder.into(), 7, "filter".into(), "marker".into())
+                    .snapshot(&crate::index::Search::test(folder, 7, "filter", "marker"))
                     .await
                     .unwrap(),
             );
         }
-        peer.adapter = peer.adapter.clone().with_index(index.clone());
         let reference = peer.reference("INBOX", 1);
         if starred {
             peer.adapter
@@ -901,13 +896,23 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
                 .unwrap();
         }
         let inbox = index
-            .page(snapshots[0], "INBOX".into(), 7, "filter".into(), 0, 10)
+            .page(
+                &crate::index::Search::test("INBOX", 7, "filter", "marker"),
+                snapshots[0],
+                None,
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(inbox.coverage.indexed, 1);
-        assert_eq!(inbox.items[0].snippet, "marker");
+        assert_eq!(inbox.items[0].snippet.as_deref(), Some("marker"));
         let star = index
-            .page(snapshots[1], "Starred".into(), 7, "filter".into(), 0, 10)
+            .page(
+                &crate::index::Search::test("Starred", 7, "filter", "marker"),
+                snapshots[1],
+                None,
+                10,
+            )
             .await;
         assert_eq!(star.unwrap().coverage.indexed, 1);
         peer.task.await.unwrap();

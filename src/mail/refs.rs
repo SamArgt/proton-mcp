@@ -28,13 +28,7 @@ pub(super) enum Reference {
         filter: String,
         nonce: String,
         session: i64,
-        offset: usize,
-    },
-    Cursor {
-        folder: String,
-        generation: u32,
-        filter: String,
-        next_uid: u32,
+        position: crate::index::Position,
     },
 }
 
@@ -165,7 +159,7 @@ mod tests {
             filter: "query".into(),
             nonce: "instance".into(),
             session: 1,
-            offset: 0,
+            position: crate::index::Position::Offset(0),
         });
         let (body, _) = token.split_once('.').unwrap();
         let mut payload: serde_json::Value =

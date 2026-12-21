@@ -19,8 +19,7 @@ upload, rich-text composition, scheduling or folder/label administration.
 | `mail_update_labels` | `message_ref`, `add` and/or `remove` arrays of existing label references | `mail.write` |
 
 All requests also require baseline `mail.read`. Unknown fields are rejected.
-Addresses are literal ASCII mailbox addresses, without display names. Managed deployments use the account's first published address as the sender;
-standalone deployments require `standalone.sender`. Bodies are plain UTF-8 text. New messages have generated
+Addresses are literal ASCII mailbox addresses, without display names. MCP uses the account's first published address as the sender. Bodies are plain UTF-8 text. New messages have generated
 Message-ID and Date headers. Subject/header injection is rejected; Bcc is stored
 in drafts but appears only in the SMTP recipient envelope when sending.
 

@@ -78,7 +78,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Published IMAP/SMTP credential, ports, sender and public certificate | Bridge login helper writes `guided-mail`. MCP loads one complete snapshot. |
 | MCP token and reference key | MCP generates and reuses them in `guided-keys`. |
 | Dashboard token copy | MCP publishes only the static MCP token in `dashboard-token`; the dashboard has read-only access. Recreated from the persistent token on startup. |
-| Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. With indexing enabled, normalized searchable content also persists in the encrypted `mail-index` database. |
+| Mail headers and decoded text | MCP memory during a call, then the authorized client’s result. Normalized searchable content also persists in the encrypted `mail-index` database. |
 | Attachment bytes and previews | Bounded MCP memory and, for PDF text extraction, a short-lived Poppler process. Delivered through authenticated tools/resources; no persistent attachment cache or index content. |
 | Search database and encryption key | MCP owns `mail-index`; the separate key stays in `guided-keys`. The database is bound to the configured mailbox owner and Proton account. |
 | [Operational state](state-schema.md) | MCP stores send receipts, event subscriptions, checkpoints and queued deliveries in one encrypted `state.db` on `mcp-state`. The separate `state-key` stays in `guided-keys`. |
@@ -86,7 +86,7 @@ Write tools require separate ordinary-write, read-state and send capabilities. C
 | Applied rebuild generation | MCP stores a nonsecret counter beside the cache in `mail-index`; an explicit higher `index.rebuild_generation` resets only derived search data on startup. |
 | References and cursors | Client-held opaque values, authenticated by MCP and bound to the configured owner and Proton account. |
 
-Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references and live IMAP search cursors across normal restarts while the account and folder generation remain unchanged.
+Credential, sender or port changes trigger an MCP restart. Persistent keys preserve valid mail references across normal restarts while the account and folder generation remain unchanged.
 
 Indexed search snapshots expire on restart, so clients must repeat those searches. See [Compose volumes](deployment-compose.md#persistent-state) and [Kubernetes PVCs](deployment-kubernetes.md#persistent-state) for persistent state.
 
@@ -96,7 +96,7 @@ Indexed search snapshots expire on restart, so clients must repeat those searche
 
 ## Full-text index
 
-The optional index worker runs inside MCP and reads Bridge through verified, read-only IMAP. It maintains an encrypted, rebuildable search cache. `mail_search` requests with `query` use the index and validate candidates against Bridge; other mail operations retain their live IMAP paths.
+The index worker runs inside MCP and reads Bridge through verified, read-only IMAP. It maintains an encrypted, rebuildable search cache. Every `mail_search` request uses the index and validates candidates against Bridge. Browsing uses received dates. Full-text queries default to relevance.
 
 The dashboard receives sanitized progress and storage usage only; neither it nor the tunnel can read the database or key. See the [index component flow](search-index.md#component-flow), [schema validation and rebuilds](search-index.md#schema-and-rebuilds) and [database schema](index-schema.md).
 

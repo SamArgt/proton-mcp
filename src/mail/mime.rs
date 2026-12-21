@@ -147,10 +147,15 @@ pub(super) fn text_checked(
         raw.extend_from_slice(b"\r\n");
     }
     raw.extend_from_slice(body);
-    let mut text = MessageParser::default()
+    let message = MessageParser::default()
         .parse(&raw)
-        .and_then(|m| m.body_text(0).map(|t| t.into_owned()))
         .ok_or(MailError::Unavailable)?;
+    let decoded = message.body_text(0).ok_or(MailError::Unavailable)?;
+    let mut text = if message.is_content_type("text", "html") {
+        collapse_html_padding(&decoded)
+    } else {
+        decoded.into_owned()
+    };
     let truncated = text.len() > output_bytes;
     if truncated {
         let mut end = output_bytes;
@@ -160,6 +165,44 @@ pub(super) fn text_checked(
         text.truncate(end);
     }
     Ok((text, truncated))
+}
+
+// HTML preheaders commonly alternate invisible controls and spaces to fill
+// a client's preview. Preserve isolated joiners, spacing and ordinary line breaks.
+fn collapse_html_padding(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut padding = 0;
+    for (i, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), '\0')))
+    {
+        if matches!(
+            ch,
+            '\u{a0}' | '\u{ad}' | '\u{34f}' | '\u{2000}'
+                ..='\u{200f}' | '\u{202f}' | '\u{2060}' | '\u{2800}' | '\u{3164}' | '\u{feff}'
+        ) {
+            padding += 1;
+        } else if !ch.is_whitespace() {
+            if padding >= 8 {
+                if !out.is_empty() && i < text.len() {
+                    out.push(if text[start..i].contains('\n') {
+                        '\n'
+                    } else {
+                        ' '
+                    });
+                }
+            } else {
+                out.push_str(&text[start..i]);
+            }
+            if i < text.len() {
+                out.push(ch);
+            }
+            start = i + ch.len_utf8();
+            padding = 0;
+        }
+    }
+    out
 }
 
 pub fn index_parts<'a>(
@@ -302,6 +345,34 @@ mod tests {
         assert!(html.contains("Hello"));
         assert!(!html.contains("<img"));
     }
+    #[test]
+    fn only_long_html_padding_runs_are_collapsed_before_utf8_budgeting() {
+        let html = b"Content-Type: text/html; charset=utf-8\r\n\r\n";
+        let plain = b"Content-Type: text/plain; charset=utf-8\r\n\r\n";
+        let padding = "\u{200c}\u{a0}\u{34f}\u{ad}\u{200b}\u{2060}\u{feff}".repeat(4000);
+        let useful = "Café 👩‍💻 می\u{200c}خواهم 12\u{202f}€";
+        let source = format!("{padding}{useful}");
+        assert_eq!(
+            text_bounded(html, source.as_bytes(), useful.len()),
+            (useful.into(), false)
+        );
+        assert_eq!(
+            text_checked(plain, source.as_bytes(), source.len()).unwrap(),
+            (source, false)
+        );
+        let body = format!(
+            "<p>Header</p>{}<p>December</p>",
+            "&nbsp;&#8204;".repeat(200)
+        );
+        let (actual, partial) = text_bounded(html, body.as_bytes(), 30);
+        assert!(actual.contains("Header") && actual.contains("December") && !partial);
+        let body = format!("A{padding}B");
+        assert_eq!(
+            text_bounded(html, body.as_bytes(), 10),
+            ("A B".into(), false)
+        );
+    }
+
     #[test]
     fn decoded_text_limit_preserves_utf8() {
         let body = "é".repeat(MailLimits::default().text_output_bytes);

@@ -45,7 +45,7 @@ The dashboard supports password sign-in, TOTP and separate mailbox passwords. Ha
 
 The visible page polls every three seconds. The helper supplies account state and sync progress with its observation time. Stale active progress becomes **Unknown**. MCP **Reachable** reports HTTP liveness. A client call to `mail_list_folders` verifies mailbox access.
 
-When `[index].enabled` is true, the dashboard reads sanitized status from its read-only `index-status` mount. It displays worker state, counts, freshness and allocated index bytes against the configured database limit separately from Bridge synchronization. **Index storage full** explains how to increase `index.max_database_bytes` or free disk space and restart MCP without rebuilding. Storage errors remain visible until restart; stale snapshots are explicitly labeled as last reported values. Rebuilding is requested through `index.rebuild_generation` in TOML and a restart, not a dashboard action. It never mounts the search database or index encryption key. Limits and polling intervals are internal application policy. See [index behavior and recovery](search-index.md).
+The dashboard reads sanitized status from its read-only `index-status` mount. It displays worker state, counts, freshness and allocated index bytes against the configured database limit separately from Bridge synchronization. **Index storage full** explains how to increase `index.max_database_bytes` or free disk space and restart MCP without rebuilding. Storage errors remain visible until restart; stale snapshots are explicitly labeled as last reported values. Rebuilding is requested through `index.rebuild_generation` in TOML and a restart, not a dashboard action. It never mounts the search database or index encryption key. Limits and polling intervals are internal application policy. See [index behavior and recovery](search-index.md).
 
 ## Interface
 
@@ -82,8 +82,6 @@ The endpoint reads only the [dashboard token copy](configuration.md#application-
 Both deployment platforms give the dashboard read-only access to `dashboard-token`, containing a derived MCP-token copy published by MCP. It never mounts `guided-keys`, so the reference key remains private to MCP. The persistent token stays in `guided-keys` across restarts.
 
 MCP clears the copy on startup and, in static-token mode, atomically republishes the configured token with owner-only permissions before waiting for Bridge. Authentication uses that same snapshot.
-
-Standalone MCP processes do not publish a dashboard token copy; the account dashboard belongs to managed deployments.
 
 ### Mailbox publication and persistence
 
