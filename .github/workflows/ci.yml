@@ -4,15 +4,25 @@ on:
   pull_request:
     branches: [main]
 
+  # PR merge-ref caches are private to each PR. Seed native Rust builds on main.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -37,7 +47,12 @@ jobs:
 
   rust:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.integration != ''
+    # On main, change detection is intentionally skipped.
+    if: >-
+      !cancelled() &&
+      ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+       (needs.changes.result == 'success' &&
+        (needs.changes.outputs.rust == 'true' || needs.changes.outputs.integration != '')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -63,7 +78,13 @@ jobs:
             rust-nodebug-${{ runner.os }}-${{ env.RUST_VERSION }}-
       - if: needs.changes.outputs.rust == 'true'
         run: cargo +"$RUST_VERSION" fmt --check
+      - name: Populate the shared Rust cache on main
+        if: github.event_name != 'pull_request' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo +"$RUST_VERSION" clippy --all-targets --locked
+          cargo +"$RUST_VERSION" test --locked --no-run
       - name: Compile once while preparing the selected integration services
+        if: github.event_name == 'pull_request'
         env:
           CHECK_RUST: ${{ needs.changes.outputs.rust }}
         run: |
@@ -117,6 +138,9 @@ jobs:
       - run: python3 deploy/check.py
 
   kubernetes:
+    permissions:
+      contents: read
+      packages: read
     needs: changes
     if: needs.changes.outputs.kubernetes == 'true' || needs.changes.outputs.compose == 'true'
     runs-on: ubuntu-latest
@@ -127,9 +151,19 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-kubernetes
         if: needs.changes.outputs.kubernetes == 'true'
+      - name: Log in for read-only access to the MCP release cache
+        id: ghcr
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/build-image
         with:
           component: proton-mcp
+          import-release-cache: ${{ steps.ghcr.outcome == 'success' }}
       - uses: ./.github/actions/build-image
         with:
           component: proton-bridge
@@ -206,7 +240,7 @@ jobs:
 
   check:
     name: CI required
-    if: always()
+    if: always() && github.event_name == 'pull_request'
     needs: [changes, rust, deployment, kubernetes, plugin-version, automation, bridge-only]
     runs-on: ubuntu-latest
     timeout-minutes: 5

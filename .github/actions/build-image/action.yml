@@ -4,6 +4,9 @@ inputs:
   component:
     description: proton-mcp or proton-bridge
     required: true
+  import-release-cache:
+    description: Also read the repository's GHCR cache for MCP pull requests
+    default: 'false'
   release-cache:
     description: Optional GHCR cache reference for tagged MCP releases
     default: ''
@@ -21,6 +24,7 @@ runs:
       shell: bash
       env:
         COMPONENT: ${{ inputs.component }}
+        IMPORT_RELEASE_CACHE: ${{ inputs.import-release-cache }}
         RELEASE_CACHE: ${{ inputs.release-cache }}
       run: |
         cache="type=gha,scope=$COMPONENT"
@@ -34,6 +38,9 @@ runs:
                 exit 1
               fi
               cache="type=registry,ref=$RELEASE_CACHE"
+            elif [[ "$IMPORT_RELEASE_CACHE" == true && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+              echo "extra_import=type=registry,ref=ghcr.io/$repository/buildcache-mcp:latest" >> "$GITHUB_OUTPUT"
             fi
             ;;
           proton-bridge) echo 'path=deploy/bridge' >> "$GITHUB_OUTPUT" ;;
@@ -57,7 +64,9 @@ runs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.version=${{ inputs.version }}
-        cache-from: ${{ steps.context.outputs.cache }}
+        cache-from: |
+          ${{ steps.context.outputs.cache }}
+          ${{ steps.context.outputs.extra_import }}
         cache-to: ${{ steps.context.outputs.export }}
     - name: Check server startup interface
       if: inputs.component == 'proton-mcp'
