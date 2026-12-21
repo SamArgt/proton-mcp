@@ -631,15 +631,13 @@ impl MailAdapter {
             if !uids.is_empty() {
                 let hints = index.attachment_hints(&search, uids.clone()).await?;
                 for (message, hint) in messages.iter_mut().zip(hints) {
-                    if let Some(details) = &mut message.details {
-                        details.has_attachments = hint;
-                    }
+                    message.has_attachments = hint;
                 }
             }
             if search.query.is_some() && !uids.is_empty() {
                 let snippets = index.snippets(&search, uids).await?;
                 for (message, snippet) in messages.iter_mut().zip(snippets) {
-                    message.snippet = snippet;
+                    message.snippet = snippet.filter(|s| !s.trim().is_empty());
                 }
             }
             let next_cursor = if let Some(position) = continuation {
@@ -711,15 +709,13 @@ impl MailAdapter {
                         subject: envelope.subject,
                         received_at: entry.internal_date().map(|d| d.to_rfc3339()),
                         snippet: None,
-                        details: Some(SearchDetails {
-                            unread: !entry
-                                .flags()
-                                .any(|f| matches!(f, async_imap::types::Flag::Seen)),
-                            starred: entry
-                                .flags()
-                                .any(|f| matches!(f, async_imap::types::Flag::Flagged)),
-                            has_attachments: None,
-                        }),
+                        unread: !entry
+                            .flags()
+                            .any(|f| matches!(f, async_imap::types::Flag::Seen)),
+                        starred: entry
+                            .flags()
+                            .any(|f| matches!(f, async_imap::types::Flag::Flagged)),
+                        has_attachments: None,
                     },
                 ));
             }

@@ -12,7 +12,9 @@ for (let connection = 0; connection < 2; connection++) {
     }),
   );
   try {
-    assert.equal((await client.listTools()).tools.length, 13);
+    const { tools } = await client.listTools();
+    assert.equal(tools.length, 13);
+    assert(tools.every((tool) => tool.outputSchema?.type === "object"));
     const call = (name, args = {}) =>
       client.callTool({ name, arguments: args });
     const [folders, search] = await Promise.all([
@@ -42,7 +44,12 @@ for (let connection = 0; connection < 2; connection++) {
     const bytes = Buffer.from(resource.contents[0].blob, "base64");
     const pattern = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
     assert(bytes.equals(Buffer.concat(Array(4096).fill(pattern))));
-    assert((await call("mail_read", { message_ref: "invalid" })).isError);
+    const invalid = await call("mail_read", { message_ref: "invalid" });
+    assert(invalid.isError);
+    assert.equal(invalid.structuredContent.code, "invalid_reference");
+    const badPage = await call("mail_search", { limit: 0 });
+    assert(badPage.isError);
+    assert.equal(badPage.structuredContent.field, "limit");
   } finally {
     await client.close();
   }

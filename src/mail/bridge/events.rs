@@ -1,6 +1,6 @@
 //! Bounded, read-only arrival scans. No search-index or MIME extraction dependency.
 use super::*;
-use crate::events::{Scan, Watch};
+use crate::events::{Arrival, Scan, Watch};
 use std::collections::BTreeMap;
 
 async fn boundary(session: &mut Connection, folder: &str) -> Result<(u32, u32), MailError> {
@@ -108,7 +108,7 @@ impl MailAdapter {
                     .filter(|h| h.len() <= limits.header_bytes)
                     .ok_or(MailError::Unavailable)?;
                 let envelope = mime::envelope(header);
-                let message = SearchMessage {
+                let message = Arrival {
                     message_ref: self.references.sign(Reference::Message {
                         folder: folder.into(),
                         generation,
@@ -117,8 +117,6 @@ impl MailAdapter {
                     sender: envelope.sender,
                     subject: envelope.subject,
                     received_at: entry.internal_date().map(|d| d.to_rfc3339()),
-                    snippet: None,
-                    details: None,
                 };
                 scan.items.push((uid, message, matching));
             }

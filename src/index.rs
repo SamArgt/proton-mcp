@@ -108,7 +108,7 @@ impl IndexConfig {
         Ok(())
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IndexStatus {
     pub state: String,
     pub updated_at: i64,
@@ -119,7 +119,7 @@ pub struct IndexStatus {
     pub last_synced_at: Option<i64>,
     pub storage: IndexStorage,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IndexStorage {
     /// Allocated main-database bytes, including reusable pages; excludes journals.
     pub database_bytes: u64,

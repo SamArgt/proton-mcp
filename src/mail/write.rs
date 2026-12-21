@@ -121,21 +121,23 @@ pub struct LabelsInput {
     #[serde(default)]
     pub remove: Vec<String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct DraftView {
     pub starred: bool,
     pub message_ref: String,
     pub revision: String,
     pub content: DraftContent,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct WriteResult {
     pub message_ref: String,
     /// applied, unchanged, partial, or unknown. Never blindly retry partial/unknown.
     pub outcome: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub previous_message_ref: Option<String>,
 }
 impl WriteResult {
@@ -148,14 +150,14 @@ impl WriteResult {
         }
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SendOutcome {
     Accepted,
     Rejected,
     Unknown,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct SendResult {
     pub outcome: SendOutcome,
     pub replayed: bool,

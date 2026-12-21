@@ -6,7 +6,7 @@ mod webhook;
 mod worker;
 
 use crate::{
-    mail::{MailAdapter, SearchInput, SearchMessage},
+    mail::{MailAdapter, SearchInput},
     observability as obs,
 };
 use chrono::{DateTime, Utc};
@@ -124,11 +124,20 @@ pub(crate) struct Watch {
     pub expires: i64,
 }
 
+// The event schema requires these keys even when a header is missing.
+#[derive(Serialize)]
+pub(crate) struct Arrival {
+    pub message_ref: String,
+    pub sender: Option<String>,
+    pub subject: Option<String>,
+    pub received_at: Option<String>,
+}
+
 pub(crate) struct Scan {
     pub generation: u32,
     pub ceiling: u32,
     pub next: u32,
-    pub items: Vec<(u32, SearchMessage, Vec<i64>)>,
+    pub items: Vec<(u32, Arrival, Vec<i64>)>,
 }
 
 impl Events {

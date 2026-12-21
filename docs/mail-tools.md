@@ -7,7 +7,7 @@ These are the public inputs, outputs and error codes. All tools and attachment r
 | `mail_list_folders` | Empty object. | `folders[]` with `folder_ref`, `name`, `kind` and optional system `role` for each selectable folder. |
 | `mail_search` | Optional `query`, `sort`, `folder_ref` or `folder_role` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject`, `received_at`, `unread`, `starred` and `has_attachments`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
 | `mail_read` | Required `message_ref`; optional `draft` (false by default). | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. With `draft: true`, returns complete `content`, `revision`, `starred` and `message_ref` instead; unsupported drafts fail. |
-| `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
+| `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. The filename is omitted when unavailable. Size is the IMAP-reported MIME body size in octets as transferred. |
 | `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
 | `mail_get_attachment` | Required `part_ref`, optional `link_only` (default false). | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes` and `sha256`, plus an embedded binary MCP resource containing the complete original file or a resource link when `link_only` is true. |
 
@@ -15,6 +15,10 @@ Seven additional opt-in tools support drafts, sending, stars, moves, labels and
 independently authorized read/unread changes. Their complete inputs, outcomes,
 limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
 The six tools above and attachment resources remain side-effect free.
+
+Each tool advertises an `outputSchema` in `tools/list`. Read `isError` before using the result. The first text block contains the same JSON as `structuredContent`, including for tool errors. Image blocks, resource links and embedded files are separate from that JSON.
+
+Clients should handle missing optional fields. Search hits omit unavailable sender, subject and received date values and blank snippets. Envelopes omit missing fields and empty recipient lists. Folders without a system role and attachments without a filename omit those fields. This also applies to previews and downloads. An unknown attachment status remains `null`. Empty result arrays, false flags, coverage counts and complete draft recipient lists remain explicit.
 
 Use `folder_role` for standard folders. Allowed values are `inbox`, `drafts`, `sent`, `archive`, `trash`, `spam`, `all` and `starred`. For example, `{"folder_role":"sent","limit":5}` returns the five most recent messages in Sent when available. Choose either a role or a `folder_ref` from `mail_list_folders`. An unavailable role fails without falling back to Inbox.
 
@@ -29,7 +33,7 @@ Every search uses an encrypted index snapshot. The server checks successive batc
 
 Check `index.state`, `last_synced_at` and `pending` before relying on completeness. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
 
-Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
+Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. The envelope lists available To and Cc addresses in `recipients` when present.
 
 ## Full-text query
 

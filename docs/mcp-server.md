@@ -17,7 +17,8 @@
 | `src/storage/` | Open the private SQLCipher state database, bind the owner, apply numbered migrations and serialize short blocking operations for receipts and events. |
 | `src/events.rs` and `src/events/` | Manage [event subscriptions](mcp-events.md), encrypted delivery state, signed challenges and background delivery. |
 | `src/mail/bridge/events.rs` | Share bounded read-only scans and fetch new message headers for active subscriptions. |
-| `src/mcp.rs` | Own the shared tool registry of names, capabilities, schemas, annotations and typed dispatch for six read and seven write tools; expose attachment resources and map results/errors. |
+| [Tool definitions](../src/mcp/tools.rs) | Register the names, capabilities, input and output types, schemas and annotations for six read and seven write tools. |
+| [MCP handler](../src/mcp.rs) | Check permissions, dispatch typed calls, expose attachment resources and map results and errors. |
 | `src/index.rs` and `src/index/search.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/schema.rs` and `src/index/schema.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
@@ -33,6 +34,8 @@
 The transport uses stateless requests and JSON responses; callers do not need a persistent MCP session ID. Indexed pagination separately maintains short-lived search snapshots. The public `/healthz` endpoint checks HTTP liveness only; it does not open an IMAP session or prove that Bridge is ready. MCP request bodies are limited to 64 KiB by internal policy. Host and Origin checks use explicit configured allowlists; see [direct route setup](deployment-compose.md#direct-route-setup).
 
 Tool input schemas are generated from the Rust input types. The shared generator recursively expresses type unions as `anyOf` branches with one type each, including nullable search filters and draft patch fields in `$defs`. This avoids MCP Inspector's type-array portability warnings while preserving explicit nulls, optional fields and validation constraints. Existing composition rules remain independent constraints; annotation values such as defaults and examples are not rewritten. This schema representation does not establish compatibility with every hosted client.
+
+Every tool advertises an object `outputSchema` generated from its Rust serialization contract. Both the success payload and the shared structured error are valid alternatives because some clients validate even when `isError` is true. The success shape of `mail_read` allows a message preview or a complete draft. Output schemas inline nested types and omit Rust-specific integer format hints. The Python and TypeScript SDK integration tests exercise discovery and validation.
 
 With events enabled, the server advertises `events` and dispatches `events/list`, `events/subscribe` and `events/unsubscribe` through the SDK custom request handler. The HTTP transport remains stateless. Shutdown cancels scans and delivery together.
 

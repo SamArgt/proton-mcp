@@ -337,10 +337,12 @@ pub fn attachment_uri(part_ref: &str) -> String {
     format!("{ATTACHMENT_URI_PREFIX}{part_ref}")
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct AttachmentFile {
     pub part_ref: String,
     pub uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
     /// Decoded file length, unlike the transfer size in an attachment listing.
@@ -352,7 +354,7 @@ pub struct AttachmentFile {
     pub(crate) charset: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct AttachmentPreview {
     #[serde(flatten)]
     pub file: AttachmentFile,
@@ -362,63 +364,77 @@ pub struct AttachmentPreview {
     pub needs_ocr: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Folders {
     pub folders: Vec<Folder>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Folder {
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "FolderRole")]
     pub role: Option<FolderRole>,
     pub folder_ref: String,
     pub name: String,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchResult {
     pub sort: SearchSort,
     pub messages: Vec<SearchMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub next_cursor: Option<String>,
     pub index: crate::index::Coverage,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchMessage {
     pub message_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub received_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub snippet: Option<String>,
-    #[serde(flatten)]
-    pub details: Option<SearchDetails>,
-}
-#[derive(Debug, Serialize)]
-pub struct SearchDetails {
     pub unread: bool,
     pub starred: bool,
     pub has_attachments: Option<bool>,
 }
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct Envelope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub sender: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub date: Option<String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct ReadResult {
     pub message_ref: String,
     pub envelope: Envelope,
     pub text: String,
     pub truncated: bool,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Attachments {
     pub attachments: Vec<Attachment>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Attachment {
     pub part_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
     pub size_bytes: u32,
