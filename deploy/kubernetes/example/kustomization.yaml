@@ -18,3 +18,11 @@ configMapGenerator:
 # documented example; never commit credential values. Mount only into exporters.
 # patches:
 # - path: telemetry-secrets.yaml
+
+images:
+- name: proton-mcp
+  newName: ghcr.io/samargt/proton-mcp/proton-mcp
+  newTag: latest
+- name: proton-bridge
+  newName: ghcr.io/samargt/proton-mcp/proton-bridge
+  newTag: latest

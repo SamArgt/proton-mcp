@@ -13,7 +13,7 @@ One StatefulSet Pod contains Bridge, MCP, dashboard and optionally the tunnel. K
 
 ## Quickstart
 
-Download the deployment archive and its SHA-256 checksum from a completed [stack release](ci-releases.md#stack-releases). Verify with `sha256sum -c proton-mcp-deploy.tar.gz.sha256` (macOS: `shasum -a 256 -c proton-mcp-deploy.tar.gz.sha256`), then extract with `tar -xzf proton-mcp-deploy.tar.gz`. The bundle already contains matching image digests. Source checkouts instead require the [development image setup](#source-development).
+Download the deployment archive and its SHA-256 checksum from a completed [stack release](ci-releases.md#stack-releases). Verify with `sha256sum -c proton-mcp-deploy.tar.gz.sha256` (macOS: `shasum -a 256 -c proton-mcp-deploy.tar.gz.sha256`), then extract with `tar -xzf proton-mcp-deploy.tar.gz`. The bundle already contains matching image digests. The example in a source checkout pulls both application images from GHCR using `latest`. A new tag alone does not restart a running Pod.
 
 Run from the extracted bundle or repository root:
 
@@ -231,7 +231,7 @@ Scale to zero and wait for Pod termination, then run `kubectl delete -k deploy/k
 
 ## Source development
 
-Source manifests use local image tags; they cannot be pulled as published releases. Build MCP and the dashboard for the local Docker engine architecture; only Bridge is built as amd64:
+The smoke runner replaces the example’s GHCR images with local builds in a temporary copy. Build MCP and the dashboard for the local Docker engine architecture; only Bridge is built as amd64:
 
 ```sh
 docker build -t proton-mcp:local .

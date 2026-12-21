@@ -92,6 +92,16 @@ jobs:
           python3 .github/scripts/package_release.py --version "$VERSION" --repository "$GITHUB_REPOSITORY" \
             --sha "$GITHUB_SHA" --mcp-digest "$MCP_DIGEST" --bridge-digest "$BRIDGE_DIGEST" \
             --output "$RUNNER_TEMP/stack-release"
+      - name: Tag the newest stack images as latest
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.latest == 'true'
+        env:
+          REGISTRY: ${{ steps.plan.outputs.registry }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          for component in proton-mcp proton-bridge; do
+            docker tag "$REGISTRY/$component:$VERSION" "$REGISTRY/$component:latest"
+            docker push "$REGISTRY/$component:latest"
+          done
       - name: Publish the complete release
         if: steps.plan.outputs.publish == 'true'
         env:

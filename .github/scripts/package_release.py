@@ -52,6 +52,14 @@ def package(version, repository, sha, mcp_digest, bridge_digest, output):
     with tarfile.open(archive, "w:gz") as tar:
         for name in BUNDLE_FILES:
             data = encoded if name == "images.json" else (ROOT / "deploy" / name).read_bytes()
+            if name == "kubernetes/example/kustomization.yaml":
+                # In the bundle the base and tunnel component own the digest pins.
+                # Preserve the commented installation options above the image overrides.
+                expected = yaml.safe_load(data)
+                del expected["images"]
+                data = data.partition(b"\nimages:\n")[0]
+                if yaml.safe_load(data) != expected:
+                    raise ValueError("Keep source image overrides last in the Kubernetes example")
             if name == "compose.yaml":
                 document = yaml.safe_load(data)
                 for service, field in (("bridge", "bridge_image"), ("proton-mcp", "mcp_image"),
