@@ -1,12 +1,12 @@
 # Index database schema
 
-This page describes the encrypted search cache at schema version **5**. The [schema module](../src/index/schema.rs) applies the attachment column and [coverage migration](../src/index/coverage.sql) to the embedded [base schema](../src/index/schema.sql) and validates the resulting definitions. See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
+The [migration runner](../src/index/schema.rs) initializes the encrypted search cache with [schema version 1](../src/index/migrations/001_index.sql). See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
 
 ## Conventions and relationships
 
 One database belongs to one mailbox-owner/account binding. Each folder has one current IMAP UIDVALIDITY generation. A message occurrence is identified by `(folder, generation, uid)`; the same Proton message appearing under multiple labels can have multiple rows. Internal SQLite row IDs are not public message references.
 
-Types and constraints below are the declared SQL definitions. These are ordinary SQLite tables, not `STRICT` tables. Boolean fields use integer `0`/`1` in application writes; they have no SQL boolean `CHECK` constraint. Timestamps are integer Unix seconds. Nullable fields are identified explicitly. The four folder counters, header-only flag and retry stage default to zero.
+Types and constraints below are the declared SQL definitions. Only `index_content` uses SQLite `STRICT` mode. Boolean fields use integer `0`/`1` in application writes; they have no SQL boolean `CHECK` constraint. Timestamps are integer Unix seconds. Nullable fields are identified explicitly. The four folder counters, header-only flag and retry stage default to zero.
 
 `documents.folder` and `sessions.folder` refer logically to `folders.name`, with the same `generation`. There are **no declared foreign keys**. The application deletes dependent documents and sessions in a transaction when a folder disappears or its UIDVALIDITY changes. `documents_fts.rowid` maps to `documents.id`; triggers maintain that relationship. Text-query UID lists are immutable snapshots, so they can retain UIDs of subsequently deleted messages until the session expires; live IMAP validation removes those candidates from returned pages.
 
@@ -20,6 +20,15 @@ Types and constraints below are the declared SQL definitions. These are ordinary
 | `owner` | `TEXT NOT NULL` | Internal binding derived from the configured mailbox owner and the authoritative Proton account identity published by the helper. |
 
 This binding is separate from authentication credentials and contains neither the SQLCipher key nor an MCP token. It is checked before reusing indexed content.
+
+## Content version
+
+`index_content` contains one row. Startup rejects missing, malformed or future versions before a cache can be replaced automatically.
+
+| Column | SQL type and constraints | Meaning |
+|---|---|---|
+| `singleton` | `INTEGER PRIMARY KEY CHECK(singleton=1)` | Single metadata row. |
+| `version` | `INTEGER NOT NULL CHECK(version>0)` | Extraction version, independent of the SQL schema. |
 
 ## Folder checkpoints
 
@@ -58,9 +67,9 @@ The two UID boundaries let newly arrived messages be indexed without restarting 
 | `body` | `TEXT NOT NULL` | Bounded decoded body text, including readable text extracted from HTML. |
 | `truncated` | `INTEGER NOT NULL` | `1` when extraction was partial or a fetch/output limit was reached; otherwise `0`. |
 | `failed` | `INTEGER NOT NULL` | `1` when extraction failed without recoverable headers; such rows are excluded from text matches but can still be browsed. |
-| `has_attachments` | `INTEGER`, nullable | Whether any MIME leaf qualifies for attachment listing. Unknown for entries indexed before version 4 or without a successful extraction. |
+| `has_attachments` | `INTEGER`, nullable | Whether any MIME leaf qualifies for attachment listing. Unknown for failed or header-only extractions. |
 | `header_only` | `INTEGER NOT NULL DEFAULT 0` | Searchable headers with no body. |
-| `retry_stage` | `INTEGER NOT NULL DEFAULT 0` | Consecutive incomplete extractions capped at four. Legacy failures start with the first delay. |
+| `retry_stage` | `INTEGER NOT NULL DEFAULT 0` | Consecutive incomplete extractions capped at four. |
 | `retry_bridge` | `TEXT`, nullable | Last known Bridge version for the retry schedule. |
 | `failed_at` | `INTEGER`, nullable | Most recent failed attempt time, used for retry cooldown; cleared to `NULL` after successful extraction. |
 
@@ -110,9 +119,9 @@ The signed client cursor contains the snapshot ID, offset or date/UID position, 
 
 ## Schema version
 
-`PRAGMA user_version` is SQLite database-header metadata, not an application table. Initialization creates the schema, sets version **5** and inserts the account binding in the same transaction. An empty version-zero database can be initialized; every nonempty database must match the exact schema and account binding for version 3, 4 or 5.
+MCP commits `PRAGMA user_version`, the content version and account binding in the schema transaction. An empty version-zero file can retry initialization. MCP validates the exact definitions and account binding before reuse.
 
-Versions 3 and 4 gain header coverage counters and retry metadata in one transaction. Version 3 also gains a nullable attachment indicator. Existing rows keep their text, IDs and checkpoints. No historical messages are fetched for this upgrade. Earlier binaries cannot open the upgraded cache. An explicit increase of `index.rebuild_generation` requests a reset before schema validation. Its applied value is stored outside SQLite in `search.db.generation`, not in an application table or `user_version`. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
+[Outdated content](search-index.md#schema-and-rebuilds) triggers a full rebuild. An explicit generation increase resets the cache before schema validation. Its applied value lives separately in `search.db.generation`.
 
 For operations, follow [schema behavior](search-index.md#schema-and-rebuilds) and [recovery/rebuild](search-index.md#recovery). For schema changes, follow [development guidance](development.md#index-schema).
 

@@ -80,7 +80,7 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 }
 ```
 
-Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. Search includes live unread and starred flags by default. The cached `has_attachments` value is `null` when unknown, including for messages indexed before schema version 4. Use `mail_list_attachments` to check those messages. A text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
+Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. Search includes live unread and starred flags by default. The cached `has_attachments` value is `null` when extraction failed or only headers were recovered. Use `mail_list_attachments` to check those messages. A text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
 
 ## Attachment reading and downloads
 

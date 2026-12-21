@@ -22,7 +22,8 @@ Use these terms in the design, source code and operational documentation. Backti
 | Search index | Encrypted SQLite FTS5 cache of received dates, decoded headers and message body text, owned by MCP and rebuilt from Bridge. |
 | Index coverage | Counts of indexed, pending, truncated and failed messages, together with synchronization timestamps. |
 | Index schema | The current embedded SQL definition of the encrypted cache. SQLite's `user_version` identifies the schema; incompatible disposable caches require an explicit rebuild. |
-| Index rebuild | An explicit operator action that removes derived search data and lets MCP recreate it from Bridge, retaining the encryption key. Requested by incrementing `index.rebuild_generation` and restarting MCP, or through the offline command. |
+| Index content version | Application version of extracted message data. MCP checks it independently of the SQL schema. |
+| Index rebuild | MCP replaces derived search data from Bridge while retaining the encryption key. Outdated content, an operator generation increase or the offline command can trigger it. |
 | Rebuild generation | Operator counter in TOML compared with the applied counter beside the cache. A higher value requests one rebuild; it is separate from the schema version and IMAP folder generations. |
 | Mail adapter | The MCP server's Rust module that implements mail operations through IMAP and decodes MIME data. |
 | Proton Mail Bridge (Bridge) | Proton's process that authenticates to Proton Mail, decrypts mail on the deployment host and exposes local IMAP. The Compose service is `bridge`. |

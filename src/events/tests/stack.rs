@@ -139,6 +139,10 @@ async fn mail_stack() {
                 mail.index_cycle(&index).await.unwrap();
                 json!(true)
             }
+            "old-content" => {
+                index.simulate_old_content().await;
+                json!(true)
+            }
             "queue" => {
                 events.scan().await.unwrap();
                 json!(events.store.pending().await.unwrap().unwrap().id)

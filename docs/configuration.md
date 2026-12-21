@@ -54,6 +54,6 @@ Managed state uses fixed paths. Compose mounts the owned directories directly. K
 | Search cache and progress | `/var/lib/proton-mcp/index/search.db`, `/run/index-status/status.json` | `/var/lib/proton-mcp/index/data/search.db`, `/run/index-status/data/status.json` |
 | [Operational state and key](state-schema.md) | `/var/lib/proton-mcp/state/state.db`, `/etc/proton-mcp/state-key` | `/var/lib/proton-mcp/state/data/state.db`, `/etc/proton-mcp/data/state-key` |
 
-Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and operational state. Cache rebuilds require an explicit increase of `index.rebuild_generation`.
+Internal `MailLimits`, `AuthLimits`, index, dashboard and exporter defaults own their quantitative bounds. Supported message limits are 32 KiB serialized content, 50 recipients and 16 label changes. Configuration changes preserve Bridge state, keys and operational state. MCP [rebuilds outdated content automatically](search-index.md#schema-and-rebuilds). Increment `index.rebuild_generation` to force a rebuild.
 
 [Documentation index](README.md) · [Authentication](authentication.md) · [Search index](search-index.md)

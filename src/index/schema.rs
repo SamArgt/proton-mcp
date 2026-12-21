@@ -1,35 +1,25 @@
-//! Initialize and validate the current encrypted search-cache schema.
-use rusqlite::Connection;
+//! Atomic search-cache migrations and read-only startup checks.
+use rusqlite::{Connection, Transaction};
+use rusqlite_migration::{Error, M, Migrations, SchemaVersion};
 
-const VERSION: i64 = 5;
-const COVERAGE: &str = include_str!("coverage.sql");
-const ADD_ATTACHMENTS: &str = "ALTER TABLE documents ADD COLUMN has_attachments INTEGER";
-const SQL: &str = include_str!("schema.sql");
+const SQL: &str = include_str!("migrations/001_index.sql");
+// Independent of the schema. Bump when historical mail needs re-extraction.
+pub(super) const CONTENT_VERSION: i64 = 2;
 const SCHEMA_ERROR: &str = "search index schema or account binding is invalid; restore matching state or rebuild the index";
 
-pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Result<(), String> {
-    let version = validate(db, owner, existing)?;
-    if version == VERSION {
-        return Ok(());
-    }
-    let mut create = || -> rusqlite::Result<()> {
-        let transaction = db.transaction()?;
-        if version == 0 {
-            transaction.execute_batch(SQL)?;
-            transaction.execute(
-                "INSERT INTO account_binding(singleton,owner) VALUES(1,?)",
-                [owner],
-            )?;
-        }
-        if version < 4 {
-            transaction.execute_batch(ADD_ATTACHMENTS)?;
-        }
-        transaction.execute_batch(COVERAGE)?;
-        transaction.pragma_update(None, "user_version", VERSION)?;
-        transaction.commit()
-    };
-    create().map_err(|error| {
-        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+fn migrations(owner: &str) -> Migrations<'static> {
+    let owner = owner.to_owned();
+    Migrations::new(vec![M::up_with_hook(SQL, move |tx: &Transaction| {
+        tx.execute("INSERT INTO account_binding VALUES(1,?)", [&owner])?;
+        tx.execute("INSERT INTO index_content VALUES(1,?)", [CONTENT_VERSION])?;
+        Ok(())
+    })])
+}
+
+/// Apply only after preflight and storage limits are in place.
+pub(super) fn initialize(db: &mut Connection, owner: &str) -> Result<(), String> {
+    migrations(owner).to_latest(db).map_err(|error| {
+        if matches!(error, Error::RusqliteError { err, .. } if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)) {
             "search index storage full during initialization; increase index.max_database_bytes or free disk space and restart MCP; schema and account binding were rolled back".to_owned()
         } else {
             "search index initialization failed; schema and account binding were rolled back".to_owned()
@@ -37,31 +27,20 @@ pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Re
     })
 }
 
-/// Read-only preflight, also used before changing any persistent SQLite PRAGMA.
+/// Check the exact schema and account before trusting the content version
+/// or changing persistent SQLite settings.
 pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i64, String> {
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|_| SCHEMA_ERROR)?;
+    let migrations = migrations(owner);
     let actual = schema_objects(db).map_err(|_| SCHEMA_ERROR)?;
-    // An empty file left by interrupted initialization can safely retry.
-    if version == 0 && actual.is_empty() {
-        return Ok(0);
-    }
-    if !existing || !matches!(version, 3 | 4 | VERSION) {
-        return Err(SCHEMA_ERROR.into());
-    }
-
-    // Compare definitions, including constraints, FTS options and triggers.
-    let expected = Connection::open_in_memory().map_err(|_| SCHEMA_ERROR)?;
-    expected.execute_batch(SQL).map_err(|_| SCHEMA_ERROR)?;
-    if version >= 4 {
-        expected
-            .execute_batch(ADD_ATTACHMENTS)
-            .map_err(|_| SCHEMA_ERROR)?;
-    }
-    if version >= 5 {
-        expected.execute_batch(COVERAGE).map_err(|_| SCHEMA_ERROR)?;
-    }
+    let version = match migrations.current_version(db).map_err(|_| SCHEMA_ERROR)? {
+        SchemaVersion::NoneSet if actual.is_empty() => return Ok(CONTENT_VERSION),
+        SchemaVersion::Inside(version) if existing => version,
+        _ => return Err(SCHEMA_ERROR.into()),
+    };
+    let mut expected = Connection::open_in_memory().map_err(|_| SCHEMA_ERROR)?;
+    migrations
+        .to_version(&mut expected, version.get())
+        .map_err(|_| SCHEMA_ERROR)?;
     if actual != schema_objects(&expected).map_err(|_| SCHEMA_ERROR)? {
         return Err(SCHEMA_ERROR.into());
     }
@@ -75,7 +54,17 @@ pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i
     if !valid {
         return Err(SCHEMA_ERROR.into());
     }
-    Ok(version)
+    let content: i64 = db
+        .query_row(
+            "SELECT min(version) FROM index_content HAVING count(*)=1 AND min(singleton)=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| SCHEMA_ERROR)?;
+    (1..=CONTENT_VERSION)
+        .contains(&content)
+        .then_some(content)
+        .ok_or_else(|| SCHEMA_ERROR.into())
 }
 
 fn schema_objects(db: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {

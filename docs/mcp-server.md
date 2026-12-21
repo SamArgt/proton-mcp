@@ -20,7 +20,7 @@
 | [Tool definitions](../src/mcp/tools.rs) | Register the names, capabilities, input and output types, schemas and annotations for six read and seven write tools. |
 | [MCP handler](../src/mcp.rs) | Check permissions, dispatch typed calls, expose attachment resources and map results and errors. |
 | `src/index.rs` and `src/index/search.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
-| `src/index/schema.rs` and `src/index/schema.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
+| `src/index/schema.rs` and `src/index/migrations/001_index.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
 | `src/mail/receipts.rs` | Look up, reserve and complete send receipts in the shared state database independently of SMTP. |
 | `src/mail/refs.rs` | Authenticate owner-bound typed references and search cursors. |
