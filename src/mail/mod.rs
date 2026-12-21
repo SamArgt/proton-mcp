@@ -314,6 +314,8 @@ pub struct SearchInput {
     pub since: Option<String>,
     pub before: Option<String>,
     pub unread: Option<bool>,
+    /// Match known attachment presence or absence. Both values skip unknowns and report attachment_unknown_skipped on affected pages.
+    pub has_attachments: Option<bool>,
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
     pub cursor: Option<String>,
@@ -384,6 +386,10 @@ pub struct SearchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub next_cursor: Option<String>,
+    /// Live matches skipped on this page because attachment status was unknown. Omitted when zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "usize")]
+    pub attachment_unknown_skipped: Option<usize>,
     pub index: crate::index::Coverage,
 }
 #[derive(Debug, Serialize, JsonSchema)]

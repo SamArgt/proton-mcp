@@ -34,6 +34,12 @@ Retry relevant dates, sender or subject without `query` to recover candidates
 from live headers. Start a fresh search after backfill.
 After a write, use its returned reference for immediate verification.
 
+For invoices with files, try `{"subject":"invoice","has_attachments":true}`.
+Use `{"has_attachments":false}` for messages known to have no files.
+Both filters skip unknowns. Check `attachment_unknown_skipped` on each page
+and disclose gaps. To investigate, search again without the attachment filter
+and check unknowns with `mail_list_attachments`.
+
 Use the default `unread`, `starred` and `has_attachments` fields for triage.
 A null attachment hint means unknown. Check with `mail_list_attachments`
 when the answer matters.

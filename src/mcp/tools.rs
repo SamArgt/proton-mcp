@@ -245,7 +245,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
         MailTool::Search,
         "mail_search",
         Capability::Read,
-        "Search one indexed folder by folder_role or folder_ref (default Inbox). Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. For exhaustive or negative answers, check index freshness and disclose gaps including header_only (body unavailable). Retry relevant filters without query. No general warning needed for a verified individual match. Live filters combine with AND. Sender matches a case-insensitive substring of the displayed address. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 10 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
+        "Search one indexed folder by folder_role or folder_ref (default Inbox). Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. For exhaustive or negative answers, check index freshness and disclose gaps including header_only (body unavailable). Retry relevant filters without query. No general warning needed for a verified individual match. Filters combine with AND. Cached has_attachments excludes unknowns for both true and false. Check attachment_unknown_skipped on every page for incomplete results. Sender matches a case-insensitive substring of the displayed address. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 10 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
         true,
         false,
     ),
@@ -340,6 +340,20 @@ mod tests {
                     .any(|v| v["required"].as_array().unwrap().contains(&json!(key)))
             );
         }
+        let search = definitions
+            .iter()
+            .find(|t| t.name == "mail_search")
+            .unwrap();
+        assert!(
+            search.input_schema["properties"]["has_attachments"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("unknown")
+        );
+        assert_eq!(
+            schema("mail_search")["anyOf"][0]["properties"]["attachment_unknown_skipped"]["type"],
+            "integer"
+        );
         let hit = &schema("mail_search")["anyOf"][0]["properties"]["messages"]["items"];
         let required = hit["required"].as_array().unwrap();
         assert!(!required.contains(&json!("sender")));

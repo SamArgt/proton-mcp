@@ -183,6 +183,9 @@ impl Fixture {
             .2
     }
     async fn seed(&self, folder: &str, count: u32) {
+        self.seed_with_files(folder, count, &[]).await;
+    }
+    async fn seed_with_files(&self, folder: &str, count: u32, files: &[u32]) {
         let index = &self.adapter.index;
         index
             .prepare_folder(folder.into(), 7, count, count)
@@ -201,7 +204,7 @@ impl Fixture {
                         recipients: String::new(),
                         body: "Bonjour é".into(),
                         truncated: false,
-                        has_attachments: false,
+                        has_attachments: files.contains(&uid),
                     },
                 )
                 .await
@@ -999,6 +1002,93 @@ async fn html_padding_does_not_consume_read_or_index_budget_and_late_matches_get
         message.text.contains("Welcome") && message.text.contains("spéciale") && !message.truncated
     );
     assert!(message.text.len() < 1024);
+}
+
+#[tokio::test]
+async fn attachment_filter_skips_unknowns_and_binds_continuations() {
+    let mut fixture = Fixture::new().await;
+    fixture.set_boundary(7, 6);
+    fixture.seed_with_files("INBOX", 5, &[2, 4]).await;
+    fixture
+        .adapter
+        .index
+        .incomplete(
+            "INBOX".into(),
+            7,
+            5,
+            None,
+            Some(Envelope {
+                subject: Some("Facture".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let all = fixture
+        .adapter
+        .search(SearchInput::default())
+        .await
+        .unwrap();
+    assert_eq!(all.messages.len(), 5);
+    assert_eq!(all.messages[0].has_attachments, None);
+    assert_eq!(all.attachment_unknown_skipped, None);
+
+    fixture.adapter.limits.settings.search_rounds = 1;
+    for query in [None, Some("facture".into())] {
+        for (required, expected) in [(true, vec![4, 2]), (false, vec![3, 1])] {
+            let input = SearchInput {
+                query: query.clone(),
+                has_attachments: Some(required),
+                sort: Some(SearchSort::ReceivedDesc),
+                limit: Some(1),
+                ..Default::default()
+            };
+            let first = fixture.adapter.search(input.clone()).await.unwrap();
+            assert!(first.messages.is_empty());
+            assert_eq!(first.attachment_unknown_skipped, Some(1));
+            let mut cursor = first.next_cursor;
+            assert!(cursor.is_some());
+            for changed in [None, Some(!required)] {
+                assert!(matches!(
+                    fixture
+                        .adapter
+                        .search(SearchInput {
+                            cursor: cursor.clone(),
+                            has_attachments: changed,
+                            ..input.clone()
+                        })
+                        .await,
+                    Err(MailError::InvalidReference)
+                ));
+            }
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let page = fixture
+                    .adapter
+                    .search(SearchInput {
+                        cursor: Some(cursor.take().unwrap()),
+                        ..input.clone()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page.attachment_unknown_skipped, None);
+                for hit in page.messages {
+                    assert_eq!(hit.has_attachments, Some(required));
+                    seen.push(fixture.uid(&hit));
+                }
+                cursor = page.next_cursor;
+            }
+            assert!(cursor.is_none());
+            assert_eq!(seen, expected);
+        }
+    }
+    assert!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|cmd| cmd.starts_with("UID FETCH"))
+            .all(|cmd| cmd.contains("BODY.PEEK[HEADER]") && !cmd.contains("BODYSTRUCTURE"))
+    );
 }
 
 #[tokio::test]

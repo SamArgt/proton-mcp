@@ -576,18 +576,21 @@ impl MailAdapter {
             (None, true) => SearchSort::Relevance,
             (None, false) => SearchSort::ReceivedDesc,
         };
-        let binding: [u8; 32] = Sha256::digest(
-            serde_json::to_vec(&(
-                &folder,
-                &query,
-                &filters,
-                &input.sender,
-                &input.subject,
-                sort,
-            ))
-            .map_err(unavailable)?,
-        )
-        .into();
+        let terms = (
+            &folder,
+            &query,
+            &filters,
+            &input.sender,
+            &input.subject,
+            sort,
+        );
+        // Keep the original cursor binding when no attachment filter is supplied.
+        let encoded = match input.has_attachments {
+            None => serde_json::to_vec(&terms),
+            Some(required) => serde_json::to_vec(&(terms, required)),
+        }
+        .map_err(unavailable)?;
+        let binding: [u8; 32] = Sha256::digest(encoded).into();
         let digest = STANDARD_NO_PAD.encode(binding);
         let previous = input
             .cursor
@@ -643,6 +646,7 @@ impl MailAdapter {
                 limits.scan_range as usize
             };
             let mut hits = Vec::with_capacity(limit);
+            let mut unknown_skipped = 0;
             let mut rounds = limits.search_rounds;
             let (coverage, continuation) = loop {
                 let snapshot = index.page(&search, id, position, count).await?;
@@ -680,10 +684,26 @@ impl MailAdapter {
                     }
                     position = Some(candidate.position);
                 }
-                hits.extend(
-                    self.search_headers(&mut session, &search, &selected)
-                        .await?,
-                );
+                // Only count unknowns after all live predicates pass. Filtering
+                // here lets the next bounded round refill a sparse page.
+                let batch = self.search_headers(&mut session, &search, &selected).await?;
+                if !batch.is_empty() {
+                    let uids = batch.iter().map(|(uid, _)| *uid).collect();
+                    let hints = index.search_hints(&search, uids).await?;
+                    for ((uid, mut message), hint) in batch.into_iter().zip(hints) {
+                        (message.has_attachments, message.header_only) = hint;
+                        if let Some(required) = input.has_attachments {
+                            let Some(present) = message.has_attachments else {
+                                unknown_skipped += 1;
+                                continue;
+                            };
+                            if present != required {
+                                continue;
+                            }
+                        }
+                        hits.push((uid, message));
+                    }
+                }
                 if !more {
                     break (snapshot.coverage, None);
                 }
@@ -694,12 +714,6 @@ impl MailAdapter {
                 }
             };
             let (uids, mut messages): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
-            if !uids.is_empty() {
-                let hints = index.search_hints(&search, uids.clone()).await?;
-                for (message, hint) in messages.iter_mut().zip(hints) {
-                    (message.has_attachments, message.header_only) = hint;
-                }
-            }
             if search.query.is_some() && !uids.is_empty() {
                 let snippets = index.snippets(&search, uids).await?;
                 for (message, snippet) in messages.iter_mut().zip(snippets) {
@@ -721,6 +735,7 @@ impl MailAdapter {
                 sort,
                 messages,
                 next_cursor,
+                attachment_unknown_skipped: (unknown_skipped > 0).then_some(unknown_skipped),
                 index: coverage,
             })
         })
