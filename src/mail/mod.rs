@@ -189,6 +189,7 @@ pub enum MailError {
     ReceiptConflict,
     ReceiptUnavailable,
     InvalidArguments,
+    InvalidField(&'static str, &'static str),
     InvalidReference,
     StaleReference,
     MessageNotFound,
@@ -213,7 +214,7 @@ impl MailError {
             Self::RateLimited => "rate_limited",
             Self::ReceiptConflict => "idempotency_conflict",
             Self::ReceiptUnavailable => "receipt_unavailable",
-            Self::InvalidArguments => "invalid_arguments",
+            Self::InvalidArguments | Self::InvalidField(..) => "invalid_arguments",
             Self::InvalidReference => "invalid_reference",
             Self::StaleReference => "stale_reference",
             Self::MessageNotFound => "message_not_found",
@@ -247,6 +248,7 @@ impl std::fmt::Display for MailError {
             Self::ReceiptUnavailable => {
                 "Durable send receipts are unavailable. No new send was started."
             }
+            Self::InvalidField(_, message) => message,
             Self::InvalidArguments => "Input violates the mail tool contract.",
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",
             Self::StaleReference => "The folder generation changed; repeat the search.",
@@ -284,6 +286,19 @@ pub enum SearchSort {
     Relevance,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderRole {
+    Inbox,
+    Drafts,
+    Sent,
+    Archive,
+    Trash,
+    Spam,
+    All,
+    Starred,
+}
+
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
@@ -291,12 +306,15 @@ pub struct SearchInput {
     pub sort: Option<SearchSort>,
     pub query: Option<String>,
     pub folder_ref: Option<String>,
+    /// Use instead of folder_ref. Omitting both selects Inbox.
+    pub folder_role: Option<FolderRole>,
     pub sender: Option<String>,
     pub recipient: Option<String>,
     pub subject: Option<String>,
     pub since: Option<String>,
     pub before: Option<String>,
     pub unread: Option<bool>,
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
@@ -319,10 +337,12 @@ pub fn attachment_uri(part_ref: &str) -> String {
     format!("{ATTACHMENT_URI_PREFIX}{part_ref}")
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct AttachmentFile {
     pub part_ref: String,
     pub uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
     /// Decoded file length, unlike the transfer size in an attachment listing.
@@ -334,7 +354,7 @@ pub struct AttachmentFile {
     pub(crate) charset: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct AttachmentPreview {
     #[serde(flatten)]
     pub file: AttachmentFile,
@@ -344,55 +364,79 @@ pub struct AttachmentPreview {
     pub needs_ocr: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Folders {
     pub folders: Vec<Folder>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Folder {
     pub kind: &'static str,
-    pub role: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "FolderRole")]
+    pub role: Option<FolderRole>,
     pub folder_ref: String,
     pub name: String,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchResult {
     pub sort: SearchSort,
     pub messages: Vec<SearchMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub next_cursor: Option<String>,
     pub index: crate::index::Coverage,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchMessage {
     pub message_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub received_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub snippet: Option<String>,
+    pub unread: bool,
+    pub starred: bool,
+    pub has_attachments: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_only: bool,
 }
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct Envelope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub sender: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub date: Option<String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct ReadResult {
     pub message_ref: String,
     pub envelope: Envelope,
     pub text: String,
     pub truncated: bool,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Attachments {
     pub attachments: Vec<Attachment>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Attachment {
     pub part_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub filename: Option<String>,
     pub mime_type: String,
     pub size_bytes: u32,

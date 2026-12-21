@@ -189,6 +189,11 @@ impl Metrics {
     pub fn index(&self, status: &crate::index::IndexStatus) {
         for (state, value) in [
             ("indexed", status.indexed),
+            ("header_only", status.header_only),
+            (
+                "synchronized",
+                u64::from(status.sync_state == crate::index::SyncState::Synchronized),
+            ),
             ("pending", status.pending),
             ("failed", status.failed),
             ("truncated", status.truncated),

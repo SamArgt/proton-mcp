@@ -508,6 +508,63 @@ fn bridge_draft(id: &str, quoted_body: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn draft_lf_matches_bridge_crlf_and_avoids_replacement() {
+    let old = bridge_draft("old", "One\r\nTwo");
+    let creator = TestPeer::new(
+        vec![
+            caps(),
+            folders(),
+            append(1),
+            select("EXAMINE \"Drafts\""),
+            draft_fetch(1, &old, true),
+        ],
+        false,
+        permissions(),
+    )
+    .await;
+    let mut draft = content();
+    draft.body = "One\nTwo".into();
+    let created = creator.adapter.create_draft(draft.clone()).await.unwrap();
+    assert_eq!(created.outcome, "applied");
+    assert_eq!(creator.adapter.refresh.pop().as_deref(), Some("Drafts"));
+    creator.task.await.unwrap();
+
+    let updater = TestPeer::new(
+        vec![
+            caps(),
+            folders(),
+            select("EXAMINE \"Drafts\""),
+            draft_fetch(1, &old, true),
+        ],
+        false,
+        permissions(),
+    )
+    .await;
+    let result = updater
+        .adapter
+        .update_draft(UpdateDraftInput {
+            message_ref: created.message_ref,
+            expected_revision: created.revision.unwrap(),
+            patch: DraftPatch {
+                body: Some(draft.body.clone()),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, "unchanged");
+    assert!(updater.adapter.refresh.pop().is_none());
+    updater.task.await.unwrap();
+
+    for body in ["One\rTwo", "One\nTwo\n", "One \nTwo"] {
+        assert!(!draft.same_draft(&DraftContent {
+            body: body.into(),
+            ..draft.clone()
+        }));
+    }
+}
+
+#[tokio::test]
 async fn bridge_draft_can_be_created_read_and_verified_before_retirement() {
     let old = bridge_draft("old", "Synthetic body");
     let creator = TestPeer::new(
@@ -670,7 +727,12 @@ async fn smtp_acceptance_and_recipient_rejection_are_durable() {
             SendOutcome::Accepted
         };
         assert_eq!(peer.adapter.send(send()).await.unwrap().outcome, expected);
+        assert_eq!(
+            peer.adapter.refresh.pop().as_deref(),
+            (!reject).then_some("Sent")
+        );
         assert!(peer.adapter.send(send()).await.unwrap().replayed);
+        assert!(peer.adapter.refresh.pop().is_none());
         let mut next = send();
         next.idempotency_key = "synthetic-other-send-key".into();
         assert_eq!(
@@ -913,6 +975,7 @@ async fn flag_changes_preserve_text_and_unrelated_search_snapshots() {
                         recipients: String::new(),
                         body: "marker".into(),
                         truncated: false,
+                        has_attachments: false,
                     },
                 )
                 .await

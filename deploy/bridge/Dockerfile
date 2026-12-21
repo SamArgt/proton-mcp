@@ -26,6 +26,8 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 \
     && protoc -I. -I/usr/include --python_out=/stubs --grpc_out=/stubs \
        --plugin=protoc-gen-grpc=/usr/bin/grpc_python_plugin bridge.proto
 
+RUN printf '%s' "$BRIDGE_VERSION" > /stubs/bridge-version
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 COPY --from=verified /package/bridge.deb /tmp/bridge.deb
 RUN test "$(dpkg --print-architecture)" = amd64 \

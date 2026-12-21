@@ -142,7 +142,7 @@ async fn altered_schema_or_account_is_rejected_without_writing() {
 
 #[tokio::test]
 async fn unsupported_versions_are_rejected_without_changing_content_or_sessions() {
-    for version in [0, 1, 2, 4, i32::MAX] {
+    for version in [0, 1, 2, 3, 4, 6, i32::MAX] {
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
@@ -191,6 +191,8 @@ async fn schema_validation_preserves_token_boundaries_in_constraints() {
         .unwrap();
     db.execute("INSERT INTO account_binding VALUES(1,?)", [OWNER])
         .unwrap();
+    db.execute_batch(super::ADD_ATTACHMENTS).unwrap();
+    db.execute_batch(super::COVERAGE).unwrap();
     db.pragma_update(None, "user_version", super::VERSION)
         .unwrap();
     drop(db);
@@ -229,4 +231,41 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
             .unwrap(),
         OWNER
     );
+}
+
+#[tokio::test]
+async fn upgrades_preserve_index_and_leave_existing_attachment_hints_unknown() {
+    for version in [3, 4] {
+        let root = tempfile::tempdir().unwrap();
+        let config = configuration(root.path());
+        populated_database(&config).await;
+        {
+            let db = connection(&config);
+            db.execute_batch("DROP TRIGGER header_only_ai; DROP TRIGGER header_only_ad; DROP TRIGGER header_only_au;
+            ALTER TABLE documents DROP COLUMN header_only;
+            ALTER TABLE documents DROP COLUMN retry_stage;
+            ALTER TABLE documents DROP COLUMN retry_bridge;
+            ALTER TABLE folders DROP COLUMN header_only_count;").unwrap();
+            if version == 3 {
+                db.execute_batch("ALTER TABLE documents DROP COLUMN has_attachments")
+                    .unwrap();
+            }
+            db.pragma_update(None, "user_version", version).unwrap();
+        }
+        let before = std::fs::read(&config.database_file).unwrap();
+        assert!(Index::open(config.clone(), "other".into()).await.is_err());
+        assert_eq!(std::fs::read(&config.database_file).unwrap(), before);
+        for _ in 0..2 {
+            let index = Index::open(config.clone(), OWNER.into()).await.unwrap();
+            let search = crate::index::Search::test("INBOX", 7, "query", "CAFE insurance");
+            let id = index.snapshot(&search).await.unwrap();
+            let page = index.page(&search, id, None, 20).await.unwrap();
+            assert_eq!(page.items[0].uid, 900);
+            assert_eq!(
+                index.search_hints(&search, vec![900, 700]).await.unwrap(),
+                [(None, false), (None, false)]
+            );
+            assert_eq!(index.fresh_boundary("INBOX".into(), 7).await.unwrap(), 900);
+        }
+    }
 }

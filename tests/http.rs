@@ -127,6 +127,10 @@ async fn discovery_and_tools_use_the_official_transport_without_bridge() {
         "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"synthetic-client", "version":"1"}}
     }), Some(TOKEN)).await;
     assert_eq!(initialize["result"]["serverInfo"]["name"], "proton-mcp");
+    assert_eq!(
+        initialize["result"]["serverInfo"]["version"],
+        proton_mcp::version()
+    );
     assert!(initialize["result"]["capabilities"]["resources"].is_object());
     assert!(initialize["result"]["capabilities"].get("events").is_none());
     let disabled = json_response(
@@ -229,11 +233,30 @@ async fn authentication_is_applied_to_every_http_method_and_request() {
 #[tokio::test]
 async fn no_auth_mode_rejects_bad_arguments_and_exposes_only_read_tools() {
     let (_files, app) = app(AuthMode::None).await;
+    for (field, arguments) in [
+        ("limit", json!({"limit":51})),
+        ("limit", json!({"limit":-1})),
+        ("sort", json!({"sort":"uid_desc"})),
+        ("sort", json!({"sort":"relevance"})),
+        ("since", json!({"since":"not-a-date"})),
+        (
+            "before",
+            json!({"since":"2026-10-10","before":"2026-10-01"}),
+        ),
+        ("folder_role", json!({"folder_role":"custom"})),
+        (
+            "folder_role",
+            json!({"folder_role":"sent","folder_ref":"fake"}),
+        ),
+    ] {
+        let response = json_response(app.clone(), json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mail_search","arguments":arguments}}), None).await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        let error = &response["result"]["structuredContent"];
+        assert_eq!(error["code"], "invalid_arguments");
+        assert_eq!(error["field"], field);
+        assert!(error["message"].is_string());
+    }
     for (name, arguments) in [
-        ("mail_search", json!({"limit":51})),
-        ("mail_search", json!({"sort":"uid_desc"})),
-        ("mail_search", json!({"sort":"relevance"})),
-        ("mail_search", json!({"since":"not-a-date"})),
         ("mail_read", json!({})),
         ("mail_read_attachment", json!({})),
         (

@@ -79,6 +79,7 @@ pub fn publish_dashboard_token_with_limit(
 
 #[derive(Deserialize)]
 struct Mailbox {
+    bridge_version: Option<String>,
     port: u16,
     smtp_port: u16,
     sender: String,
@@ -131,7 +132,13 @@ pub(crate) async fn activate(
                 )?;
                 let mailbox: Mailbox =
                     serde_json::from_slice(&bytes).map_err(|_| "invalid guided mailbox")?;
-                if mailbox.smtp_port == 0
+                if mailbox.bridge_version.as_ref().is_some_and(|v| {
+                    v.len() > 64
+                        || !v.starts_with('v')
+                        || !v[1..].split('.').all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        })
+                }) || mailbox.smtp_port == 0
                     || !crate::mail::write::valid_sender(&mailbox.sender)
                     || mailbox.port == 0
                     || mailbox.owner_hash.len() != 64
@@ -161,6 +168,7 @@ pub(crate) async fn activate(
     hash.update(mailbox.owner_hash.as_bytes());
     config.write.smtp_address = format!("127.0.0.1:{}", mailbox.smtp_port);
     config.write.sender = mailbox.sender;
+    config.index.bridge_version = mailbox.bridge_version;
     config.bridge = bridge;
     Ok((format!("{:x}", hash.finalize()), generation, material))
 }
@@ -243,12 +251,13 @@ mod tests {
         for digit in ["a", "b"] {
             fs::write(
                 gen_dir.join("mailbox.json"),
-                serde_json::json!({"port": 2143, "smtp_port": 2025, "sender": "me@example.org", "owner_hash": digit.repeat(64)}).to_string(),
+                serde_json::json!({"port": 2143, "smtp_port": 2025, "sender": "me@example.org", "owner_hash": digit.repeat(64), "bridge_version":"v3.27.2"}).to_string(),
             )
             .unwrap();
             let mut config: Config =
                 toml::from_str(include_str!("../deploy/config.example.toml")).unwrap();
             let (owner, generation, _) = activate(&mut config, temp.path()).await.unwrap();
+            assert_eq!(config.index.bridge_version.as_deref(), Some("v3.27.2"));
             owners.push(owner);
             assert_eq!(generation, Path::new("mail-test"));
             assert_eq!(config.bridge.address, "127.0.0.1:2143");

@@ -82,6 +82,7 @@ async def stack(root, ports, user="alice", token=TOKEN, **options):
                 if error:
                     actual = json.loads(result.content[0].text)["code"]
                     assert actual == error, (name, actual, error)
+                assert json.loads(result.content[0].text) == result.structuredContent
                 return result.structuredContent
 
             yield call, client, control, info, child
@@ -161,7 +162,9 @@ async def workflows(root, name, ports):
     with eventually(lambda: mailbox(root / "mail", ports[0])) as m:
         assert ids(m) == original
         async with stack(root, ports) as (call, client, control, info, child):
-            assert len((await client.list_tools()).tools) == 13
+            tools = (await client.list_tools()).tools
+            assert len(tools) == 13
+            assert all(t.outputSchema and t.outputSchema["type"] == "object" for t in tools)
             folders = {f["name"]: f for f in (await call("list_folders"))["folders"]}
             assert folders["Labels/Work"]["kind"] == "label" and "Folders/Café" in folders
             control("index")

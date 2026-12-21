@@ -5,18 +5,24 @@ These are the public inputs, outputs and error codes. All tools and attachment r
 | Tool | Input fields | Result fields |
 |---|---|---|
 | `mail_list_folders` | Empty object. | `folders[]` with `folder_ref`, `name`, `kind` and optional system `role` for each selectable folder. |
-| `mail_search` | Optional `query`, `sort`, `folder_ref` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject` and `received_at`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
+| `mail_search` | Optional `query`, `sort`, `folder_ref` or `folder_role` (defaults to Inbox), `sender`, `recipient`, `subject`, `since`, `before`, `unread`, `limit` and `cursor`. | Effective `sort`, `index` coverage and `messages[]` with `message_ref`, `sender`, `subject`, `received_at`, `unread`, `starred` and `has_attachments`. An optional `next_cursor` continues the search. Text queries can also return a `snippet` for each match. |
 | `mail_read` | Required `message_ref`; optional `draft` (false by default). | `message_ref`, `envelope`, `text` and `truncated`. The envelope includes available sender, recipients, subject and message date. With `draft: true`, returns complete `content`, `revision`, `starred` and `message_ref` instead; unsupported drafts fail. |
-| `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. Filename may be null. Size is the IMAP-reported MIME body size in octets as transferred. |
+| `mail_list_attachments` | Required `message_ref`. | `attachments[]` with `part_ref`, `filename`, `mime_type` and `size_bytes`. The filename is omitted when unavailable. Size is the IMAP-reported MIME body size in octets as transferred. |
 | `mail_read_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes`, `sha256`, `text`, `truncated` and `needs_ocr`. Image previews use an MCP image content block with `text: null`. |
-| `mail_get_attachment` | Required `part_ref`. | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes` and `sha256`, plus an embedded binary MCP resource containing the complete original file. |
+| `mail_get_attachment` | Required `part_ref`, optional `link_only` (default false). | `part_ref`, `uri`, `filename`, `mime_type`, decoded `size_bytes` and `sha256`, plus an embedded binary MCP resource containing the complete original file or a resource link when `link_only` is true. |
 
 Seven additional opt-in tools support drafts, sending, stars, moves, labels and
 independently authorized read/unread changes. Their complete inputs, outcomes,
 limits and partial-operation behavior are defined in [Mail writes](mail-writes.md).
 The six tools above and attachment resources remain side-effect free.
 
-A search combines supplied filters with AND. The sender filter matches From, and the recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Each search covers one folder. `limit` defaults to 10 and accepts 1 through 50. A continuation repeats the original folder, query, sort and filters.
+Each tool advertises an `outputSchema` in `tools/list`. Read `isError` before using the result. The first text block contains the same JSON as `structuredContent`, including for tool errors. Image blocks, resource links and embedded files are separate from that JSON.
+
+Clients should handle missing optional fields. Search hits omit unavailable sender, subject and received date values and blank snippets. Envelopes omit missing fields and empty recipient lists. Folders without a system role and attachments without a filename omit those fields. This also applies to previews and downloads. An unknown attachment status remains `null`. Empty result arrays, false flags, coverage counts and complete draft recipient lists remain explicit.
+
+Use `folder_role` for standard folders. Allowed values are `inbox`, `drafts`, `sent`, `archive`, `trash`, `spam`, `all` and `starred`. For example, `{"folder_role":"sent","limit":5}` returns the five most recent messages in Sent when available. Choose either a role or a `folder_ref` from `mail_list_folders`. An unavailable role fails without falling back to Inbox.
+
+A search combines supplied filters with AND. `sender` and `subject` match case-insensitive substrings of the returned address and decoded subject, respectively. Accents remain significant. Only the first From address is used. A display name alone cannot satisfy `sender`. The recipient filter matches To or Cc. `since` is inclusive and `before` is exclusive. Both are `YYYY-MM-DD` dates applied to the IMAP internal date. Each search covers one folder. `limit` defaults to 10 and accepts 1 through 50. A continuation repeats the original folder, query, sort and filters.
 
 | `sort` | When to use it |
 |---|---|
@@ -25,9 +31,9 @@ A search combines supplied filters with AND. The sender filter matches From, and
 
 Every search uses an encrypted index snapshot. The server checks successive batches against live Bridge filters to fill the page. A [bounded scan](search-index.md#search-and-pagination) can return a short or empty page with a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
 
-Check `index.state`, `last_synced_at` and `pending` before relying on completeness. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
+For a verified individual match, report limitations only when relevant to the answer. For exhaustive requests, totals, reconciliation and negative answers, check `index.sync_state`, `last_synced_at`, `pending`, `failed`, `header_only` and `truncated`. Explain relevant gaps. A synchronized scan can have partial coverage. Retry suitable sender, subject or date filters without `query` to find candidates via live headers. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
 
-Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. Missing envelope fields are null; recipients are an array of available To and Cc addresses.
+Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. The envelope lists available To and Cc addresses in `recipients` when present.
 
 ## Full-text query
 
@@ -37,7 +43,7 @@ Supply `query` to search decoded subject, sender, recipients and body text. Word
 {"query":"annual insurance", "since":"2026-01-01", "limit":20}
 ```
 
-Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The excerpt shows a matching body passage or the opening body text for header-only matches. Pending, failed or truncated text can hide matches. The 10,000-result cap applies to text matches before structured filtering, so narrow the text query itself after `search_too_broad`. Browsing without a text query uses an ordered index scan and has no such result cap. [Coverage, storage and pagination](search-index.md#search-and-pagination)
+Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The excerpt shows a matching body passage or the opening body text for header-only matches. A recovered result carries `header_only: true` and no body snippet. Its indexed headers can match a query. Pending, failed, header-only or truncated text can hide body matches. The 10,000-result cap applies to text matches before structured filtering, so narrow the text query itself after `search_too_broad`. Browsing without a text query uses an ordered index scan and has no such result cap. [Coverage, storage and pagination](search-index.md#search-and-pagination)
 
 ## Example lookup
 
@@ -53,8 +59,8 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 {
   "sort": "received_desc",
   "index": {
-    "state": "ready", "updated_at": 1796031000, "last_synced_at": 1796030990,
-    "indexed": 42, "pending": 0, "failed": 0, "truncated": 0,
+    "state": "ready", "sync_state": "synchronized", "updated_at": 1796031000, "last_synced_at": 1796030990,
+    "indexed": 42, "header_only": 0, "pending": 0, "failed": 0, "truncated": 0,
     "storage": {"database_bytes": 262144, "max_database_bytes": 1073741824, "full": false}
   },
   "messages": [
@@ -62,14 +68,17 @@ A synthetic response is shown below. The strings beginning with `example-` stand
       "message_ref": "example-message-ref",
       "sender": "billing@example.org",
       "subject": "November invoice",
-      "received_at": "2026-11-30T09:15:00Z"
+      "received_at": "2026-11-30T09:15:00Z",
+      "unread": true,
+      "starred": false,
+      "has_attachments": true
     }
   ],
   "next_cursor": "example-cursor"
 }
 ```
 
-Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. This search returns headers; a text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
+Pass `{"message_ref":"example-message-ref"}` to `mail_list_attachments` for the PDF filename, or to `mail_read` for text. Search includes live unread and starred flags by default. The cached `has_attachments` value is `null` when unknown, including for messages indexed before schema version 4. Use `mail_list_attachments` to check those messages. A text search can also include a body preview. Listing attachments returns metadata. Both avoid downloading the PDF into the MCP client.
 
 ## Attachment reading and downloads
 
@@ -82,6 +91,8 @@ Pass the returned `part_ref` unchanged to either new tool:
 ```
 
 `mail_read_attachment` supports `text/*`, JSON, XML, XHTML, PNG, JPEG, GIF, WebP and PDF text layers. Text uses the declared charset, defaulting to UTF-8. HTML/XHTML is converted to text without loading external content. Images are returned as MCP image blocks; rendering depends on the client. PDF extraction uses the local Poppler `pdftotext` executable. An empty PDF text layer sets `needs_ocr: true`; OCR is not implemented, and partially scanned PDFs may still contain unread visual content even when that flag is false. DOCX, archives and other formats return `unsupported_attachment` and remain available through `mail_get_attachment`.
+
+Clients supporting `resources/read` can set `link_only: true` on `mail_get_attachment` to receive decoded metadata and a resource link without placing Base64 bytes in the tool result. MCP still downloads and checks the file to compute its digest. To skip this download when metadata is unnecessary, use the links from `mail_list_attachments` directly.
 
 `mail_get_attachment` decodes MIME transfer encoding without changing the original file bytes or its character encoding. The embedded resource uses `blob` for base64 transport and includes the MIME type and resource URI. The structured result contains metadata, not another copy of the binary payload. `sha256` is the lowercase hexadecimal SHA-256 of the decoded original file. Filenames are untrusted metadata: clients choose a destination and sanitize filenames when saving. The server never accepts a destination path or writes attachments to persistent storage.
 
@@ -105,6 +116,8 @@ This example shows the method and parameters; clients supply their negotiated pr
 The client saves the bytes or presents its own download UI. The server does not implement an MCP Apps download widget or public HTTP download endpoint. Direct/tunnel client support for resource reads, embedded blobs, image previews, PDF extraction results and local file saving must be verified with a provisioned test deployment. [Official MCP content types](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-result) · [Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources)
 
 ## Failure behavior
+
+Search validation failures identify the affected `field` when possible. For example, `{"code":"invalid_arguments","field":"limit","message":"Expected an integer between 1 and 50."}` indicates that the caller can retry with a corrected page size. Validation messages omit caller-supplied values.
 
 | Tool error code | Meaning | MCP client action |
 |---|---|---|

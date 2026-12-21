@@ -23,6 +23,8 @@ def write_file(path, data, mode):
 class Handoff:
     def __init__(self, home, output, settings=None):
         self.settings = settings or Settings()
+        version = Path(__file__).with_name("bridge-version")
+        self.bridge_version = version.read_text().strip() if version.is_file() else None
         self.output = output
         self.current = output / "current"
         self.binding_path = home / ".proton-mcp-owner.json"
@@ -57,7 +59,10 @@ class Handoff:
             "cert.pem": cert,
             "credential.toml": (f"username = {json.dumps(address, ensure_ascii=False)}\n"
                                 f"password = {json.dumps(password)}\n").encode(),
-            "mailbox.json": json.dumps({"owner_hash": owner_hash, "port": port, "smtp_port": smtp_port, "sender": address}).encode(),
+            "mailbox.json": json.dumps({
+                "owner_hash": owner_hash, "port": port, "smtp_port": smtp_port,
+                "sender": address, "bridge_version": self.bridge_version,
+            }).encode(),
         }
         old = None
         if self.current.is_symlink():

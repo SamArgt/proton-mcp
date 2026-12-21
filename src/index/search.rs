@@ -7,6 +7,8 @@ pub(crate) struct Search {
     pub folder: String,
     pub generation: u32,
     pub filter: String,
+    pub sender: Option<String>,
+    pub subject: Option<String>,
     pub query: Option<String>,
     pub sort: SearchSort,
     pub upper_uid: u32,
@@ -20,6 +22,8 @@ impl Search {
             folder: folder.into(),
             generation,
             filter: filter.into(),
+            sender: None,
+            subject: None,
             query: Some(query.into()),
             sort: SearchSort::Relevance,
             upper_uid: u32::MAX,
@@ -50,6 +54,7 @@ struct Stored {
 pub(crate) struct Candidate {
     pub uid: u32,
     pub position: Position,
+    pub check_live: bool,
 }
 
 #[derive(Debug)]
@@ -65,7 +70,9 @@ impl Index {
         let expression = search
             .query
             .as_deref()
-            .map(|q| expression(q, &self.config))
+            .map(|q| expression(q, &self.config).map_err(|_| MailError::InvalidField(
+                "query", "Use 1–32 words or quoted phrases within 1024 bytes. Close quotes and omit control characters.",
+            )))
             .transpose()?;
         let full = self.storage_full.clone();
         self.run(move |db, c| search.create(db, c, expression, full.load(Ordering::Relaxed)))
@@ -83,6 +90,34 @@ impl Index {
         let full = self.storage_full.clone();
         self.run(move |db, _| search.load(db, id, position, count, full.load(Ordering::Relaxed)))
             .await
+    }
+
+    pub(crate) async fn search_hints(
+        &self,
+        search: &Search,
+        uids: Vec<u32>,
+    ) -> Result<Vec<(Option<bool>, bool)>, MailError> {
+        let folder = search.folder.clone();
+        let generation = search.generation;
+        self.run(move |db, _| {
+            let mut q = db
+                .prepare(
+                    "SELECT has_attachments,header_only FROM documents
+                 WHERE folder=? AND generation=? AND uid=? AND failed=0",
+                )
+                .map_err(sql_error)?;
+            uids.into_iter()
+                .map(|uid| {
+                    q.query_row(params![folder, generation, uid], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()
+                    .map(Option::unwrap_or_default)
+                    .map_err(sql_error)
+                })
+                .collect()
+        })
+        .await
     }
 
     // Compute excerpts only for the final page of live messages. Each UID
@@ -131,6 +166,16 @@ impl Index {
 }
 
 impl Search {
+    // Use identical comparisons for cached preselection and live header validation.
+    pub(crate) fn matches_headers(&self, sender: Option<&str>, subject: Option<&str>) -> bool {
+        let matches = |needle: &Option<String>, value: Option<&str>| {
+            needle
+                .as_ref()
+                .is_none_or(|q| value.is_some_and(|s| s.to_lowercase().contains(q)))
+        };
+        matches(&self.sender, sender) && matches(&self.subject, subject)
+    }
+
     fn create(
         self,
         db: &mut Connection,
@@ -210,13 +255,14 @@ impl Search {
                 |r| r.get(0),
             )
             .map_err(sql_error)?;
-        let known = coverage.indexed + coverage.failed;
+        let known = coverage.indexed + coverage.header_only + coverage.failed;
         coverage.pending = coverage
             .pending
             .max(u64::from(exists).saturating_sub(known));
         if !coverage.storage.full
             && (upper_uid > indexed_upper || known != u64::from(exists) || coverage.pending > 0)
         {
+            coverage.sync_state = SyncState::Indexing;
             coverage.state = "indexing".into();
         }
         let stored = serde_json::to_string(&Stored {
@@ -254,7 +300,7 @@ impl Search {
             filter,
             query,
             ..
-        } = self;
+        } = &self;
         let stored = db
             .query_row(
                 "SELECT folder,generation,filter,expires,candidates FROM sessions WHERE id=?",
@@ -277,7 +323,7 @@ impl Search {
         if expires <= now() {
             return Err(MailError::CursorExpired);
         }
-        if f != folder || g != generation || digest != filter {
+        if &f != folder || g != *generation || &digest != filter {
             return Err(MailError::InvalidReference);
         }
         let Stored {
@@ -286,8 +332,10 @@ impl Search {
         } = serde_json::from_str(&raw).map_err(unavailable)?;
         if full {
             coverage.storage.full = true;
+            coverage.sync_state = SyncState::StorageFull;
             coverage.state = "storage_full".into();
         }
+        let filter_headers = self.sender.is_some() || self.subject.is_some();
         let mut items = Vec::new();
         let more = match (candidates, query) {
             (Candidates::Matches(ids), Some(_)) => {
@@ -301,6 +349,7 @@ impl Search {
                     items.push(Candidate {
                         uid,
                         position: Position::Offset(n + 1),
+                        check_live: true,
                     });
                 }
                 offset + items.len() < ids.len()
@@ -310,13 +359,20 @@ impl Search {
                 else {
                     return Err(MailError::InvalidReference);
                 };
+                // Keep the covering index for ordinary browsing. Read only the
+                // extra columns needed to preselect a bounded filtered window.
+                let extra = if filter_headers {
+                    ",failed OR header_only,truncated,sender,subject"
+                } else {
+                    ""
+                };
                 let mut q = db
-                    .prepare(
-                        "SELECT uid,received_key FROM documents INDEXED BY documents_browse
+                    .prepare(&format!(
+                        "SELECT uid,received_key{extra} FROM documents INDEXED BY documents_browse
                          WHERE folder=? AND generation=? AND id<=? AND uid<=?
                            AND (received_key,uid)<(?,?)
-                         ORDER BY received_key DESC,uid DESC LIMIT ?",
-                    )
+                         ORDER BY received_key DESC,uid DESC LIMIT ?"
+                    ))
                     .map_err(sql_error)?;
                 items = q
                     .query_map(
@@ -334,6 +390,13 @@ impl Search {
                             Ok(Candidate {
                                 uid,
                                 position: Position::Before(r.get(1)?, uid),
+                                check_live: !filter_headers
+                                    || r.get::<_, bool>(2)?
+                                    || r.get::<_, bool>(3)?
+                                    || self.matches_headers(
+                                        Some(&r.get::<_, String>(4)?),
+                                        Some(&r.get::<_, String>(5)?),
+                                    ),
                             })
                         },
                     )
@@ -346,6 +409,28 @@ impl Search {
             }
             _ => return Err(MailError::InvalidReference),
         };
+        // Filter only within this bounded batch. Keep skipped positions so a
+        // sparse search still advances its cursor when no header matches.
+        if query.is_some() && filter_headers {
+            let mut headers = db
+                .prepare(
+                    "SELECT sender,subject FROM documents
+                 WHERE folder=? AND generation=? AND uid=? AND failed=0 AND header_only=0 AND truncated=0",
+                )
+                .map_err(sql_error)?;
+            for item in &mut items {
+                item.check_live = headers
+                    .query_row(params![folder, generation, item.uid], |r| {
+                        Ok(self.matches_headers(
+                            Some(&r.get::<_, String>(0)?),
+                            Some(&r.get::<_, String>(1)?),
+                        ))
+                    })
+                    .optional()
+                    .map_err(sql_error)?
+                    .unwrap_or(true);
+            }
+        }
         Ok(Snapshot {
             items,
             more,

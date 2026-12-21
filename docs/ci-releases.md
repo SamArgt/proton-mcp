@@ -80,7 +80,7 @@ GitHub workflows explicitly build both images for `linux/amd64` and test them on
 - `ghcr.io/<owner>/<repository>/proton-mcp:<version>` (MCP and dashboard)
 - `ghcr.io/<owner>/<repository>/proton-bridge:<version>`
 
-[release.json](../deploy/release.json) owns the upstream tunnel version and digest. The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
+[release.json](../deploy/release.json) owns the upstream tunnel version and digest. MCP initialization and `proton-mcp --version` report the release version compiled into the image via `PROTON_MCP_VERSION` (`dev` in CI builds, the Cargo package version for local builds without that argument). The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
 
 The release job logs in to GHCR before building MCP. It imports and updates `ghcr.io/<owner>/<repository>/buildcache-mcp:latest` across release tags. The first release populates the cache. BuildKit exports intermediate layers with `mode=max`, so restrict cache writes to trusted release automation and treat its contents as source code. Cache export failures do not block publication. Bridge builds use GitHub Actions caches only.
 

@@ -22,6 +22,7 @@ struct State {
     commands: Mutex<Vec<String>>,
     inbox_only: AtomicBool,
     generation: AtomicU32,
+    rotate_after_structure: AtomicBool,
     next_uid: AtomicU32,
     vanish: AtomicU32,
     vanish_on_fetch: AtomicU32,
@@ -99,6 +100,7 @@ impl Fixture {
             commands: Mutex::new(Vec::new()),
             inbox_only: AtomicBool::new(false),
             generation: AtomicU32::new(7),
+            rotate_after_structure: AtomicBool::new(false),
             next_uid: AtomicU32::new(43),
             vanish: AtomicU32::new(0),
             vanish_on_fetch: AtomicU32::new(0),
@@ -199,6 +201,7 @@ impl Fixture {
                         recipients: String::new(),
                         body: "Bonjour é".into(),
                         truncated: false,
+                        has_attachments: false,
                     },
                 )
                 .await
@@ -334,6 +337,16 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                         .map(|a| a.structure.as_str())
                         .unwrap_or(STRUCTURE);
                     output.push_str(&format!(" BODYSTRUCTURE {structure}"));
+                    if state.rotate_after_structure.swap(false, Ordering::SeqCst) {
+                        state.generation.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                if query.contains("FLAGS") {
+                    output.push_str(if uid > state.unread_through.load(Ordering::SeqCst) {
+                        " FLAGS (\\Seen \\Flagged)"
+                    } else {
+                        " FLAGS ()"
+                    });
                 }
                 if query.contains("INTERNALDATE")
                     && let Some(date) = state
@@ -605,6 +618,68 @@ async fn full_page_with_only_removed_candidates_left_needs_no_cursor() {
 }
 
 #[tokio::test]
+async fn filtered_headers_use_cached_candidates_and_recheck_live_addresses() {
+    let fixture = Fixture::new().await;
+    fixture.seed("INBOX", 4).await;
+    let index = &fixture.adapter.index;
+    // The failed row must reach live validation even without indexed headers.
+    index
+        .failed("INBOX".into(), 7, 4, Some(1796030100))
+        .await
+        .unwrap();
+    let page = fixture
+        .adapter
+        .search(SearchInput {
+            sender: Some("example.net".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(page.messages.is_empty());
+    let commands = fixture.commands();
+    let searches = commands
+        .iter()
+        .filter(|c| c.starts_with("UID SEARCH"))
+        .collect::<Vec<_>>();
+    assert_eq!(searches.len(), 1);
+    assert!(searches[0].contains(" UID 4 ALL"));
+    assert!(commands.iter().any(|c| c.starts_with("UID FETCH 4 ")));
+
+    for query in [None, Some("bonjour".into())] {
+        let input = SearchInput {
+            sender: Some("EXAMPLE.ORG".into()),
+            subject: Some("TURE É".into()),
+            limit: Some(2),
+            query: query.clone(),
+            ..Default::default()
+        };
+        let page = fixture.adapter.search(input.clone()).await.unwrap();
+        let next = fixture
+            .adapter
+            .search(SearchInput {
+                cursor: Some(page.next_cursor.unwrap()),
+                ..input
+            })
+            .await
+            .unwrap();
+        let ids = page
+            .messages
+            .iter()
+            .chain(&next.messages)
+            .map(|m| fixture.uid(m))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            if query.is_some() {
+                vec![3, 2, 1]
+            } else {
+                vec![4, 3, 2, 1]
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn empty_bounded_search_has_a_continuation() {
     let mut fixture = Fixture::new().await;
     fixture.adapter.limits.settings.scan_range = 2;
@@ -630,7 +705,7 @@ async fn empty_bounded_search_has_a_continuation() {
         fixture
             .commands()
             .iter()
-            .all(|c| !c.starts_with("UID FETCH"))
+            .all(|c| !c.starts_with("UID FETCH") && !c.starts_with("UID SEARCH"))
     );
 }
 
@@ -764,6 +839,31 @@ fn validates_filters_and_modified_utf7() {
 }
 
 #[tokio::test]
+async fn search_role_requires_a_selectable_system_folder() {
+    let fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let inbox = adapter
+        .search(SearchInput {
+            folder_role: Some(FolderRole::Inbox),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!inbox.messages.is_empty());
+    assert!(matches!(
+        adapter
+            .search(SearchInput {
+                folder_role: Some(FolderRole::Sent),
+                ..Default::default()
+            })
+            .await,
+        Err(MailError::InvalidField("folder_role", _))
+    ));
+}
+
+#[tokio::test]
 async fn received_order_beats_uid_order_across_pages_and_rejects_sort_changes() {
     let fixture = Fixture::new().await;
     fixture.state.inbox_only.store(true, Ordering::SeqCst);
@@ -826,16 +926,15 @@ async fn received_order_beats_uid_order_across_pages_and_rejects_sort_changes() 
             .unwrap_err(),
         MailError::InvalidReference
     );
-    assert_eq!(
+    assert!(matches!(
         adapter
             .search(SearchInput {
                 sort: Some(SearchSort::Relevance),
                 ..Default::default()
             })
-            .await
-            .unwrap_err(),
-        MailError::InvalidArguments
-    );
+            .await,
+        Err(MailError::InvalidField("sort", _))
+    ));
     assert_eq!(fixture.commands().len(), commands);
     let by_date = adapter
         .search(SearchInput {
@@ -924,9 +1023,14 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
         limit: Some(1),
         ..Default::default()
     };
+    fixture.state.unread_through.store(3, Ordering::SeqCst);
     let first = fixture.adapter.search(input.clone()).await.unwrap();
     assert_eq!(first.messages.len(), 1);
     assert_eq!(first.messages[0].snippet.as_deref(), Some("Bonjour é"));
+    let detail = serde_json::to_value(&first.messages[0]).unwrap();
+    assert_eq!(detail["unread"], false);
+    assert_eq!(detail["starred"], true);
+    assert_eq!(detail["has_attachments"], true);
     assert_eq!(first.index.pending, 2);
     let cursor = first.next_cursor.clone().unwrap();
     // Adding the remainder of the backfill must not insert new results into this snapshot.
@@ -941,6 +1045,9 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
         .await
         .unwrap();
     assert_eq!(second.messages.len(), 1);
+    let detail = serde_json::to_value(&second.messages[0]).unwrap();
+    assert_eq!(detail["unread"], true);
+    assert_eq!(detail["starred"], false);
     assert!(second.next_cursor.is_none());
     let fresh = fixture
         .adapter
@@ -1022,15 +1129,23 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         fixture.adapter.index = index.clone();
         let first = fixture.adapter.search(input.clone()).await.unwrap();
         let old_cursor = first.next_cursor.unwrap();
-        let old_reference = fixture.adapter.references.verify(&old_cursor).unwrap();
-        let Reference::IndexCursor {
-            session: old_session,
-            nonce: old_nonce,
-            ..
-        } = old_reference.clone()
-        else {
-            panic!("expected indexed cursor");
-        };
+        let binding: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(&(
+                "INBOX",
+                &input.query,
+                "ALL",
+                &input.sender,
+                &input.subject,
+                SearchSort::Relevance,
+            ))
+            .unwrap(),
+        )
+        .into();
+        let old = fixture
+            .adapter
+            .references
+            .verify_cursor(&old_cursor, &binding)
+            .unwrap();
         fixture.adapter = base_adapter.clone();
         drop(index);
         match recovery {
@@ -1050,21 +1165,19 @@ async fn indexed_cursors_expire_across_rebuild_restore_and_restart() {
         }
         let fresh = fixture.adapter.search(input.clone()).await.unwrap();
         let new_cursor = fresh.next_cursor.unwrap();
-        let Reference::IndexCursor {
-            session: new_session,
-            nonce: new_nonce,
-            ..
-        } = fixture.adapter.references.verify(&new_cursor).unwrap()
-        else {
-            panic!("expected indexed cursor");
-        };
+        let fresh_cursor = fixture
+            .adapter
+            .references
+            .verify_cursor(&new_cursor, &binding)
+            .unwrap();
         if recovery != "restart" {
             assert_eq!(
-                old_session, new_session,
+                old.session, fresh_cursor.session,
                 "{recovery} must reproduce ID reuse"
             );
         }
-        assert_ne!(old_nonce, new_nonce);
+        assert_ne!(old.nonce, fresh_cursor.nonce);
+        assert_ne!(old_cursor, new_cursor);
         let commands = fixture.commands().len();
         for (request, expected) in [
             (
@@ -1464,6 +1577,17 @@ async fn attachment_tools_and_resources_round_trip_over_authenticated_http() {
             original
         );
     }
+    let mut link = get.clone();
+    link["params"]["arguments"]["link_only"] = json!(true);
+    let response = app.clone().oneshot(request(link, true)).await.unwrap();
+    let linked: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    let result = &linked["result"];
+    assert_eq!(result["structuredContent"]["size_bytes"], original.len());
+    assert_eq!(result["content"][1]["type"], "resource_link");
+    assert_eq!(result["content"][1]["uri"], uri);
+    assert!(!linked.to_string().contains(&STANDARD.encode(original)));
     let response = app
         .clone()
         .oneshot(request(preview.clone(), true))
@@ -1665,4 +1789,114 @@ async fn timed_out_index_extractions_are_recorded_and_later_messages_can_progres
         .unwrap();
     assert_eq!(page.coverage.failed, 2);
     assert_eq!(page.coverage.pending, 0);
+}
+
+#[tokio::test]
+async fn priority_refresh_indexes_new_arrivals_before_the_next_poll() {
+    let fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.set_boundary(7, 2);
+    let adapter = &fixture.adapter;
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let worker = tokio::spawn(adapter.clone().run_indexer(shutdown.clone()));
+    let wait_for_uid = async |uid| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while adapter.index.known("INBOX".into(), 7, uid, uid).await != Ok(vec![uid]) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("arrival should be visible before the 30-second regular poll");
+    };
+    wait_for_uid(1).await;
+    {
+        let _guard = adapter.write_gate.write().await;
+        adapter
+            .index
+            .invalidate(vec!["INBOX".into()])
+            .await
+            .unwrap();
+        adapter.refresh.request(["INBOX".into()]);
+        fixture.set_boundary(7, 3);
+    }
+    wait_for_uid(2).await;
+    shutdown.cancel();
+    worker.await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_structure_recovers_only_headers_in_a_new_read_only_session() {
+    let fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.set_boundary(7, 5);
+    *fixture.state.attachment.lock().unwrap() = Some(TestAttachment {
+        structure: r#"(("text" "plain" NIL NIL NIL "7BIT" 8 1)("image" "png" NIL NIL NIL "base64" 8 NIL ("inline" ()) NIL NIL) "mixed")"#.into(),
+        headers: String::new(), body: String::new(),
+    });
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let commands = fixture.commands();
+    let mut retries = 0;
+    for (i, cmd) in commands.iter().enumerate() {
+        if cmd.contains("BODYSTRUCTURE") {
+            assert_eq!(commands[i + 1], "STARTTLS");
+            assert!(commands[i + 3].starts_with("EXAMINE "));
+            assert!(commands[i + 4].contains("(UID BODY.PEEK[HEADER]<0."));
+            retries += 1;
+        }
+    }
+    assert_eq!(retries, 4);
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.contains("BODY.PEEK[1") || c.starts_with("SELECT"))
+    );
+    for (query, expected) in [("facture", 4), ("robot", 4), ("person", 4), ("bonjour", 0)] {
+        let page = adapter
+            .search(SearchInput {
+                query: Some(query.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), expected);
+        assert!(
+            page.messages
+                .iter()
+                .all(|m| m.header_only && m.has_attachments.is_none() && m.snippet.is_none())
+        );
+        assert_eq!(page.index.state, "partial");
+        assert_eq!(page.index.sync_state, crate::index::SyncState::Synchronized);
+        assert_eq!(
+            (
+                page.index.header_only,
+                page.index.indexed,
+                page.index.failed,
+                page.index.pending
+            ),
+            (4, 0, 0, 0)
+        );
+    }
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    assert_eq!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|c| c.contains("BODYSTRUCTURE"))
+            .count(),
+        4
+    );
+
+    // A new arrival triggers another broken structure, but UIDVALIDITY changes
+    // before the fallback connection. Never index a header from that generation.
+    fixture.set_boundary(7, 6);
+    fixture
+        .state
+        .rotate_after_structure
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        adapter.index_cycle(&adapter.index).await,
+        Err(MailError::StaleReference)
+    );
+    assert!(fixture.commands().last().unwrap().starts_with("EXAMINE "));
 }

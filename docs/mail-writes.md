@@ -49,6 +49,11 @@ problems are rejected to avoid silently discarding them. Valid Unicode, includin
 a literal replacement character (`�`), is preserved; malformed UTF-8 bytes are
 rejected instead of being silently replaced.
 
+MCP treats LF and CRLF as equivalent in draft bodies when verifying an append
+or deciding whether an update changed anything. Other whitespace, including
+trailing newlines, remains significant. This comparison does not change the
+stored body, raw revision checks or send idempotency.
+
 `mail_update_draft` checks the current revision, preserves omitted fields and the
 star, appends the replacement, verifies its complete content, then moves the old
 draft to Trash. A conflict detected before append writes nothing. Later failure

@@ -41,6 +41,11 @@ impl Drop for ExtractionFailures {
 // Replace the default only when a specific operation actually returns an error.
 struct ExtractionReason(&'static str);
 
+enum Extracted {
+    Full(Document),
+    Headers(Envelope),
+}
+
 impl ExtractionReason {
     fn error(&mut self, code: &'static str, error: MailError) -> MailError {
         self.0 = code;
@@ -78,7 +83,58 @@ impl ExtractionReason {
     }
 }
 
+// Coalesce bursts without spawning extra workers. Overflow is covered by the
+// normal mailbox scan, which also handles virtual views and delayed delivery.
+#[derive(Default)]
+pub(super) struct FolderRefresh {
+    pending: std::sync::Mutex<std::collections::VecDeque<String>>,
+    wake: tokio::sync::Notify,
+}
+
+impl FolderRefresh {
+    pub(super) fn request(&self, folders: impl IntoIterator<Item = String>) {
+        let mut pending = self.pending.lock().unwrap();
+        for folder in folders {
+            if pending.len() < 64 && !pending.contains(&folder) {
+                pending.push_back(folder);
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    pub(super) fn pop(&self) -> Option<String> {
+        self.pending.lock().unwrap().pop_front()
+    }
+}
+
 impl MailAdapter {
+    async fn refresh_folder(&self, folder: String) {
+        if self
+            .index_folder(&self.index.worker_view(), folder)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Targeted index refresh incomplete; regular synchronization will retry");
+        }
+    }
+
+    async fn wait_for_cycle(&self, interval: Duration) {
+        let next = tokio::time::Instant::now() + interval;
+        loop {
+            if tokio::time::Instant::now() >= next {
+                return;
+            }
+            if let Some(folder) = self.refresh.pop() {
+                self.refresh_folder(folder).await;
+            } else {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(next) => return,
+                    _ = self.refresh.wake.notified() => (),
+                }
+            }
+        }
+    }
+
     pub async fn run_indexer(self, shutdown: CancellationToken) {
         obs::BACKGROUND
             .scope(true, self.run_indexer_inner(shutdown))
@@ -94,7 +150,7 @@ impl MailAdapter {
             };
             tokio::select! {
                 _ = shutdown.cancelled() => return,
-                _ = index.publish_status(cycle.is_err()) => (),
+                _ = index.publish_cycle_status(cycle.is_err()) => (),
             }
             operation.finish(
                 cycle
@@ -115,7 +171,7 @@ impl MailAdapter {
             }
             tokio::select! {
                 _ = shutdown.cancelled() => return,
-                _ = tokio::time::sleep(Duration::from_secs(index.config.poll_seconds)) => (),
+                _ = self.wait_for_cycle(Duration::from_secs(index.config.poll_seconds)) => (),
             }
         }
     }
@@ -135,8 +191,6 @@ impl MailAdapter {
     }
 
     pub(crate) async fn index_cycle(&self, index: &Arc<Index>) -> Result<(), MailError> {
-        let worker = index.worker_view();
-        let index = &worker;
         let names = self
             .index_read(async {
                 let folders = self.list_folders().await?;
@@ -145,13 +199,19 @@ impl MailAdapter {
                     .iter()
                     .map(|f| self.references.folder(Some(&f.folder_ref)))
                     .collect::<Result<Vec<_>, _>>()?;
-                index.prune_folders(names.clone()).await?;
+                index.worker_view().prune_folders(names.clone()).await?;
                 Ok(names)
             })
             .await?;
         let mut failure = None;
         for folder in names {
-            if let Err(error) = self.index_folder(index, folder).await {
+            // Service one priority request between folders during a long scan.
+            if let Some(priority) = self.refresh.pop()
+                && priority != folder
+            {
+                self.refresh_folder(priority).await;
+            }
+            if let Err(error) = self.index_folder(&index.worker_view(), folder).await {
                 failure = Some(error);
             }
         }
@@ -274,19 +334,46 @@ impl MailAdapter {
                 .index_read(async {
                     // A write may have invalidated this folder since enumeration.
                     index.fresh_boundary(folder.to_owned(), generation).await?;
-                    self.index_document(folder, generation, *uid, received_at, index, &mut reason)
+                    match self
+                        .index_document(folder, generation, *uid, received_at, index, &mut reason)
                         .await
+                    {
+                        Ok(document) => Ok(Extracted::Full(document)),
+                        Err(MailError::Unavailable)
+                            if matches!(reason.0, "header_response" | "structure_missing") =>
+                        {
+                            // Drop the failed parser/session before retrying. The same outer
+                            // index_read deadline and write gate cover both connections.
+                            self.recover_headers(folder, generation, *uid)
+                                .await
+                                .map(Extracted::Headers)
+                        }
+                        Err(error) => Err(error),
+                    }
                 })
                 .await;
             // Commit separately so even a timed-out extraction can be recorded.
             // Each SQL operation checks the worker revision: a write between
             // extraction and commit must not let stale work advance the cache.
             let succeeded = match document {
-                Ok(document) => {
+                Ok(Extracted::Full(document)) => {
                     self.index_read(index.put(folder.to_owned(), generation, document))
                         .await?;
                     #[cfg(test)]
                     crate::mail::interrupt_at("index-put");
+                    true
+                }
+                Ok(Extracted::Headers(headers)) => {
+                    self.index_read(index.incomplete(
+                        folder.to_owned(),
+                        generation,
+                        *uid,
+                        received_at,
+                        Some(headers),
+                    ))
+                    .await?;
+                    failures.record(reason.0);
+                    // Recovery made progress. Do not stop a batch of recoverable messages.
                     true
                 }
                 Err(
@@ -297,8 +384,14 @@ impl MailAdapter {
                     return Err(error);
                 }
                 Err(error) => {
-                    self.index_read(index.failed(folder.to_owned(), generation, *uid, received_at))
-                        .await?;
+                    self.index_read(index.incomplete(
+                        folder.to_owned(),
+                        generation,
+                        *uid,
+                        received_at,
+                        None,
+                    ))
+                    .await?;
                     failures.record(if error == MailError::MessageNotFound {
                         "message_missing"
                     } else {
@@ -312,7 +405,7 @@ impl MailAdapter {
             } else {
                 consecutive_failures + 1
             };
-            let _ = index.publish_status(consecutive_failures > 0).await;
+            let _ = index.publish_status(false).await;
             if consecutive_failures >= index.config.max_consecutive_failures {
                 return Err(MailError::Unavailable);
             }
@@ -320,6 +413,34 @@ impl MailAdapter {
         }
         Ok(dates.into_keys().collect())
     }
+    async fn recover_headers(
+        &self,
+        folder: &str,
+        generation: u32,
+        uid: u32,
+    ) -> Result<Envelope, MailError> {
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            check_generation(&mut session, folder, generation).await?;
+            let limit = self.limits.settings.header_bytes;
+            let query = format!("(UID BODY.PEEK[HEADER]<0.{limit}>)");
+            let entry = fetch_one(&mut session, uid, &query).await?;
+            let raw = entry
+                .header()
+                .filter(|h| h.len() <= limit)
+                .ok_or(MailError::Unavailable)?;
+            let headers = mime::envelope(raw);
+            if headers.sender.is_none()
+                && headers.subject.is_none()
+                && headers.recipients.is_empty()
+            {
+                return Err(MailError::Unavailable);
+            }
+            Ok(headers)
+        })
+        .await
+    }
+
     async fn index_document(
         &self,
         folder: &str,
@@ -350,7 +471,7 @@ impl MailAdapter {
                 return Err(reason.unavailable("header_limit"));
             }
             let envelope = mime::envelope(headers);
-            let parts = mime::index_parts(
+            let (parts, has_attachments) = mime::index_parts(
                 entry
                     .bodystructure()
                     .ok_or_else(|| reason.unavailable("structure_missing"))?,
@@ -411,6 +532,7 @@ impl MailAdapter {
                 recipients: envelope.recipients.join(" "),
                 body,
                 truncated,
+                has_attachments,
             })
         })
         .await
@@ -424,43 +546,71 @@ impl MailAdapter {
 
     async fn search_index_locked(&self, input: SearchInput) -> Result<SearchResult, MailError> {
         let index = &self.index;
-        let folder = self.references.folder(input.folder_ref.as_deref())?;
-        let (filters, limit) = search_filters_configured(&input, &self.limits.settings)?;
+        let folder = match (input.folder_role, input.folder_ref.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Err(MailError::InvalidField(
+                    "folder_role",
+                    "Use either folder_role or folder_ref.",
+                ));
+            }
+            (Some(role), None) => writing::SYSTEM_FOLDERS
+                .iter()
+                .find(|(candidate, _)| *candidate == role)
+                .map(|(_, name)| (*name).to_owned())
+                .ok_or(MailError::Unavailable)?,
+            (None, reference) => self.references.folder(reference)?,
+        };
+        // Bridge FROM can also match display names. Compare the decoded fields
+        // ourselves, and leave the remaining live predicates to IMAP.
+        let (filters, limit) =
+            search_filters_configured(&input, &self.limits.settings, HeaderMatch::Decoded)?;
         let query = input.query;
         let sort = match (input.sort, query.is_some()) {
-            (Some(SearchSort::Relevance), false) => return Err(MailError::InvalidArguments),
+            (Some(SearchSort::Relevance), false) => {
+                return Err(MailError::InvalidField(
+                    "sort",
+                    "Relevance requires a query. Supply query or use received_desc.",
+                ));
+            }
             (Some(sort), _) => sort,
             (None, true) => SearchSort::Relevance,
             (None, false) => SearchSort::ReceivedDesc,
         };
-        let digest = STANDARD_NO_PAD.encode(Sha256::digest(
-            serde_json::to_vec(&(&query, &filters, sort)).map_err(unavailable)?,
-        ));
-        let previous = match input
+        let binding: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(&(
+                &folder,
+                &query,
+                &filters,
+                &input.sender,
+                &input.subject,
+                sort,
+            ))
+            .map_err(unavailable)?,
+        )
+        .into();
+        let digest = STANDARD_NO_PAD.encode(binding);
+        let previous = input
             .cursor
             .as_deref()
-            .map(|c| self.references.verify(c))
-            .transpose()?
+            .map(|c| self.references.verify_cursor(c, &binding))
+            .transpose()?;
+        if previous
+            .as_ref()
+            .is_some_and(|c| c.nonce != index.cursor_nonce())
         {
-            Some(Reference::IndexCursor {
-                folder: ref f,
-                generation,
-                filter,
-                nonce,
-                session,
-                position,
-            }) if *f == folder && filter == digest => {
-                if nonce != index.cursor_nonce() {
-                    return Err(MailError::CursorExpired);
-                }
-                Some((generation, session, position))
-            }
-            None => None,
-            _ => return Err(MailError::InvalidReference),
-        };
+            return Err(MailError::CursorExpired);
+        }
         self.bounded(async {
             // Every page requires live mailbox access, even if SQLite already has cached text.
             let mut session = self.connect().await?;
+            if input.folder_role.is_some()
+                && !self.folders_checked(&mut session).await?.contains(&folder)
+            {
+                return Err(MailError::InvalidField(
+                    "folder_role",
+                    "This folder is unavailable. Use mail_list_folders to select an available folder.",
+                ));
+            }
             let mailbox = session.examine(&folder).await.map_err(unavailable)?;
             let generation = mailbox
                 .uid_validity
@@ -469,7 +619,9 @@ impl MailAdapter {
             let search = Search {
                 folder: folder.clone(),
                 generation,
-                filter: digest.clone(),
+                filter: digest,
+                sender: input.sender.map(|s| s.to_lowercase()),
+                subject: input.subject.map(|s| s.to_lowercase()),
                 query,
                 sort,
                 upper_uid: mailbox
@@ -480,7 +632,7 @@ impl MailAdapter {
                 exists: mailbox.exists,
             };
             let (id, mut position) = match previous {
-                Some((g, id, position)) if g == generation => (id, Some(position)),
+                Some(c) if c.generation == generation => (c.session, Some(c.position)),
                 Some(_) => return Err(MailError::StaleReference),
                 None => (index.snapshot(&search).await?, None),
             };
@@ -500,13 +652,18 @@ impl MailAdapter {
                 let set = snapshot
                     .items
                     .iter()
+                    .filter(|c| c.check_live)
                     .map(|c| c.uid.to_string())
                     .collect::<Vec<_>>()
                     .join(",");
-                let live = session
-                    .uid_search(format!("CHARSET UTF-8 UID {set} {filters}"))
-                    .await
-                    .map_err(unavailable)?;
+                let live = if set.is_empty() {
+                    Default::default()
+                } else {
+                    session
+                        .uid_search(format!("CHARSET UTF-8 UID {set} {filters}"))
+                        .await
+                        .map_err(unavailable)?
+                };
                 rounds -= 1;
 
                 // Consume trailing nonmatches too, but never advance past
@@ -514,7 +671,7 @@ impl MailAdapter {
                 let mut selected = Vec::new();
                 let mut more = snapshot.more;
                 for candidate in &snapshot.items {
-                    if live.contains(&candidate.uid) {
+                    if candidate.check_live && live.contains(&candidate.uid) {
                         if hits.len() + selected.len() == limit {
                             more = true;
                             break;
@@ -537,21 +694,25 @@ impl MailAdapter {
                 }
             };
             let (uids, mut messages): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
+            if !uids.is_empty() {
+                let hints = index.search_hints(&search, uids.clone()).await?;
+                for (message, hint) in messages.iter_mut().zip(hints) {
+                    (message.has_attachments, message.header_only) = hint;
+                }
+            }
             if search.query.is_some() && !uids.is_empty() {
                 let snippets = index.snippets(&search, uids).await?;
                 for (message, snippet) in messages.iter_mut().zip(snippets) {
-                    message.snippet = snippet;
+                    message.snippet = snippet.filter(|s| !s.trim().is_empty());
                 }
             }
             let next_cursor = if let Some(position) = continuation {
-                Some(self.references.sign(Reference::IndexCursor {
-                    folder,
+                Some(self.references.sign_cursor(crate::mail::refs::Cursor {
                     generation,
-                    filter: digest,
-                    nonce: index.cursor_nonce().to_owned(),
+                    nonce: index.cursor_nonce(),
                     session: id,
                     position,
-                }))
+                }, &binding))
             } else {
                 index.close_snapshot(id).await?;
                 None
@@ -573,7 +734,7 @@ impl MailAdapter {
         selected: &[u32],
     ) -> Result<Vec<(u32, SearchMessage)>, MailError> {
         let header_bytes = self.limits.settings.header_bytes;
-        let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
+        let query = format!("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
         let mut hits = Vec::with_capacity(selected.len());
         for batch in selected.chunks(self.limits.settings.fetch_batch) {
             let set = batch
@@ -598,6 +759,10 @@ impl MailAdapter {
                     return Err(MailError::Unavailable);
                 }
                 let envelope = mime::envelope(headers);
+                if !search.matches_headers(envelope.sender.as_deref(), envelope.subject.as_deref())
+                {
+                    continue;
+                }
                 hits.push((
                     uid,
                     SearchMessage {
@@ -610,6 +775,14 @@ impl MailAdapter {
                         subject: envelope.subject,
                         received_at: entry.internal_date().map(|d| d.to_rfc3339()),
                         snippet: None,
+                        unread: !entry
+                            .flags()
+                            .any(|f| matches!(f, async_imap::types::Flag::Seen)),
+                        starred: entry
+                            .flags()
+                            .any(|f| matches!(f, async_imap::types::Flag::Flagged)),
+                        has_attachments: None,
+                        header_only: false,
                     },
                 ));
             }

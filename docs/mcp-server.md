@@ -17,7 +17,8 @@
 | `src/storage/` | Open the private SQLCipher state database, bind the owner, apply numbered migrations and serialize short blocking operations for receipts and events. |
 | `src/events.rs` and `src/events/` | Manage [event subscriptions](mcp-events.md), encrypted delivery state, signed challenges and background delivery. |
 | `src/mail/bridge/events.rs` | Share bounded read-only scans and fetch new message headers for active subscriptions. |
-| `src/mcp.rs` | Own the shared tool registry of names, capabilities, schemas, annotations and typed dispatch for six read and seven write tools; expose attachment resources and map results/errors. |
+| [Tool definitions](../src/mcp/tools.rs) | Register the names, capabilities, input and output types, schemas and annotations for six read and seven write tools. |
+| [MCP handler](../src/mcp.rs) | Check permissions, dispatch typed calls, expose attachment resources and map results and errors. |
 | `src/index.rs` and `src/index/search.rs` | Encrypted FTS5 database, coverage, query snapshots and bounded blocking database work. |
 | `src/index/schema.rs` and `src/index/schema.sql` | Validate the current index schema and account binding; initialize an empty database atomically. |
 | `src/mail/mod.rs` | Define typed mail operations, limits and adapter entrypoints. |
@@ -34,6 +35,8 @@ The transport uses stateless requests and JSON responses; callers do not need a 
 
 Tool input schemas are generated from the Rust input types. The shared generator recursively expresses type unions as `anyOf` branches with one type each, including nullable search filters and draft patch fields in `$defs`. This avoids MCP Inspector's type-array portability warnings while preserving explicit nulls, optional fields and validation constraints. Existing composition rules remain independent constraints; annotation values such as defaults and examples are not rewritten. This schema representation does not establish compatibility with every hosted client.
 
+Every tool advertises an object `outputSchema` generated from its Rust serialization contract. Both the success payload and the shared structured error are valid alternatives because some clients validate even when `isError` is true. The success shape of `mail_read` allows a message preview or a complete draft. Output schemas inline nested types and omit Rust-specific integer format hints. The Python and TypeScript SDK integration tests exercise discovery and validation.
+
 With events enabled, the server advertises `events` and dispatches `events/list`, `events/subscribe` and `events/unsubscribe` through the SDK custom request handler. The HTTP transport remains stateless. Shutdown cancels scans and delivery together.
 
 ## Request lifecycle
@@ -42,7 +45,7 @@ With events enabled, the server advertises `events` and dispatches `events/list`
 2. **Resolve access.** In OAuth and static-token modes, Axum middleware checks the bearer credential and owner binding for each request. In no-auth mode it attaches the application's fixed mailbox owner and fixed read-only permission. Authenticated modes attach their effective capability grants. Caller-supplied identity headers and tool arguments cannot change this selection. Tool discovery advertises schemas without opening an IMAP session.
 3. **Dispatch.** A `tools/call` request names a tool and supplies arguments. Resolve it through the same registry used for discovery and annotations, reject unknown names, check its capability, deserialize into its typed input, enforce limits and baseline `mail.read`, and pass the resolved mailbox owner to the mail adapter. No tool accepts identity or network configuration in its arguments.
 4. **Read.** The mail adapter acquires a permit, opens a verified IMAP session and executes the operation within the request deadline. Indexed search includes its shared-lock wait as well as the permit wait in that deadline. The handler awaits that work within the request lifetime so cancellation discards the session.
-5. **Respond.** Return the documented fields in MCP structured content. A completed search with zero matches is a successful result. A backend failure is a tool error. Record duration, tool name, result count and error class. Keep subjects, addresses, bodies, filenames, search terms and credentials out of logs. The binary enables only sanitized `proton_mcp=info` events and disables dependency logging; `RUST_LOG` does not override this filter.
+5. **Respond.** Return the documented fields in MCP structured content. The SDK also supplies a JSON text block for compatibility. Clients should pass one representation to the model. Use `link_only` with `mail_get_attachment` when the client can retrieve resources separately. A completed search with zero matches is a successful result. A backend failure is a tool error. Record duration, tool name, result count and error class. Keep subjects, addresses, bodies, filenames, search terms and credentials out of logs. The binary enables only sanitized `proton_mcp=info` events and disables dependency logging; `RUST_LOG` does not override this filter.
 
 HTTP authentication failures, MCP protocol errors and mail tool errors have different consumers. The [authentication page](authentication.md) defines HTTP responses. The SDK handles malformed MCP requests and unknown methods. The [mail tool contract](mail-tools.md) defines the tool-level errors callers can act on.
 

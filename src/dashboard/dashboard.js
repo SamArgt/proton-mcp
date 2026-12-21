@@ -314,6 +314,7 @@ function formatBytes(bytes) {
 }
 async function refreshIndex() {
   const node = el("index-status");
+  const coverage = el("index-coverage");
   const storage = el("index-storage");
   const help = el("index-storage-help");
   try {
@@ -321,14 +322,22 @@ async function refreshIndex() {
     if (!response.ok) throw Error();
     const status = await response.json();
     const labels = {
-      ready: "Ready",
+      synchronized: "Synchronized",
       indexing: "Indexing",
       degraded: "Needs attention",
-      partial: "Partial coverage",
       stale: "Status outdated",
       storage_full: "Index storage full",
     };
-    node.textContent = (labels[status.state] || "Unknown") + " · " + status.indexed + " indexed · " + status.pending + " pending · " + status.truncated + " truncated · " + status.failed + " failed";
+    node.textContent = labels[status.sync_state] || "Unknown";
+    const total = status.indexed + status.header_only + status.failed + status.pending;
+    const complete = status.indexed - status.truncated;
+    // Never round partial coverage up to 100%.
+    const ratio = total ? Math.floor(10000 * complete / total) / 100 : null;
+    const summary = total ? ratio + "% full-text coverage" : "No messages indexed";
+    coverage.textContent = (status.state === "stale" ? "Last reported: " : "") +
+      summary + " · " + complete + " complete · " + status.header_only + " headers only · " +
+      status.truncated + " truncated · " + status.failed + " failed · " + status.pending + " pending";
+    coverage.hidden = false;
     const usage = status.storage;
     const percent = Math.round(100 * usage.database_bytes / usage.max_database_bytes);
     storage.textContent = (status.state === "stale" ? "Last reported storage: " : "Index storage: ") +
@@ -341,7 +350,7 @@ async function refreshIndex() {
       : "";
   } catch {
     node.textContent = "Unavailable";
-    storage.hidden = help.hidden = true;
+    coverage.hidden = storage.hidden = help.hidden = true;
   }
 }
 refreshIndex();

@@ -54,6 +54,7 @@ pub struct MailAdapter {
     limits: Limits,
     index: Arc<crate::index::Index>,
     writes: Option<Arc<writing::Writes>>,
+    refresh: Arc<indexing::FolderRefresh>,
     write_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
@@ -130,6 +131,7 @@ impl MailAdapter {
             limits: Limits::new(settings),
             index,
             writes: None,
+            refresh: Arc::default(),
             write_gate: Arc::new(tokio::sync::RwLock::new(())),
         })
     }
@@ -428,33 +430,61 @@ fn unavailable<E>(_: E) -> MailError {
 
 #[cfg(test)]
 fn search_filters(input: &SearchInput) -> Result<(String, usize), MailError> {
-    search_filters_configured(input, &MailLimits::default())
+    search_filters_configured(input, &MailLimits::default(), HeaderMatch::Imap)
 }
+enum HeaderMatch {
+    Imap,
+    Decoded,
+}
+
 fn search_filters_configured(
     input: &SearchInput,
     limits: &MailLimits,
+    headers: HeaderMatch,
 ) -> Result<(String, usize), MailError> {
     let limit = input.limit.unwrap_or(limits.default_page_size);
     if !(1..=limits.max_page_size).contains(&limit) {
-        return Err(MailError::InvalidArguments);
+        return Err(MailError::InvalidField(
+            "limit",
+            "Expected an integer between 1 and 50.",
+        ));
     }
     let mut filters = Vec::new();
-    for (field, value) in [("FROM", &input.sender), ("SUBJECT", &input.subject)] {
+    let quote_filter = |field, value: &str| {
+        quote_configured(value, limits.filter_bytes).map_err(|_| {
+            MailError::InvalidField(
+                field,
+                "Use a nonempty single line of at most 1024 bytes without NUL.",
+            )
+        })
+    };
+    for (field, key, value) in [
+        ("FROM", "sender", &input.sender),
+        ("SUBJECT", "subject", &input.subject),
+    ] {
         if let Some(value) = value {
-            filters.push(format!(
-                "{field} {}",
-                quote_configured(value, limits.filter_bytes)?
-            ));
+            let quoted = quote_filter(key, value)?;
+            if matches!(headers, HeaderMatch::Imap) {
+                filters.push(format!("{field} {quoted}"));
+            }
         }
     }
     if let Some(value) = &input.recipient {
-        let quoted = quote_configured(value, limits.filter_bytes)?;
+        let quoted = quote_filter("recipient", value)?;
         filters.push(format!("OR TO {quoted} CC {quoted}"));
     }
-    let since = input.since.as_deref().map(date).transpose()?;
-    let before = input.before.as_deref().map(date).transpose()?;
+    let parse_date = |field, value: Option<&str>| {
+        value.map(date).transpose().map_err(|_| {
+            MailError::InvalidField(field, "Expected a valid date in YYYY-MM-DD format.")
+        })
+    };
+    let since = parse_date("since", input.since.as_deref())?;
+    let before = parse_date("before", input.before.as_deref())?;
     if since.zip(before).is_some_and(|(s, b)| s >= b) {
-        return Err(MailError::InvalidArguments);
+        return Err(MailError::InvalidField(
+            "before",
+            "Use a date later than since.",
+        ));
     }
     if let Some(date) = since {
         filters.push(format!("SINCE {}", date.format("%d-%b-%Y")));

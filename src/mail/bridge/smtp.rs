@@ -133,6 +133,9 @@ impl MailAdapter {
             let key = input.idempotency_key.clone();
             #[cfg(test)]
             crate::mail::interrupt_at("after-smtp");
+            if outcome == SendOutcome::Accepted {
+                self.refresh.request(["Sent".into()]);
+            }
             let recorded = outcome.clone();
             if store
                 .run(move |store| store.finish(&key, recorded))
