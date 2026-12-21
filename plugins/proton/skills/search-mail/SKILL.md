@@ -13,6 +13,8 @@ to `relevance`. Set `sort: "received_desc"` with a query when recency matters.
 Check the returned `sort` and read the full message before relying on a
 snippet. Header-only matches can show the start of the body.
 
+Search returns up to 10 messages by default. Set `limit` from 1 to 50 when
+you need a smaller sample or a larger batch for a broad review.
 Repeat the folder, filters, query and sort on each page. Follow `next_cursor`
 even after an empty page. After `cursor_expired`, start a fresh search.
 After `search_too_broad`, narrow the text query itself.

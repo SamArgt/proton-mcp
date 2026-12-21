@@ -859,8 +859,11 @@ async fn weighted_relevance_prefers_subject_and_shows_body_for_header_hits() {
             page.items.iter().map(|item| item.uid).collect::<Vec<_>>(),
             expected
         );
-        let header = page.items.iter().find(|item| item.uid == 1).unwrap();
-        assert_eq!(header.snippet.as_deref(), Some("garden"));
+        let snippets = index.snippets(&search, vec![1, 99, 2]).await.unwrap();
+        assert_eq!(
+            snippets,
+            [Some("garden".into()), None, Some("orchid".into())]
+        );
     }
 }
 

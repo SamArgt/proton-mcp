@@ -24,6 +24,8 @@ struct State {
     generation: AtomicU32,
     next_uid: AtomicU32,
     vanish: AtomicU32,
+    vanish_on_fetch: AtomicU32,
+    unread_through: AtomicU32,
     delay: AtomicBool,
     fetch_started: AtomicUsize,
     active: AtomicUsize,
@@ -99,6 +101,8 @@ impl Fixture {
             generation: AtomicU32::new(7),
             next_uid: AtomicU32::new(43),
             vanish: AtomicU32::new(0),
+            vanish_on_fetch: AtomicU32::new(0),
+            unread_through: AtomicU32::new(u32::MAX),
             delay: AtomicBool::new(false),
             fetch_started: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
@@ -168,6 +172,13 @@ impl Fixture {
             generation: 7,
             uid: 42,
         })
+    }
+    fn uid(&self, message: &SearchMessage) -> u32 {
+        self.adapter
+            .references
+            .message(&message.message_ref)
+            .unwrap()
+            .2
     }
     async fn seed(&self, folder: &str, count: u32) {
         let index = &self.adapter.index;
@@ -240,11 +251,7 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
         } else if command.starts_with("EXAMINE ") {
             output.push_str(&format!(
                 "* {} EXISTS\r\n* OK [UIDVALIDITY {}] generation\r\n* OK [UIDNEXT {}] next\r\n",
-                state
-                    .next_uid
-                    .load(Ordering::SeqCst)
-                    .saturating_sub(1)
-                    .min(42),
+                state.next_uid.load(Ordering::SeqCst).saturating_sub(1),
                 state.generation.load(Ordering::SeqCst),
                 state.next_uid.load(Ordering::SeqCst)
             ));
@@ -265,7 +272,11 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 .collect();
             output.push_str("* SEARCH");
             if !command.contains("no-match") {
-                for uid in 1..=42 {
+                let mut last = state.next_uid.load(Ordering::SeqCst).saturating_sub(1);
+                if command.contains("UNSEEN") {
+                    last = last.min(state.unread_through.load(Ordering::SeqCst));
+                }
+                for uid in 1..=last {
                     if ranges.iter().any(|(low, high)| uid >= *low && uid <= *high)
                         && uid != state.vanish.load(Ordering::SeqCst)
                     {
@@ -292,7 +303,9 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                 uids.split(',').rev().map(|s| s.parse().unwrap()).collect()
             };
             for uid in requested {
-                if uid == state.vanish.load(Ordering::SeqCst) {
+                if uid == state.vanish.load(Ordering::SeqCst)
+                    || uid == state.vanish_on_fetch.load(Ordering::SeqCst)
+                {
                     continue;
                 }
                 output.push_str(&format!("* 1 FETCH (UID {uid}"));
@@ -434,18 +447,7 @@ async fn search_cursor_is_stable_across_arrivals_and_continues_after_expunge() {
         })
         .await
         .unwrap();
-    let uids: Vec<_> = page
-        .messages
-        .iter()
-        .map(|m| {
-            fixture
-                .adapter
-                .references
-                .message(&m.message_ref)
-                .unwrap()
-                .2
-        })
-        .collect();
+    let uids: Vec<_> = page.messages.iter().map(|m| fixture.uid(m)).collect();
     assert_eq!(uids, vec![41, 40]); // vanished UID 42 must not skip the rest of its partial batch.
     fixture.state.next_uid.store(1000, Ordering::SeqCst);
     let page = fixture
@@ -457,18 +459,7 @@ async fn search_cursor_is_stable_across_arrivals_and_continues_after_expunge() {
         })
         .await
         .unwrap();
-    let uids: Vec<_> = page
-        .messages
-        .iter()
-        .map(|m| {
-            fixture
-                .adapter
-                .references
-                .message(&m.message_ref)
-                .unwrap()
-                .2
-        })
-        .collect();
+    let uids: Vec<_> = page.messages.iter().map(|m| fixture.uid(m)).collect();
     assert_eq!(uids, vec![39, 38]);
     let wrong = fixture
         .adapter
@@ -483,10 +474,141 @@ async fn search_cursor_is_stable_across_arrivals_and_continues_after_expunge() {
 }
 
 #[tokio::test]
+async fn dense_search_defaults_to_ten_and_accepts_explicit_limits_on_continuation() {
+    let fixture = Fixture::new().await;
+    fixture.seed("INBOX", 42).await;
+    let mut cursor = None;
+    let mut uids = Vec::new();
+    for (limit, expected) in [(None, 10), (Some(20), 20), (Some(50), 12)] {
+        let page = fixture
+            .adapter
+            .search(SearchInput {
+                limit,
+                cursor,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), expected);
+        uids.extend(page.messages.iter().map(|m| fixture.uid(m)));
+        cursor = page.next_cursor;
+    }
+    assert!(cursor.is_none());
+    assert_eq!(uids, (1..=42).rev().collect::<Vec<_>>());
+    assert_eq!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|c| c.starts_with("UID SEARCH "))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn sparse_unread_search_reaches_matches_after_four_empty_windows() {
+    let fixture = Fixture::new().await;
+    fixture.set_boundary(7, 2061);
+    fixture.seed("INBOX", 2060).await;
+    fixture.state.unread_through.store(12, Ordering::SeqCst);
+    let input = SearchInput {
+        unread: Some(true),
+        ..Default::default()
+    };
+    let page = fixture.adapter.search(input.clone()).await.unwrap();
+    let uid = |m: &SearchMessage| fixture.uid(m);
+    assert_eq!(
+        page.messages.iter().map(uid).collect::<Vec<_>>(),
+        (3..=12).rev().collect::<Vec<_>>()
+    );
+    let commands = fixture.commands();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.starts_with("UID SEARCH ") && c.ends_with(" UNSEEN"))
+            .count(),
+        5
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.starts_with("UID FETCH "))
+            .count(),
+        1
+    );
+    let last = fixture
+        .adapter
+        .search(SearchInput {
+            cursor: page.next_cursor,
+            ..input
+        })
+        .await
+        .unwrap();
+    assert_eq!(last.messages.iter().map(uid).collect::<Vec<_>>(), [2, 1]);
+    assert!(last.next_cursor.is_none());
+}
+
+#[tokio::test]
+async fn filtered_text_search_resumes_after_budget_and_refills_after_vanished_fetch() {
+    let mut fixture = Fixture::new().await;
+    fixture.adapter.limits.settings.text_scan_range = 4;
+    fixture.seed("INBOX", 42).await;
+    fixture.state.unread_through.store(6, Ordering::SeqCst);
+    fixture.state.vanish_on_fetch.store(5, Ordering::SeqCst);
+    for sort in [SearchSort::Relevance, SearchSort::ReceivedDesc] {
+        let input = SearchInput {
+            query: Some("bonjour".into()),
+            unread: Some(true),
+            sort: Some(sort),
+            limit: Some(2),
+            ..Default::default()
+        };
+        let empty = fixture.adapter.search(input.clone()).await.unwrap();
+        assert!(empty.messages.is_empty());
+        assert!(empty.next_cursor.is_some());
+        // UIDs 10..7 still fail the filter. UID 5 disappears after SEARCH.
+        let mut cursor = empty.next_cursor;
+        let mut uids = Vec::new();
+        for expected in [2, 2, 1] {
+            let page = fixture
+                .adapter
+                .search(SearchInput {
+                    cursor,
+                    ..input.clone()
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.messages.len(), expected);
+            for message in page.messages {
+                assert_eq!(message.snippet.as_deref(), Some("Bonjour é"));
+                uids.push(fixture.uid(&message));
+            }
+            cursor = page.next_cursor;
+        }
+        assert_eq!(uids, [6, 4, 3, 2, 1]);
+        assert!(cursor.is_none());
+    }
+}
+
+#[tokio::test]
+async fn full_page_with_only_removed_candidates_left_needs_no_cursor() {
+    let fixture = Fixture::new().await;
+    fixture.seed("INBOX", 11).await;
+    fixture.state.vanish.store(1, Ordering::SeqCst);
+    let page = fixture
+        .adapter
+        .search(SearchInput::default())
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 10);
+    assert!(page.next_cursor.is_none());
+}
+
+#[tokio::test]
 async fn empty_bounded_search_has_a_continuation() {
     let mut fixture = Fixture::new().await;
     fixture.adapter.limits.settings.scan_range = 2;
-    fixture.seed("INBOX", 3).await;
+    fixture.seed("INBOX", 17).await;
     let input = SearchInput {
         subject: Some("no-match".into()),
         ..Default::default()
@@ -833,7 +955,8 @@ async fn indexed_search_decodes_mime_resumes_and_validates_live_mail() {
     // Expunged messages are never returned even before the next reconciliation.
     fixture.state.vanish.store(5, Ordering::SeqCst);
     let live = fixture.adapter.search(input.clone()).await.unwrap();
-    assert!(live.messages.is_empty());
+    assert_eq!(live.messages.len(), 1);
+    assert_eq!(fixture.uid(&live.messages[0]), 4);
     assert!(live.next_cursor.is_some());
     assert_eq!(
         fixture

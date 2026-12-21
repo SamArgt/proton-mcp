@@ -479,22 +479,24 @@ impl MailAdapter {
                     - 1,
                 exists: mailbox.exists,
             };
-            let (id, position) = match previous {
+            let (id, mut position) = match previous {
                 Some((g, id, position)) if g == generation => (id, Some(position)),
                 Some(_) => return Err(MailError::StaleReference),
                 None => (index.snapshot(&search).await?, None),
             };
-            // A sparse structured filter can inspect more UIDs without loading
-            // more headers or extracting more FTS snippets than the page limit.
-            let count = if search.query.is_none() {
-                self.limits.settings.scan_range as usize
+            let limits = &self.limits.settings;
+            let count = if search.query.is_some() {
+                limits.text_scan_range
             } else {
-                limit
+                limits.scan_range as usize
             };
-            let snapshot = index.page(&search, id, position, count).await?;
-            let mut messages = Vec::new();
-            let mut consumed = 0;
-            if !snapshot.items.is_empty() {
+            let mut hits = Vec::with_capacity(limit);
+            let mut rounds = limits.search_rounds;
+            let (coverage, continuation) = loop {
+                let snapshot = index.page(&search, id, position, count).await?;
+                if snapshot.items.is_empty() {
+                    break (snapshot.coverage, None);
+                }
                 let set = snapshot
                     .items
                     .iter()
@@ -505,70 +507,50 @@ impl MailAdapter {
                     .uid_search(format!("CHARSET UTF-8 UID {set} {filters}"))
                     .await
                     .map_err(unavailable)?;
-                let selected: Vec<_> = snapshot
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| live.contains(&c.uid))
-                    .take(limit)
-                    .collect();
-                consumed = if selected.len() == limit {
-                    selected[limit - 1].0 + 1
-                } else {
-                    snapshot.items.len()
-                };
-                let header_bytes = self.limits.settings.header_bytes;
-                let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
-                for batch in selected.chunks(self.limits.settings.fetch_batch) {
-                    let set = batch
-                        .iter()
-                        .map(|(_, c)| c.uid.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let mut fetched = BTreeMap::new();
-                    for entry in fetch(&mut session, &set, &query)
-                        .await
-                        .map_err(unavailable)?
-                    {
-                        let uid = entry.uid.ok_or(MailError::Unavailable)?;
-                        if !batch.iter().any(|(_, c)| c.uid == uid)
-                            || fetched.insert(uid, entry).is_some()
-                        {
-                            return Err(MailError::Unavailable);
+                rounds -= 1;
+
+                // Consume trailing nonmatches too, but never advance past
+                // the first live candidate that won't fit on this page.
+                let mut selected = Vec::new();
+                let mut more = snapshot.more;
+                for candidate in &snapshot.items {
+                    if live.contains(&candidate.uid) {
+                        if hits.len() + selected.len() == limit {
+                            more = true;
+                            break;
                         }
+                        selected.push(candidate.uid);
                     }
-                    // IMAP can return a different order or lose a UID after SEARCH.
-                    for (_, candidate) in batch {
-                        let Some(entry) = fetched.remove(&candidate.uid) else {
-                            continue;
-                        };
-                        let headers = entry.header().ok_or(MailError::Unavailable)?;
-                        if headers.len() > header_bytes {
-                            return Err(MailError::Unavailable);
-                        }
-                        let envelope = mime::envelope(headers);
-                        messages.push(SearchMessage {
-                            message_ref: self.references.sign(Reference::Message {
-                                folder: folder.clone(),
-                                generation,
-                                uid: candidate.uid,
-                            }),
-                            sender: envelope.sender,
-                            subject: envelope.subject,
-                            received_at: entry.internal_date().map(|d| d.to_rfc3339()),
-                            snippet: candidate.snippet.clone(),
-                        });
-                    }
+                    position = Some(candidate.position);
+                }
+                hits.extend(
+                    self.search_headers(&mut session, &search, &selected)
+                        .await?,
+                );
+                if !more {
+                    break (snapshot.coverage, None);
+                }
+                // A UID can vanish between SEARCH and FETCH. Resume from the
+                // last examined candidate, using the same round budget.
+                if hits.len() == limit || rounds == 0 {
+                    break (snapshot.coverage, position);
+                }
+            };
+            let (uids, mut messages): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
+            if search.query.is_some() && !uids.is_empty() {
+                let snippets = index.snippets(&search, uids).await?;
+                for (message, snippet) in messages.iter_mut().zip(snippets) {
+                    message.snippet = snippet;
                 }
             }
-            let next_cursor = if snapshot.more || consumed < snapshot.items.len() {
+            let next_cursor = if let Some(position) = continuation {
                 Some(self.references.sign(Reference::IndexCursor {
                     folder,
                     generation,
                     filter: digest,
                     nonce: index.cursor_nonce().to_owned(),
                     session: id,
-                    position: snapshot.items[consumed - 1].position,
+                    position,
                 }))
             } else {
                 index.close_snapshot(id).await?;
@@ -578,9 +560,60 @@ impl MailAdapter {
                 sort,
                 messages,
                 next_cursor,
-                index: snapshot.coverage,
+                index: coverage,
             })
         })
         .await
+    }
+
+    async fn search_headers(
+        &self,
+        session: &mut Connection,
+        search: &Search,
+        selected: &[u32],
+    ) -> Result<Vec<(u32, SearchMessage)>, MailError> {
+        let header_bytes = self.limits.settings.header_bytes;
+        let query = format!("(UID INTERNALDATE BODY.PEEK[HEADER]<0.{header_bytes}>)");
+        let mut hits = Vec::with_capacity(selected.len());
+        for batch in selected.chunks(self.limits.settings.fetch_batch) {
+            let set = batch
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut fetched = BTreeMap::new();
+            for entry in fetch(session, &set, &query).await.map_err(unavailable)? {
+                let uid = entry.uid.ok_or(MailError::Unavailable)?;
+                if !batch.contains(&uid) || fetched.insert(uid, entry).is_some() {
+                    return Err(MailError::Unavailable);
+                }
+            }
+            // IMAP can return a different order or lose a UID after SEARCH.
+            for &uid in batch {
+                let Some(entry) = fetched.remove(&uid) else {
+                    continue;
+                };
+                let headers = entry.header().ok_or(MailError::Unavailable)?;
+                if headers.len() > header_bytes {
+                    return Err(MailError::Unavailable);
+                }
+                let envelope = mime::envelope(headers);
+                hits.push((
+                    uid,
+                    SearchMessage {
+                        message_ref: self.references.sign(Reference::Message {
+                            folder: search.folder.clone(),
+                            generation: search.generation,
+                            uid,
+                        }),
+                        sender: envelope.sender,
+                        subject: envelope.subject,
+                        received_at: entry.internal_date().map(|d| d.to_rfc3339()),
+                        snippet: None,
+                    },
+                ));
+            }
+        }
+        Ok(hits)
     }
 }
