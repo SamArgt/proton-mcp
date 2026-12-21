@@ -38,6 +38,8 @@ flowchart TD
 
 Require **CI required**, pull requests and an up-to-date branch in the `main` ruleset. The final job accepts unrelated skipped checks and rejects failed or cancelled dependencies. PR jobs have read-only repository permissions. Rust and Docker caches are separate, with a BuildKit scope per image.
 
+GitHub scopes caches written by a pull request to that PR. CI warms the shared native Rust cache on `main` after changes to `Cargo.toml`, `Cargo.lock` or the CI workflow. An exact cache hit skips compilation. Run **CI** manually on `main` to repopulate an evicted native cache. Warming builds no Docker images.
+
 The Kubernetes job builds and verifies both images once for the selected deployment suites. Compose and kind run concurrently when both are selected. A change to Bridge check scripts runs a separate Bridge job only when both stack checks are skipped.
 
 [Disposable integration tests](development.md#disposable-integration-tests) reuse the Rust test executables. Python dependency installation, npm setup and pulls for selected containers overlap native compilation. Browser-only tests do not start Stalwart or Keycloak. The native Renovate npm and pip managers track the test manifests. A custom manager tracks the three image tags and multi-platform digests in [prepare.py](../integration/prepare.py).
@@ -80,7 +82,9 @@ GitHub workflows explicitly build both images for `linux/amd64` and test them on
 
 [release.json](../deploy/release.json) owns the upstream tunnel version and digest. The stack version is independent of the Rust package, upstream Bridge and Codex plugin versions.
 
-The release job logs in to GHCR before building MCP. It imports and updates `ghcr.io/<owner>/<repository>/buildcache-mcp:latest` across release tags. The first release populates the cache. BuildKit exports intermediate layers with `mode=max`, so restrict cache writes to trusted release automation and treat its contents as source code. Cache export failures do not block publication. PR builds and Bridge builds use GitHub Actions caches only.
+The release job logs in to GHCR before building MCP. It imports and updates `ghcr.io/<owner>/<repository>/buildcache-mcp:latest` across release tags. The first release populates the cache. BuildKit exports intermediate layers with `mode=max`, so restrict cache writes to trusted release automation and treat its contents as source code. Cache export failures do not block publication. Bridge builds use GitHub Actions caches only.
+
+For same-repository PRs, the Kubernetes job uses `GITHUB_TOKEN` with `packages: read` to import the MCP release cache alongside the PR’s GitHub Actions cache. Grant the repository Actions read access to the GHCR cache package. Fork PRs and failed logins skip the registry import. PRs export only to GitHub Actions. If the release cache is missing or the recipe has changed, BuildKit can compile dependencies locally.
 
 Publication runs as one serialized job.
 
