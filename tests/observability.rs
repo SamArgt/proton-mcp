@@ -491,8 +491,13 @@ async fn real_http_metrics_logs_and_otlp_are_correlated_and_private() {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let metrics = process.metrics().await;
+            // The in-flight gauge appears before the worker opens EXAMINE.
             if metrics.contains("state=\"mailbox_ready\"} 1")
-                && metrics.contains("operation=\"index_cycle\"")
+                && metrics.lines().any(|line| {
+                    line.starts_with("proton_mcp_operations_total{")
+                        && line.contains("operation=\"index_cycle\"")
+                        && line.contains("outcome=\"ok\"")
+                })
             {
                 break;
             }
