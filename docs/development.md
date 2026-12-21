@@ -1,5 +1,7 @@
 # Development tools
 
+See [native Codex result measurements](codex-context.md) for the synthetic MCP response and model input comparison.
+
 ## Local prerequisites
 
 PDF attachment previews use Poppler's `pdftotext` on PATH. The MCP container includes `poppler-utils`. For native development and the synthetic PDF tests, install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS. Reading other supported formats and downloading original files do not require Poppler. [Attachment behaviour](mail-tools.md#attachment-reading-and-downloads) · [Extraction resource limits](mail-adapter.md#resource-limits)

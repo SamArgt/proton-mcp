@@ -31,6 +31,21 @@ A partial result requires inspection, not blind retry. Transport failure or
 cancellation after a write may instead return `outcome_unknown`, without a new
 reference. This is not a transaction rollback guarantee.
 
+## Checking a write
+
+Use the returned `message_ref` with `mail_read` to inspect content immediately.
+For live flags, search the original folder again and match the reference.
+Bridge and the [search index](search-index.md#reconciliation-and-status) can
+catch up at different times. For example, the live `starred` flag can change
+before the message appears in Starred. To check folder membership later,
+start a fresh search without a cursor. Continuing an earlier snapshot can
+miss the change.
+
+A send returns a receipt instead of a message reference. Bridge can accept
+SMTP before the Sent copy appears. An empty Sent search never justifies a
+new submission. Replay only the original key and identical content to
+recover the recorded outcome.
+
 ## Drafts
 
 Call `mail_read` with `draft: true` to obtain a complete `content` object,
@@ -147,7 +162,8 @@ deadline. Internal wire and HTTP request limits accommodate the supported MIME a
 
 Synthetic tests cover permissions before backend access, targeted flags, UID
 mappings, conflicts, draft verification/retirement, TLS before SMTP credentials,
-recipient rejection, Bcc, duplicate keys and interrupted submissions. They do
+recipient rejection, Bcc, duplicate keys, delayed Sent and Starred visibility,
+and interrupted submissions. They do
 not establish Proton's live behavior or client prompts. Before enabling writes
 on a provisioned deployment, exercise every tool on synthetic messages, verify
 unread state after all other writes, test concurrent edits/partial failures,

@@ -84,6 +84,8 @@ pub struct UpdateDraftInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendInput {
+    /// Use 16–128 ASCII letters, digits, hyphens or underscores.
+    #[schemars(length(min = 16, max = 128), regex(pattern = "^[A-Za-z0-9_-]+$"))]
     pub idempotency_key: String,
     pub content: DraftContent,
 }
@@ -130,6 +132,8 @@ pub struct DraftView {
 }
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WriteResult {
+    /// Use this reference for subsequent calls. Label removal can replace the original
+    /// folder UID, even if a later label change fails. Discard the old reference if changed.
     pub message_ref: String,
     /// applied, unchanged, partial, or unknown. Never blindly retry partial/unknown.
     pub outcome: &'static str,
