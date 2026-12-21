@@ -91,7 +91,8 @@ Publication runs as one serialized job.
 1. Validate the tag against the workflow commit and `main`. Create or resume a matching draft.
 2. Check deployment and release automation, then build and verify both images using the MCP smoke check and offline Bridge checks.
 3. Push those tested images and record their digests with the pinned tunnel in `images.json`.
-4. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish only after every artifact is available. An older retry preserves the newer latest release.
+4. Update both GHCR `latest` tags for the source Kubernetes example only when the release plan marks this version as the newest.
+5. Upload `images.json`, `proton-mcp-deploy.tar.gz` and its SHA-256 checksum. Publish only after every artifact is available. An older retry preserves the newer latest release.
 
 The bundle contains an explicit allowlist of the Compose base and optional tunnel override, the Kustomize base, optional tunnel/monitoring components, example/checker, telemetry Secret mount template, example configuration, release metadata and the image manifest. Compose images and Kubernetes image transforms are populated from that same manifest, including the tunnel initializer. Operator configuration, secret values, volumes and mailbox data are never packaged. It contains no local build contexts.
 
