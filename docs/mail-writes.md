@@ -19,7 +19,7 @@ upload, rich-text composition, scheduling or folder/label administration.
 | `mail_update_labels` | `message_ref`, `add` and/or `remove` arrays of existing label references | `mail.write` |
 
 All requests also require baseline `mail.read`. Unknown fields are rejected.
-Addresses are literal ASCII mailbox addresses, without display names. MCP uses the account's first published address as the sender. Bodies are plain UTF-8 text. New messages have generated
+Supply literal ASCII mailbox addresses without display names. MCP uses the account's first published address as the sender. Bodies are plain UTF-8 text. New messages have generated
 Message-ID and Date headers. Subject/header injection is rejected; Bcc is stored
 in drafts but appears only in the SMTP recipient envelope when sending.
 
@@ -38,7 +38,12 @@ Call `mail_read` with `draft: true` to obtain a complete `content` object,
 `BODY.PEEK`, never marks mail read and fails rather than returning truncated
 composition content. Ordinary `mail_read` remains the bounded preview API.
 Only single-part plain-text drafts from the configured sender are supported.
-Attachments, rich text, display-name addresses, reply/thread headers, unsupported
+Bridge can add a display name to the single matching `From` address and a
+`References` header pointing to the draft itself. MCP accepts that header only
+when its sole value is `<ID@protonmail.internalid>` and the ID matches the
+single `X-Pm-Internal-Id` header. The revision still covers the full message.
+
+Attachments, rich text, recipient display names, replies, other references, unsupported
 flags, duplicate composition headers, non-UTF-8/ASCII body charsets and decoding
 problems are rejected to avoid silently discarding them. Valid Unicode, including
 a literal replacement character (`�`), is preserved; malformed UTF-8 bytes are

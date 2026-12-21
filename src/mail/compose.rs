@@ -76,7 +76,6 @@ pub(super) fn decode(
     for header in [
         "Reply-To",
         "In-Reply-To",
-        "References",
         "Resent-From",
         "Disposition-Notification-To",
     ] {
@@ -92,15 +91,34 @@ pub(super) fn decode(
         "Subject",
         "Content-Type",
         "Content-Transfer-Encoding",
+        "References",
+        "X-Pm-Internal-Id",
     ] {
-        if msg
-            .headers_raw()
-            .filter(|(field, _)| field.eq_ignore_ascii_case(name))
-            .count()
-            > 1
+        if msg.header_values(name).nth(1).is_some() {
+            return Err(fail);
+        }
+    }
+    // Bridge adds the draft's own ID even to standalone messages. Check the
+    // entire raw field so an extra parent or malformed token cannot be lost.
+    if msg.header("References").is_some() {
+        let id = msg.header_raw("X-Pm-Internal-Id").ok_or(fail)?.trim_ascii();
+        let references = msg.header_raw("References").ok_or(fail)?.trim_ascii();
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_+/=".contains(&b))
+            || references != format!("<{id}@protonmail.internalid>")
         {
             return Err(fail);
         }
+    }
+    // Bridge supplies the account display name. Only the mailbox determines
+    // whether the configured sender can replace this draft.
+    let Some([from]) = msg.from().and_then(|a| a.as_list()) else {
+        return Err(fail);
+    };
+    if from.address() != Some(sender) {
+        return Err(fail);
     }
     let addresses = |value: Option<&mail_parser::Address<'_>>| -> Result<Vec<String>, MailError> {
         value
@@ -116,9 +134,6 @@ pub(super) fn decode(
             })
             .unwrap_or(Ok(Vec::new()))
     };
-    if addresses(msg.from())? != vec![sender.to_owned()] {
-        return Err(fail);
-    }
     let part = &msg.parts[0];
     let headers = raw.get(..part.offset_body as usize).ok_or(fail)?;
     let transfer = raw
@@ -273,6 +288,61 @@ mod tests {
 #[cfg(test)]
 mod unsupported_tests {
     use super::*;
+    #[test]
+    fn only_a_single_matching_bridge_self_reference_is_editable() {
+        let check = |headers: &str| {
+            let raw = format!(
+                "From: me@example.org\r\n{headers}\r\nContent-Type: text/plain\r\n\r\nbody"
+            );
+            decode(raw.as_bytes(), &WriteConfig::default(), "me@example.org")
+        };
+        let id = "X-Pm-Internal-Id: abc-123_==";
+        let reference = "References: <abc-123_==@protonmail.internalid>";
+        assert!(check(&format!("{id}\r\n{reference}")).is_ok());
+        for headers in [
+            reference.to_owned(),
+            format!("{id}\r\nReferences: <other@protonmail.internalid>"),
+            format!("{id}\r\nReferences: <abc-123_==@example.org>"),
+            format!("{id}\r\n{reference}\r\n <parent@example.org>"),
+            format!("{id}\r\nReferences: <parent@example.org>\r\n{reference}"),
+            format!("{id}\r\n{reference}\r\nIn-Reply-To: <parent@example.org>"),
+            format!("{id}\r\n{reference}\r\nReply-To: other@example.org"),
+            format!("{id}\r\n{reference}\r\n{reference}"),
+            format!("{id}\r\n{reference}\r\nx-pm-internal-id: other"),
+            "X-Pm-Internal-Id: \r\nReferences: <@protonmail.internalid>".into(),
+            "X-Pm-Internal-Id: a@b> <c\r\nReferences: <a@b> <c@protonmail.internalid>".into(),
+        ] {
+            assert_eq!(
+                check(&headers),
+                Err(MailError::UnsupportedOperation),
+                "{headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_name_is_allowed_only_on_the_single_configured_sender() {
+        let check = |addresses: &str| {
+            let raw = format!("From: {addresses}\r\nContent-Type: text/plain\r\n\r\nbody");
+            decode(raw.as_bytes(), &WriteConfig::default(), "me@example.org")
+        };
+        assert!(check("Example <me@example.org>").is_ok());
+        for addresses in [
+            "Example <other@example.org>",
+            "Example <me@example.org>, other@example.org",
+            "Example <me@example.org>\r\nFrom: me@example.org",
+            "me@example.org\r\nTo: Example <other@example.org>",
+            "me@example.org\r\nCc: Example <other@example.org>",
+            "me@example.org\r\nBcc: Example <other@example.org>",
+        ] {
+            assert_eq!(
+                check(addresses),
+                Err(MailError::UnsupportedOperation),
+                "{addresses}"
+            );
+        }
+    }
+
     #[test]
     fn edits_refuse_attachments_duplicate_headers_and_thread_semantics() {
         for raw in [
