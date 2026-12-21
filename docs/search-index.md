@@ -81,13 +81,15 @@ Successfully processed content and scan checkpoints survive normal restarts. New
 
 Index extraction has its own `fetch_bytes` and `output_bytes` budgets. It decodes MIME transfer encodings and character sets, selects a representation from multipart alternatives and extracts readable HTML without fetching remote resources. Reads and indexing collapse repeated invisible HTML padding before applying their decoded byte limits. Oversized messages are marked truncated; failures are counted and retried.
 
-Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Failed records are skipped until `failure_retry_seconds` has elapsed, so a persistently failing message does not prevent progress through older mail. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
+Repeated failures, including message-fetch timeouts, stop the current batch after `max_consecutive_failures`, allowing a later retry. Successful header recovery counts as progress and does not stop the batch. Indexing releases the shared write lock between bounded operations and individual message fetches so queued writes can proceed during a backfill.
 
 ### Diagnosing failed entries
 
-The dashboard counts folder occurrences currently excluded from full-text search because extraction failed. A message in several folders can contribute several entries. A failed entry becomes eligible for retry after five minutes, when the worker next scans its UID range. Successful extraction clears the failure.
+After `header_response` or `structure_missing`, the worker tries [a separate bounded header fetch](mail-adapter.md#bridge-bodystructure-compatibility). A recovered occurrence contributes to `header_only` and is searchable by subject, sender and recipients. Its body is empty and attachment status is unknown. An occurrence without usable headers counts as `failed` and remains available to live structured searches. A message in several folders can contribute several occurrences.
 
-MCP emits one JSON warning per reason at the end of each affected batch, including batches that stop early. Filter MCP logs for `event="index_extraction_failure"`. The `outcome` identifies the stage or condition and `result_count` counts failed attempts in that batch. Retries can count again. These events cover attempts since deployment, so older failures only appear if they fail again. A cycle can still finish successfully with isolated failures.
+Both groups become eligible for full extraction on the next scan of their UID range after 5 minutes, 30 minutes, 2 hours and then every 24 hours. Retry timing survives restarts. A changed Bridge version in the published mailbox snapshot makes previous failures eligible at the next scan and restarts the schedule. A missing version leaves the time-based policy in place. A later transient failure preserves recovered headers. Complete extraction clears the retry state. Neither retry timing nor coverage thresholds are operator settings.
+
+MCP emits one JSON warning per reason at the end of each affected batch, including batches that stop early. Filter MCP logs for `event="index_extraction_failure"`. The `outcome` identifies the stage or condition and `result_count` counts failed full extraction attempts in that batch, including successful header recoveries. Retries can count again. These events cover attempts since deployment, so older failures only appear if they fail again. A cycle can still finish successfully with isolated failures.
 
 | Outcome | Meaning |
 |---|---|
@@ -126,7 +128,9 @@ against Bridge excludes removed occurrences while bounded reconciliation catches
 up; new UIDs are prioritized by the separate arrival scan. No database schema
 change or cache rebuild is required for this coordination.
 
-Coverage is explicit. Search responses include an `index` object containing `state`, `updated_at`, `indexed`, `pending`, `truncated`, `failed`, `last_synced_at` and `storage`. The `storage` object contains `database_bytes` (allocated main-database bytes, including reusable pages), `max_database_bytes` (the configured limit) and `full` (a storage-full error has occurred in this process). Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
+Search responses include `index.sync_state` for synchronization and `index.state` for compatibility. A completed scan can be `synchronized` while `state` is `partial`. The latter remains `ready` only for complete coverage. In-progress scans report `indexing`. Storage exhaustion reports `storage_full`. Dashboard status also reports `degraded` for failed cycles and `stale` for expired status files.
+
+The dashboard calculates full-text coverage as `(indexed - truncated) / (indexed + header_only + failed + pending)`, rounding down to two decimal places. It shows counts without a percentage when the denominator is zero. `indexed` includes truncated entries and excludes header-only entries. `updated_at` and `last_synced_at` describe freshness. The `storage` object contains `database_bytes` (allocated main-database bytes, including reusable pages), `max_database_bytes` (the configured limit) and `full` (a storage-full error has occurred in this process). Timestamps are Unix seconds. The dashboard shows an aggregate status snapshot with the same fields, independently of Bridge synchronization.
 
 Status publication has its own serialized blocking writer. Coverage is captured
 under the database mutex, then filesystem creation, sync and rename run after
@@ -135,9 +139,9 @@ publication errors do not abort indexing batches. A cancelled publisher retains
 the exclusive process lock until its filesystem work finishes, so an offline
 rebuild cannot race a late status write.
 
-Successful status writes are throttled by `status_interval_seconds`; errors are published immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
+Progress writes are throttled by `status_interval_seconds`. Each cycle publishes its final status immediately. `ready` describes a completed local scan; it does not prove that Bridge itself has finished synchronizing all Proton history. Changes after the last scan become visible after reconciliation.
 
-A successful empty search or absent `next_cursor` describes the indexed search snapshot only. Pending, failed or truncated mail may still contain matching text. A stale dashboard status is displayed as unknown rather than healthy.
+A successful empty search or absent `next_cursor` describes the indexed search snapshot only. Pending, failed, header-only or truncated mail may still contain matching body text. A stale dashboard status is displayed as unknown rather than healthy.
 
 ## Search and pagination
 
@@ -175,11 +179,11 @@ Increase `index.max_database_bytes` and recreate MCP, or free filesystem space a
 
 ## Schema and rebuilds
 
-The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **4**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
+The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column and [coverage migration](../src/index/coverage.sql) in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **5**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
 Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the internal operation deadline and configured database page budget. Failure rolls back the transaction and stops startup.
 
-Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. Version 3 upgrades in place without re-fetching existing mail. A rollback to a version 3 binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
+Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. Versions 3 and 4 upgrade in place without re-fetching existing mail. A rollback to an older binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
 
 Keep the version 3 base schema stable for in-place upgrades. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 

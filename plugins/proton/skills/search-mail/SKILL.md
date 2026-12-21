@@ -23,11 +23,15 @@ After `search_too_broad`, narrow the text query itself.
 
 All searches depend on the encrypted index. If `index_unavailable` is returned,
 explain that the index is unavailable and retry after it becomes ready.
-Check `index.state`, `last_synced_at` and pending, failed and truncated counts.
-Disclose incomplete or stale coverage even when there are no matches.
-If extraction failed, retry without `query` using relevant dates, sender or
-subject. This can recover candidates from live headers. It cannot establish
-that all message bodies were searched. Start a fresh search after backfill.
+For a specific message you have verified, give the result directly. Mention
+a limitation if it affects the answer, for example when the body cannot be read.
+For exhaustive requests, totals, reconciliation, or claims that no mail matches,
+check `index.sync_state`, `last_synced_at`, `pending`, `header_only`, `failed`
+and `truncated`. Synchronized folders can still have incomplete text coverage.
+Disclose relevant gaps and avoid claiming completeness. Header-only entries can
+match sender, recipient and subject text but cannot match body text.
+Retry relevant dates, sender or subject without `query` to recover candidates
+from live headers. Start a fresh search after backfill.
 After a write, use its returned reference for immediate verification.
 
 Use the default `unread`, `starred` and `has_attachments` fields for triage.
@@ -36,8 +40,8 @@ when the answer matters.
 
 Use attachment metadata for filename questions. Read message text only when
 it is useful for the request. Pass opaque references back unchanged. After
-`stale_reference`, repeat the search; do not reconstruct a reference. Report
-`truncated` text and incomplete searches without implying a complete review.
+`stale_reference`, repeat the search; do not reconstruct a reference. Mention
+`truncated` text when it limits the answer.
 
 To inspect an attachment, obtain its `part_ref` from `mail_list_attachments`
 and call `mail_read_attachment`. Text and PDF previews may be truncated;

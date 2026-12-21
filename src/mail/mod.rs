@@ -404,6 +404,8 @@ pub struct SearchMessage {
     pub unread: bool,
     pub starred: bool,
     pub has_attachments: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_only: bool,
 }
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct Envelope {

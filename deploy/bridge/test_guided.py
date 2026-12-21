@@ -85,6 +85,7 @@ class GuidedLogin(unittest.IsolatedAsyncioTestCase):
         self.api.GetUserList.return_value = pb.UserListResponse(users=[self.user])
         await self.helper.refresh()
         published = json.loads((self.root / "current/mailbox.json").read_bytes())
+        self.assertRegex(published["bridge_version"], r"^v[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertEqual(published["smtp_port"], 2025)
         self.assertEqual(published["sender"], "sender@example.invalid")
         self.assertNotEqual(os.readlink(self.root / "current"), original)

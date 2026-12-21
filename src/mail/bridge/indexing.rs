@@ -41,6 +41,11 @@ impl Drop for ExtractionFailures {
 // Replace the default only when a specific operation actually returns an error.
 struct ExtractionReason(&'static str);
 
+enum Extracted {
+    Full(Document),
+    Headers(Envelope),
+}
+
 impl ExtractionReason {
     fn error(&mut self, code: &'static str, error: MailError) -> MailError {
         self.0 = code;
@@ -145,7 +150,7 @@ impl MailAdapter {
             };
             tokio::select! {
                 _ = shutdown.cancelled() => return,
-                _ = index.publish_status(cycle.is_err()) => (),
+                _ = index.publish_cycle_status(cycle.is_err()) => (),
             }
             operation.finish(
                 cycle
@@ -329,19 +334,46 @@ impl MailAdapter {
                 .index_read(async {
                     // A write may have invalidated this folder since enumeration.
                     index.fresh_boundary(folder.to_owned(), generation).await?;
-                    self.index_document(folder, generation, *uid, received_at, index, &mut reason)
+                    match self
+                        .index_document(folder, generation, *uid, received_at, index, &mut reason)
                         .await
+                    {
+                        Ok(document) => Ok(Extracted::Full(document)),
+                        Err(MailError::Unavailable)
+                            if matches!(reason.0, "header_response" | "structure_missing") =>
+                        {
+                            // Drop the failed parser/session before retrying. The same outer
+                            // index_read deadline and write gate cover both connections.
+                            self.recover_headers(folder, generation, *uid)
+                                .await
+                                .map(Extracted::Headers)
+                        }
+                        Err(error) => Err(error),
+                    }
                 })
                 .await;
             // Commit separately so even a timed-out extraction can be recorded.
             // Each SQL operation checks the worker revision: a write between
             // extraction and commit must not let stale work advance the cache.
             let succeeded = match document {
-                Ok(document) => {
+                Ok(Extracted::Full(document)) => {
                     self.index_read(index.put(folder.to_owned(), generation, document))
                         .await?;
                     #[cfg(test)]
                     crate::mail::interrupt_at("index-put");
+                    true
+                }
+                Ok(Extracted::Headers(headers)) => {
+                    self.index_read(index.incomplete(
+                        folder.to_owned(),
+                        generation,
+                        *uid,
+                        received_at,
+                        Some(headers),
+                    ))
+                    .await?;
+                    failures.record(reason.0);
+                    // Recovery made progress. Do not stop a batch of recoverable messages.
                     true
                 }
                 Err(
@@ -352,8 +384,14 @@ impl MailAdapter {
                     return Err(error);
                 }
                 Err(error) => {
-                    self.index_read(index.failed(folder.to_owned(), generation, *uid, received_at))
-                        .await?;
+                    self.index_read(index.incomplete(
+                        folder.to_owned(),
+                        generation,
+                        *uid,
+                        received_at,
+                        None,
+                    ))
+                    .await?;
                     failures.record(if error == MailError::MessageNotFound {
                         "message_missing"
                     } else {
@@ -367,7 +405,7 @@ impl MailAdapter {
             } else {
                 consecutive_failures + 1
             };
-            let _ = index.publish_status(consecutive_failures > 0).await;
+            let _ = index.publish_status(false).await;
             if consecutive_failures >= index.config.max_consecutive_failures {
                 return Err(MailError::Unavailable);
             }
@@ -375,6 +413,34 @@ impl MailAdapter {
         }
         Ok(dates.into_keys().collect())
     }
+    async fn recover_headers(
+        &self,
+        folder: &str,
+        generation: u32,
+        uid: u32,
+    ) -> Result<Envelope, MailError> {
+        self.bounded(async {
+            let mut session = self.connect().await?;
+            check_generation(&mut session, folder, generation).await?;
+            let limit = self.limits.settings.header_bytes;
+            let query = format!("(UID BODY.PEEK[HEADER]<0.{limit}>)");
+            let entry = fetch_one(&mut session, uid, &query).await?;
+            let raw = entry
+                .header()
+                .filter(|h| h.len() <= limit)
+                .ok_or(MailError::Unavailable)?;
+            let headers = mime::envelope(raw);
+            if headers.sender.is_none()
+                && headers.subject.is_none()
+                && headers.recipients.is_empty()
+            {
+                return Err(MailError::Unavailable);
+            }
+            Ok(headers)
+        })
+        .await
+    }
+
     async fn index_document(
         &self,
         folder: &str,
@@ -629,9 +695,9 @@ impl MailAdapter {
             };
             let (uids, mut messages): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
             if !uids.is_empty() {
-                let hints = index.attachment_hints(&search, uids.clone()).await?;
+                let hints = index.search_hints(&search, uids.clone()).await?;
                 for (message, hint) in messages.iter_mut().zip(hints) {
-                    message.has_attachments = hint;
+                    (message.has_attachments, message.header_only) = hint;
                 }
             }
             if search.query.is_some() && !uids.is_empty() {
@@ -716,6 +782,7 @@ impl MailAdapter {
                             .flags()
                             .any(|f| matches!(f, async_imap::types::Flag::Flagged)),
                         has_attachments: None,
+                        header_only: false,
                     },
                 ));
             }

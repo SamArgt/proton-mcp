@@ -27,7 +27,7 @@ pub struct IndexConfig {
     pub status_file: PathBuf,
     pub poll_seconds: u64,
     pub status_interval_seconds: u64,
-    pub failure_retry_seconds: u64,
+    pub bridge_version: Option<String>,
     pub batch_size: u32,
     pub batches_per_cycle: usize,
     pub max_consecutive_failures: usize,
@@ -52,7 +52,7 @@ impl Default for IndexConfig {
             status_file: "/run/index-status/status.json".into(),
             poll_seconds: 30,
             status_interval_seconds: 3,
-            failure_retry_seconds: 300,
+            bridge_version: None,
             batch_size: 512,
             batches_per_cycle: 8,
             max_consecutive_failures: 3,
@@ -75,7 +75,6 @@ impl IndexConfig {
         if [
             self.poll_seconds,
             self.status_interval_seconds,
-            self.failure_retry_seconds,
             self.session_ttl_seconds,
             self.operation_timeout_seconds,
         ]
@@ -108,9 +107,26 @@ impl IndexConfig {
         Ok(())
     }
 }
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncState {
+    #[default]
+    Indexing,
+    Synchronized,
+    Degraded,
+    StorageFull,
+    Stale,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IndexStatus {
     pub state: String,
+    #[serde(default)]
+    pub sync_state: SyncState,
+    #[serde(default)]
+    pub header_only: u64,
     pub updated_at: i64,
     pub indexed: u64,
     pub pending: u64,
@@ -368,17 +384,15 @@ impl Index {
                 .prepare(
                     "SELECT uid FROM documents
                      WHERE folder=? AND generation=? AND uid BETWEEN ? AND ?
-                         AND (failed=0 OR failed_at>?)",
+                         AND ((failed=0 AND header_only=0) OR (
+                            (?5 IS NULL OR retry_bridge IS ?5)
+                            AND failed_at + CASE retry_stage
+                                WHEN 4 THEN 86400 WHEN 3 THEN 7200 WHEN 2 THEN 1800 ELSE 300
+                            END > ?6))",
                 )
                 .map_err(sql_error)?;
             q.query_map(
-                params![
-                    folder,
-                    generation,
-                    low,
-                    high,
-                    now() - c.failure_retry_seconds as i64
-                ],
+                params![folder, generation, low, high, c.bridge_version, now()],
                 |r| r.get(0),
             )
             .map_err(sql_error)?
@@ -405,7 +419,8 @@ impl Index {
                      subject=excluded.subject,sender=excluded.sender,
                      recipients=excluded.recipients,body=excluded.body,
                      has_attachments=excluded.has_attachments,
-                     truncated=excluded.truncated,failed=0,failed_at=NULL",
+                     truncated=excluded.truncated,failed=0,failed_at=NULL,
+                     header_only=0,retry_stage=0,retry_bridge=NULL",
                 params![
                     folder,
                     generation,
@@ -424,6 +439,7 @@ impl Index {
         })
         .await
     }
+    #[cfg(test)]
     pub(crate) async fn failed(
         &self,
         folder: String,
@@ -431,15 +447,44 @@ impl Index {
         uid: u32,
         received_at: Option<i64>,
     ) -> Result<(), MailError> {
-        self.run(move |db, _| {
+        self.incomplete(folder, generation, uid, received_at, None)
+            .await
+    }
+
+    /// Keep a recovered header through later transient failures. A retry never
+    /// changes the snapshot ID, initial received date or UID generation.
+    pub(crate) async fn incomplete(
+        &self,
+        folder: String,
+        generation: u32,
+        uid: u32,
+        received_at: Option<i64>,
+        headers: Option<crate::mail::Envelope>,
+    ) -> Result<(), MailError> {
+        let header_only = headers.is_some();
+        let headers = headers.unwrap_or_default();
+        self.run(move |db, c| {
             require_folder(db, &folder, generation)?;
             db.execute(
                 "INSERT INTO documents(
-                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,failed,failed_at
-                 ) VALUES(?,?,?,?,'','','','',0,1,?)
+                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,
+                     failed,failed_at,header_only,retry_stage,retry_bridge
+                 ) VALUES(?,?,?,?,?,?,?,'',0,?,?,?,1,?)
                  ON CONFLICT(folder,generation,uid) DO UPDATE SET
-                     failed=1,failed_at=excluded.failed_at",
-                params![folder, generation, uid, received_at, now()],
+                     subject=CASE WHEN excluded.header_only THEN excluded.subject ELSE subject END,
+                     sender=CASE WHEN excluded.header_only THEN excluded.sender ELSE sender END,
+                     recipients=CASE WHEN excluded.header_only THEN excluded.recipients ELSE recipients END,
+                     body='',truncated=0,has_attachments=NULL,
+                     header_only=max(header_only,excluded.header_only),
+                     failed=NOT (header_only OR excluded.header_only),failed_at=excluded.failed_at,
+                     retry_stage=CASE WHEN excluded.retry_bridge IS NOT NULL AND retry_bridge IS NOT excluded.retry_bridge
+                         THEN 1 ELSE min(4,max(1,retry_stage)+1) END,
+                     retry_bridge=coalesce(excluded.retry_bridge,retry_bridge)",
+                params![
+                    folder, generation, uid, received_at,
+                    headers.subject.unwrap_or_default(), headers.sender.unwrap_or_default(),
+                    headers.recipients.join(" "), !header_only, now(), header_only, c.bridge_version,
+                ],
             )
             .map_err(sql_error)?;
             Ok(())
@@ -591,6 +636,16 @@ impl Index {
         .await
     }
     pub async fn publish_status(&self, degraded: bool) -> Result<(), MailError> {
+        self.publish(degraded, false).await
+    }
+
+    // A quick cycle can finish inside the progress throttle window. Always
+    // publish its final health so the dashboard doesn't stay on "Indexing".
+    pub(crate) async fn publish_cycle_status(&self, degraded: bool) -> Result<(), MailError> {
+        self.publish(degraded, true).await
+    }
+
+    async fn publish(&self, degraded: bool, final_status: bool) -> Result<(), MailError> {
         let timeout = Duration::from_secs(self.config.operation_timeout_seconds);
         tokio::time::timeout(timeout, async {
             // Status serialization is independent of database access. Only the
@@ -602,7 +657,8 @@ impl Index {
                 .await
                 .map_err(unavailable)?;
             let degraded = degraded || self.storage_full.load(Ordering::Relaxed);
-            if !degraded
+            if !final_status
+                && !degraded
                 && self
                     .last_status
                     .lock()
@@ -643,8 +699,10 @@ impl Index {
             let _lock = lock;
             if full.load(Ordering::Relaxed) {
                 status.storage.full = true;
+                status.sync_state = SyncState::StorageFull;
                 status.state = "storage_full".into();
             } else if degraded {
+                status.sync_state = SyncState::Degraded;
                 status.state = "degraded".into();
             }
             let result = write_status(&config, &status);
@@ -700,20 +758,21 @@ fn coverage(
     // the FTS postings. Opening a first page never scans the folder's messages.
     let totals = "SELECT coalesce(sum(indexed_count),0),coalesce(sum(truncated_count),0),
                   coalesce(sum(failed_count),0),coalesce(sum(expected),0),
-                  coalesce(sum(next_uid>0 OR last_synced IS NULL),0),min(last_synced)
+                  coalesce(sum(next_uid>0 OR last_synced IS NULL),0),min(last_synced),coalesce(sum(header_only_count),0)
                   FROM folders";
     let sql = if folder.is_some() {
         format!("{totals} WHERE name=?")
     } else {
         totals.into()
     };
-    let (indexed, truncated, failed, expected, unfinished, last): (
+    let (indexed, truncated, failed, expected, unfinished, last, header_only): (
         i64,
         i64,
         i64,
         i64,
         i64,
         Option<i64>,
+        i64,
     ) = db
         .query_row(&sql, rusqlite::params_from_iter(folder), |r| {
             Ok((
@@ -723,23 +782,27 @@ fn coverage(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .map_err(sql_error)?;
+    let pending = expected.saturating_sub(indexed + failed).max(0) as u64;
+    let (sync_state, state) = if full {
+        (SyncState::StorageFull, "storage_full")
+    } else if unfinished > 0 || last.is_none() || pending > 0 {
+        (SyncState::Indexing, "indexing")
+    } else if failed > 0 || truncated > 0 || header_only > 0 {
+        (SyncState::Synchronized, "partial")
+    } else {
+        (SyncState::Synchronized, "ready")
+    };
     Ok(Coverage {
-        state: if full {
-            "storage_full"
-        } else if unfinished > 0 || last.is_none() {
-            "indexing"
-        } else if failed > 0 || truncated > 0 {
-            "partial"
-        } else {
-            "ready"
-        }
-        .into(),
+        sync_state,
+        state: state.into(),
+        header_only: header_only as u64,
         updated_at: now(),
-        indexed: indexed as u64,
-        pending: expected.saturating_sub(indexed + failed).max(0) as u64,
+        indexed: (indexed - header_only) as u64,
+        pending,
         truncated: truncated as u64,
         failed: failed as u64,
         last_synced_at: last,

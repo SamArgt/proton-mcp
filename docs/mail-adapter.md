@@ -28,7 +28,7 @@ Prefer the plain-text part of a multipart alternative. For HTML-only mail, extra
 
 MCP uses the standard `imap-proto` parser. Some Bridge versions return an empty disposition parameter list such as `("inline" ())` or [Go-style escapes](https://github.com/ProtonMail/gluon/blob/7e800978ab4a/imap/params.go#L88-L101) in metadata. The [IMAP grammar](https://www.rfc-editor.org/rfc/rfc3501.html#section-9) requires `NIL` or one or more parameter pairs. A backslash in a quoted string can escape only a double quote or another backslash.
 
-When a response cannot be parsed or lacks a usable structure, extraction fails. MCP does not guess which parts are safe to index. See [diagnosing failed entries](search-index.md#diagnosing-failed-entries) for warning codes and retry behavior.
+On a header response parsing failure or missing structure, the indexer drops the session. Within the original deadline it opens a fresh verified session, uses `EXAMINE` to recheck UIDVALIDITY and requests the same UID with only `BODY.PEEK[HEADER]` capped at 64 KiB. It indexes decoded subject, sender and recipients if available. No MIME part is inferred. A generation change stops the pass. Ordinary reads and attachment tools still require a usable structure. See [diagnosing failed entries](search-index.md#diagnosing-failed-entries) for warning codes and retry behavior.
 
 ## Resource limits
 

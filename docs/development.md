@@ -139,9 +139,9 @@ Test initialization, rollback, restart after interruption and rejection of unexp
 
 ## Index schema
 
-The encrypted search cache uses an embedded [base schema](../src/index/schema.sql) and a version 4 attachment column added by the schema module. The [schema module](../src/index/schema.rs) validates supported versions, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.
+The encrypted search cache uses an embedded [base schema](../src/index/schema.sql) and the attachment and [header recovery](../src/index/coverage.sql) additions applied by the schema module. The [schema module](../src/index/schema.rs) validates supported versions, all application schema definitions and the account binding before reusing a database. New schema, account binding and `PRAGMA user_version` commit together. Initialization uses the existing writer lock, operation deadline and database-size budget.
 
-Keep the version 3 base schema stable for in-place upgrades to version 4. Explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
+Keep the version 3 base schema stable for in-place upgrades to version 5. Explicitly rebuild incompatible disposable indexes. Keep the [schema reference](index-schema.md) synchronized. Schema identity belongs in source control, not `config.toml`. The separate `index.rebuild_generation` setting is an operator request to discard derived data once at startup, not a schema selector. Preserve Bridge state, keys and send receipts.
 
 Use encrypted synthetic databases to verify initialization and rollback, repeated opens, retained messages/FTS results/checkpoints, and rejection of altered definitions, unsupported versions, wrong accounts and wrong keys. Run the required Rust checks and `python3 deploy/check.py`. [Schema and recovery behavior](search-index.md#schema-and-rebuilds)
 

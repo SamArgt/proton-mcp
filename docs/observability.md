@@ -81,7 +81,7 @@ Every metric starts with `proton_mcp_`. Counter suffixes are `_total`. Histogram
 | `status{component="service"}` | `serving`, MCP `waiting_for_mailbox` and `mailbox_ready` (last completed [readiness check](mcp-server.md#service-health-and-worker-supervision)), booleans. |
 | `status{component="events"}` | Cached subscription, monitored folder and pending delivery counts under `subscriptions`, `folders` and `pending`. |
 | `events_total` for [MCP Events](mcp-events.md) | `mail_scan` failures, `mail_received` queued, `event_store` errors or full queue, expired subscriptions, failed callback verification and `webhook_delivery` outcomes `accepted`, `retry`, `gone` or `failed`. Acceptance confirms HTTP receipt only. |
-| `status{component="index"}` | Message counts `indexed`, `pending`, `failed`, `truncated`; `database_bytes`, `database_limit_bytes`; boolean `storage_full`; Unix-second update, last-sync and last-successful-cycle timestamps. |
+| `status{component="index"}` | Boolean `synchronized` for completed scans even with partial coverage, and message counts `indexed`, `header_only`, `pending`, `failed`, `truncated`; `database_bytes`, `database_limit_bytes`; boolean `storage_full`; Unix-second update, last-sync and last-successful-cycle timestamps. |
 | `status{component="index_state"}` | One-hot `indexing`, `ready`, `partial`, `degraded`, `storage_full`. |
 | `status{component="helper"}` | Boolean `reachable`, Unix-second `observed_timestamp_seconds`. |
 | `status{component="bridge_account" / "bridge_sync" / "bridge_provision"}` | One-hot sanitized helper states; sync also has `updated_timestamp_seconds`. Gate these on helper reachability/freshness; values retain the last successful observation. |

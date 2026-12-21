@@ -12,9 +12,11 @@ function status(state, updated = Math.floor(Date.now() / 1000)) {
     root + "/index.json",
     JSON.stringify({
       state,
+      sync_state: state === "indexing" ? "indexing" : "synchronized",
       updated_at: updated,
       indexed: 3,
-      pending: 2,
+      pending: state === "indexing" ? 2 : 0,
+      header_only: state === "partial" ? 1 : 0,
       truncated: 0,
       failed: 0,
       storage: { database_bytes: 10, max_database_bytes: 100, full: false },
@@ -137,7 +139,14 @@ try {
   status("ready");
   await page.reload();
   await see("account", "Signed out");
-  await see("index-status", "Ready");
+  await see("index-status", "Synchronized");
+  await see("index-coverage", "100% full-text coverage");
+  status("partial");
+  await page.reload();
+  await see("index-status", "Synchronized");
+  await see("index-coverage", "75% full-text coverage");
+  await see("index-coverage", "1 headers only");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
   console.log(
     "Passed dashboard login, challenges, token, logout, mobile and recovery",

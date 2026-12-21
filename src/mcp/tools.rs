@@ -245,7 +245,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
         MailTool::Search,
         "mail_search",
         Capability::Read,
-        "Search one indexed folder by folder_role or folder_ref (default Inbox). Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. Disclose incomplete coverage. Try filters without query for failed text extraction. Live filters combine with AND. Sender matches a case-insensitive substring of the displayed address. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 10 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
+        "Search one indexed folder by folder_role or folder_ref (default Inbox). Without query, sort by received_desc (IMAP internal date). A query searches words (AND) and quoted phrases, sorted by relevance unless received_desc is requested. For exhaustive or negative answers, check index freshness and disclose gaps including header_only (body unavailable). Retry relevant filters without query. No general warning needed for a verified individual match. Live filters combine with AND. Sender matches a case-insensitive substring of the displayed address. Recipient matches To or Cc. Dates are YYYY-MM-DD (since inclusive, before exclusive). Pages default to 10 messages with limits from 1 to 50. Repeat folder, query, sort and filters with each cursor. An empty page may still have a continuation. Does not mark messages read.",
         true,
         false,
     ),
@@ -361,6 +361,7 @@ mod tests {
             unread: false,
             starred: false,
             has_attachments: None,
+            header_only: false,
         };
         let result = super::super::result(Ok(hit));
         let expected = json!({"message_ref":"synthetic","unread":false,"starred":false,"has_attachments":null});

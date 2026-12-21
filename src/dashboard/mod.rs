@@ -342,6 +342,7 @@ async fn index_status(
         || now.saturating_sub(status.updated_at as u64) > state.settings.index_stale_seconds
     {
         status.state = "stale".into();
+        status.sync_state = proton_mcp::index::SyncState::Stale;
     }
     Ok(Json(status))
 }

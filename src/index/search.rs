@@ -92,27 +92,27 @@ impl Index {
             .await
     }
 
-    pub(crate) async fn attachment_hints(
+    pub(crate) async fn search_hints(
         &self,
         search: &Search,
         uids: Vec<u32>,
-    ) -> Result<Vec<Option<bool>>, MailError> {
+    ) -> Result<Vec<(Option<bool>, bool)>, MailError> {
         let folder = search.folder.clone();
         let generation = search.generation;
         self.run(move |db, _| {
             let mut q = db
                 .prepare(
-                    "SELECT has_attachments FROM documents
+                    "SELECT has_attachments,header_only FROM documents
                  WHERE folder=? AND generation=? AND uid=? AND failed=0",
                 )
                 .map_err(sql_error)?;
             uids.into_iter()
                 .map(|uid| {
                     q.query_row(params![folder, generation, uid], |row| {
-                        row.get::<_, Option<bool>>(0)
+                        Ok((row.get(0)?, row.get(1)?))
                     })
                     .optional()
-                    .map(Option::flatten)
+                    .map(Option::unwrap_or_default)
                     .map_err(sql_error)
                 })
                 .collect()
@@ -255,13 +255,14 @@ impl Search {
                 |r| r.get(0),
             )
             .map_err(sql_error)?;
-        let known = coverage.indexed + coverage.failed;
+        let known = coverage.indexed + coverage.header_only + coverage.failed;
         coverage.pending = coverage
             .pending
             .max(u64::from(exists).saturating_sub(known));
         if !coverage.storage.full
             && (upper_uid > indexed_upper || known != u64::from(exists) || coverage.pending > 0)
         {
+            coverage.sync_state = SyncState::Indexing;
             coverage.state = "indexing".into();
         }
         let stored = serde_json::to_string(&Stored {
@@ -331,6 +332,7 @@ impl Search {
         } = serde_json::from_str(&raw).map_err(unavailable)?;
         if full {
             coverage.storage.full = true;
+            coverage.sync_state = SyncState::StorageFull;
             coverage.state = "storage_full".into();
         }
         let filter_headers = self.sender.is_some() || self.subject.is_some();
@@ -360,7 +362,7 @@ impl Search {
                 // Keep the covering index for ordinary browsing. Read only the
                 // extra columns needed to preselect a bounded filtered window.
                 let extra = if filter_headers {
-                    ",failed,truncated,sender,subject"
+                    ",failed OR header_only,truncated,sender,subject"
                 } else {
                     ""
                 };
@@ -413,7 +415,7 @@ impl Search {
             let mut headers = db
                 .prepare(
                     "SELECT sender,subject FROM documents
-                 WHERE folder=? AND generation=? AND uid=? AND failed=0 AND truncated=0",
+                 WHERE folder=? AND generation=? AND uid=? AND failed=0 AND header_only=0 AND truncated=0",
                 )
                 .map_err(sql_error)?;
             for item in &mut items {

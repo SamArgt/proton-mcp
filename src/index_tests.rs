@@ -508,6 +508,14 @@ async fn status_writes_are_throttled_but_failure_and_recovery_are_immediate() {
     let status: IndexStatus =
         serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
     assert_eq!(status.state, "indexing");
+    index
+        .finish_range("INBOX".into(), 1, 1, 1, vec![1])
+        .await
+        .unwrap();
+    index.publish_cycle_status(false).await.unwrap();
+    let status: IndexStatus =
+        serde_json::from_slice(&std::fs::read(&config.status_file).unwrap()).unwrap();
+    assert_eq!(status.sync_state, SyncState::Synchronized);
 }
 
 #[tokio::test]
@@ -950,4 +958,83 @@ async fn coverage_counts_follow_retries_removal_and_generation_changes() {
     assert_eq!(counts().await.unwrap(), (2, 1, 1));
     index.prepare_folder("Sent".into(), 2, 0, 0).await.unwrap();
     assert_eq!(counts().await.unwrap(), (1, 0, 0));
+}
+
+#[tokio::test]
+async fn incomplete_extraction_backoff_survives_restart_and_resets_on_upgrade_or_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = configuration(dir.path());
+    config.bridge_version = Some("v1.0.0".into());
+    let mut index = Index::open(config.clone(), "owner".into()).await.unwrap();
+    index.prepare_folder("INBOX".into(), 1, 1, 1).await.unwrap();
+    let known = |index: Arc<Index>| async move {
+        !index
+            .known("INBOX".into(), 1, 1, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    };
+    let age = |index: Arc<Index>, seconds: i64| async move {
+        index
+            .run(move |db, _| {
+                db.execute("UPDATE documents SET failed_at=?", [now() - seconds])
+                    .map_err(sql_error)?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+    };
+    for (step, delay) in [300, 1800, 7200, 86400, 86400].into_iter().enumerate() {
+        let header = (step == 0).then(|| crate::mail::Envelope {
+            subject: Some("Recovery".into()),
+            ..Default::default()
+        });
+        index
+            .incomplete("INBOX".into(), 1, 1, None, header)
+            .await
+            .unwrap();
+        drop(index);
+        index = Index::open(config.clone(), "owner".into()).await.unwrap();
+        age(index.clone(), delay - 30).await;
+        assert!(known(index.clone()).await);
+        age(index.clone(), delay + 1).await;
+        assert!(!known(index.clone()).await);
+    }
+    let search = Search::test("INBOX", 1, "filter", "Recovery");
+    let id = index.snapshot(&search).await.unwrap();
+    let page = index.page(&search, id, None, 10).await.unwrap();
+    assert_eq!(
+        (
+            page.items.len(),
+            page.coverage.header_only,
+            page.coverage.failed
+        ),
+        (1, 1, 0)
+    );
+    age(index.clone(), 0).await;
+    assert!(known(index.clone()).await);
+    drop(index);
+    config.bridge_version = Some("v1.1.0".into());
+    let index = Index::open(config, "owner".into()).await.unwrap();
+    assert!(!known(index.clone()).await);
+    index.failed("INBOX".into(), 1, 1, None).await.unwrap();
+    assert!(known(index.clone()).await);
+    age(index.clone(), 301).await;
+    assert!(!known(index.clone()).await);
+    index.failed("INBOX".into(), 1, 1, None).await.unwrap();
+    index
+        .put("INBOX".into(), 1, document(1, "Recovered"))
+        .await
+        .unwrap();
+    let counts = index
+        .run(|db, c| coverage(db, c, None, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        (counts.indexed, counts.header_only, counts.failed),
+        (1, 0, 0)
+    );
+    index.failed("INBOX".into(), 1, 1, None).await.unwrap();
+    age(index.clone(), 301).await;
+    assert!(!known(index).await);
 }

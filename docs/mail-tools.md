@@ -31,7 +31,7 @@ A search combines supplied filters with AND. `sender` and `subject` match case-i
 
 Every search uses an encrypted index snapshot. The server checks successive batches against live Bridge filters to fill the page. A [bounded scan](search-index.md#search-and-pagination) can return a short or empty page with a `next_cursor`. Continue until the cursor disappears or you have enough matches. A fresh search is needed to pick up new arrivals or completed backfill. Cursors expire after five minutes, at restart, or earlier when new searches evict the oldest snapshot.
 
-Check `index.state`, `last_synced_at` and `pending` before relying on completeness. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
+For a verified individual match, report limitations only when relevant to the answer. For exhaustive requests, totals, reconciliation and negative answers, check `index.sync_state`, `last_synced_at`, `pending`, `failed`, `header_only` and `truncated`. Explain relevant gaps. A synchronized scan can have partial coverage. Retry suitable sender, subject or date filters without `query` to find candidates via live headers. Coverage describes the folder at the start of the search, including messages whose text extraction failed. Those messages remain eligible for browsing without a query. `index_unavailable` can mean the worker has not prepared that folder yet.
 
 Unknown argument fields are rejected. Sender, recipient and subject filters must contain 1 through 1,024 UTF-8 bytes without NUL, carriage return or newline. If both dates are present, `since` must precede `before`. The envelope lists available To and Cc addresses in `recipients` when present.
 
@@ -43,7 +43,7 @@ Supply `query` to search decoded subject, sender, recipients and body text. Word
 {"query":"annual insurance", "since":"2026-01-01", "limit":20}
 ```
 
-Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The excerpt shows a matching body passage or the opening body text for header-only matches. Pending, failed or truncated text can hide matches. The 10,000-result cap applies to text matches before structured filtering, so narrow the text query itself after `search_too_broad`. Browsing without a text query uses an ordered index scan and has no such result cap. [Coverage, storage and pagination](search-index.md#search-and-pagination)
+Text matches can include up to 512 UTF-8 bytes of plain text in `snippet`. The excerpt shows a matching body passage or the opening body text for header-only matches. A recovered result carries `header_only: true` and no body snippet. Its indexed headers can match a query. Pending, failed, header-only or truncated text can hide body matches. The 10,000-result cap applies to text matches before structured filtering, so narrow the text query itself after `search_too_broad`. Browsing without a text query uses an ordered index scan and has no such result cap. [Coverage, storage and pagination](search-index.md#search-and-pagination)
 
 ## Example lookup
 
@@ -59,8 +59,8 @@ A synthetic response is shown below. The strings beginning with `example-` stand
 {
   "sort": "received_desc",
   "index": {
-    "state": "ready", "updated_at": 1796031000, "last_synced_at": 1796030990,
-    "indexed": 42, "pending": 0, "failed": 0, "truncated": 0,
+    "state": "ready", "sync_state": "synchronized", "updated_at": 1796031000, "last_synced_at": 1796030990,
+    "indexed": 42, "header_only": 0, "pending": 0, "failed": 0, "truncated": 0,
     "storage": {"database_bytes": 262144, "max_database_bytes": 1073741824, "full": false}
   },
   "messages": [

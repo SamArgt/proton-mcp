@@ -22,6 +22,7 @@ struct State {
     commands: Mutex<Vec<String>>,
     inbox_only: AtomicBool,
     generation: AtomicU32,
+    rotate_after_structure: AtomicBool,
     next_uid: AtomicU32,
     vanish: AtomicU32,
     vanish_on_fetch: AtomicU32,
@@ -99,6 +100,7 @@ impl Fixture {
             commands: Mutex::new(Vec::new()),
             inbox_only: AtomicBool::new(false),
             generation: AtomicU32::new(7),
+            rotate_after_structure: AtomicBool::new(false),
             next_uid: AtomicU32::new(43),
             vanish: AtomicU32::new(0),
             vanish_on_fetch: AtomicU32::new(0),
@@ -335,6 +337,9 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: Arc<State>) -> i
                         .map(|a| a.structure.as_str())
                         .unwrap_or(STRUCTURE);
                     output.push_str(&format!(" BODYSTRUCTURE {structure}"));
+                    if state.rotate_after_structure.swap(false, Ordering::SeqCst) {
+                        state.generation.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
                 if query.contains("FLAGS") {
                     output.push_str(if uid > state.unread_through.load(Ordering::SeqCst) {
@@ -1817,4 +1822,81 @@ async fn priority_refresh_indexes_new_arrivals_before_the_next_poll() {
     wait_for_uid(2).await;
     shutdown.cancel();
     worker.await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_structure_recovers_only_headers_in_a_new_read_only_session() {
+    let fixture = Fixture::new().await;
+    fixture.state.inbox_only.store(true, Ordering::SeqCst);
+    fixture.set_boundary(7, 5);
+    *fixture.state.attachment.lock().unwrap() = Some(TestAttachment {
+        structure: r#"(("text" "plain" NIL NIL NIL "7BIT" 8 1)("image" "png" NIL NIL NIL "base64" 8 NIL ("inline" ()) NIL NIL) "mixed")"#.into(),
+        headers: String::new(), body: String::new(),
+    });
+    let adapter = &fixture.adapter;
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    let commands = fixture.commands();
+    let mut retries = 0;
+    for (i, cmd) in commands.iter().enumerate() {
+        if cmd.contains("BODYSTRUCTURE") {
+            assert_eq!(commands[i + 1], "STARTTLS");
+            assert!(commands[i + 3].starts_with("EXAMINE "));
+            assert!(commands[i + 4].contains("(UID BODY.PEEK[HEADER]<0."));
+            retries += 1;
+        }
+    }
+    assert_eq!(retries, 4);
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.contains("BODY.PEEK[1") || c.starts_with("SELECT"))
+    );
+    for (query, expected) in [("facture", 4), ("robot", 4), ("person", 4), ("bonjour", 0)] {
+        let page = adapter
+            .search(SearchInput {
+                query: Some(query.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), expected);
+        assert!(
+            page.messages
+                .iter()
+                .all(|m| m.header_only && m.has_attachments.is_none() && m.snippet.is_none())
+        );
+        assert_eq!(page.index.state, "partial");
+        assert_eq!(page.index.sync_state, crate::index::SyncState::Synchronized);
+        assert_eq!(
+            (
+                page.index.header_only,
+                page.index.indexed,
+                page.index.failed,
+                page.index.pending
+            ),
+            (4, 0, 0, 0)
+        );
+    }
+    adapter.index_cycle(&adapter.index).await.unwrap();
+    assert_eq!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|c| c.contains("BODYSTRUCTURE"))
+            .count(),
+        4
+    );
+
+    // A new arrival triggers another broken structure, but UIDVALIDITY changes
+    // before the fallback connection. Never index a header from that generation.
+    fixture.set_boundary(7, 6);
+    fixture
+        .state
+        .rotate_after_structure
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        adapter.index_cycle(&adapter.index).await,
+        Err(MailError::StaleReference)
+    );
+    assert!(fixture.commands().last().unwrap().starts_with("EXAMINE "));
 }
