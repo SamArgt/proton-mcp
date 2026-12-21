@@ -187,6 +187,16 @@ pub(crate) fn address(value: &str) -> bool {
         })
 }
 impl DraftContent {
+    // Bridge may translate LF into CRLF during APPEND. Keep send digests and raw
+    // draft revisions byte-exact and preserve lone CR and trailing newlines.
+    pub(super) fn same_draft(&self, other: &Self) -> bool {
+        self.to == other.to
+            && self.cc == other.cc
+            && self.bcc == other.bcc
+            && self.subject == other.subject
+            && self.body.replace("\r\n", "\n") == other.body.replace("\r\n", "\n")
+    }
+
     pub(crate) fn validate(&self, limits: &WriteConfig, sending: bool) -> Result<(), MailError> {
         let count = self.to.len() + self.cc.len() + self.bcc.len();
         if count > limits.recipients

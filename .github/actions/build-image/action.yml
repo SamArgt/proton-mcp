@@ -11,7 +11,7 @@ inputs:
     description: Optional GHCR cache reference for tagged MCP releases
     default: ''
   version:
-    description: Image release version, independent of the application version
+    description: Stack version reported by the MCP server and image labels
     default: dev
 outputs:
   image-id:
@@ -58,6 +58,7 @@ runs:
         context: ${{ steps.context.outputs.path }}
         target: ${{ steps.context.outputs.target }}
         platforms: linux/amd64
+        build-args: ${{ inputs.component == 'proton-mcp' && format('PROTON_MCP_VERSION={0}', inputs.version) || '' }}
         load: true
         tags: ${{ inputs.component }}:ci
         labels: |

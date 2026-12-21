@@ -17,13 +17,25 @@ for (let connection = 0; connection < 2; connection++) {
       client.callTool({ name, arguments: args });
     const [folders, search] = await Promise.all([
       call("mail_list_folders"),
-      call("mail_search", { subject: "SDK fixture" }),
+      call("mail_search", {
+        folder_role: "inbox",
+        subject: "SDK fixture",
+        sender: "ROBOT@",
+      }),
     ]);
     assert(folders.structuredContent.folders.some((f) => f.name === "INBOX"));
-    const { message_ref } = search.structuredContent.messages[0];
+    const hit = search.structuredContent.messages[0];
+    assert.equal(hit.has_attachments, true);
+    assert.equal(typeof hit.unread, "boolean");
+    assert.equal(typeof hit.starred, "boolean");
+    assert.deepEqual(JSON.parse(search.content[0].text), search.structuredContent);
+    const { message_ref } = hit;
     const parts = await call("mail_list_attachments", { message_ref });
     const { part_ref } = parts.structuredContent.attachments[0];
-    const file = await call("mail_get_attachment", { part_ref });
+    const file = await call("mail_get_attachment", { part_ref, link_only: true });
+    assert(file.content.some((item) => item.type === "resource_link"));
+    assert(!file.content.some((item) => item.type === "resource"));
+    assert(JSON.stringify(file).length < 8192);
     const resource = await client.readResource({
       uri: file.structuredContent.uri,
     });

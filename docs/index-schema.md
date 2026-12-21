@@ -1,6 +1,6 @@
 # Index database schema
 
-This page describes the encrypted search cache at schema version **3**. The authoritative definition is the embedded [schema.sql](../src/index/schema.sql), initialized and validated by the [schema module](../src/index/schema.rs). See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
+This page describes the encrypted search cache at schema version **4**. The [schema module](../src/index/schema.rs) applies the attachment column to the embedded [base schema](../src/index/schema.sql) and validates the resulting definitions. See [Full-text search index](search-index.md) for database locations, access, synchronization and rebuild commands.
 
 ## Conventions and relationships
 
@@ -57,6 +57,7 @@ The two UID boundaries let newly arrived messages be indexed without restarting 
 | `body` | `TEXT NOT NULL` | Bounded decoded body text, including readable text extracted from HTML. |
 | `truncated` | `INTEGER NOT NULL` | `1` when extraction was partial or a fetch/output limit was reached; otherwise `0`. |
 | `failed` | `INTEGER NOT NULL` | `1` when the last extraction attempt failed; such rows are excluded from text matches but can still be browsed. |
+| `has_attachments` | `INTEGER`, nullable | Whether any MIME leaf qualifies for attachment listing. Unknown for entries indexed before version 4 or without a successful extraction. |
 | `failed_at` | `INTEGER`, nullable | Most recent failed attempt time, used for retry cooldown; cleared to `NULL` after successful extraction. |
 
 A newly failed occurrence gets empty searchable fields. If a previously stored occurrence fails on a later attempt, its text may remain stored, but `failed = 1` excludes it from text searches. A successful upsert replaces the text and resets failure state while retaining the original row ID and date. Attachment bytes, raw MIME messages, message flags and encryption keys are not stored in this table. Read/unread and other structured search filters are checked live against Bridge.
@@ -94,19 +95,19 @@ FTS5 owns its shadow tables (`documents_fts_data`, `documents_fts_idx`, `documen
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Internal snapshot identifier. SQLite tracks the sequence in its engine-owned `sqlite_sequence` table. |
 | `folder` | `TEXT NOT NULL` | Folder searched. |
 | `generation` | `INTEGER NOT NULL` | UIDVALIDITY captured for the snapshot. |
-| `filter` | `TEXT NOT NULL` | Base64-encoded SHA-256 digest binding the optional text query, effective sort and normalized structured filters. |
+| `filter` | `TEXT NOT NULL` | Base64-encoded SHA-256 digest binding the folder, optional text query, effective sort and structured filters. |
 | `expires` | `INTEGER NOT NULL` | Absolute expiry time, five minutes after snapshot creation. |
 | `candidates` | `TEXT NOT NULL` | JSON containing snapshot coverage and either the ordered full-text UIDs or the original maximum UID and document ID for browsing. |
 
 Internal limits cap each UID list at 10,000 results and concurrent stored snapshots at 32. A new search removes expired snapshots and evicts the oldest remaining snapshot at capacity. Consuming the final page also deletes its snapshot. All sessions are deleted on index open.
 
-The signed client cursor contains the snapshot ID, offset or date/UID position, folder, generation and filter digest, plus a random identifier for the running index instance. That instance identifier exists only in memory and is renewed on each open. An old cursor therefore expires after restart, rebuild or backup restore, even when the new database reuses a snapshot ID. It is not a schema column or a persistent secret.
+The signed client cursor contains the snapshot ID, offset or date/UID position, generation and a random identifier for the running index instance. Its signature also covers the digest computed from the repeated search arguments. That instance identifier exists only in memory and is renewed on each open. An old cursor therefore expires after restart, rebuild or backup restore, even when the new database reuses a snapshot ID. It is not a schema column or a persistent secret.
 
 ## Schema version
 
-`PRAGMA user_version` is SQLite database-header metadata, not an application table. Initialization creates the schema, sets version **3** and inserts the account binding in the same transaction. An empty version-zero database can be initialized; every nonempty database must match the current version and schema definitions exactly.
+`PRAGMA user_version` is SQLite database-header metadata, not an application table. Initialization creates the schema, sets version **4** and inserts the account binding in the same transaction. An empty version-zero database can be initialized; every nonempty database must match the exact schema and account binding for version 3 or 4.
 
-No schema conversion or error-triggered cache deletion occurs. An explicit increase of `index.rebuild_generation` requests a reset before schema validation. Its applied value is stored outside SQLite in `search.db.generation`, not in an application table or `user_version`. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
+Version 3 upgrades in one transaction by adding a nullable attachment indicator and advancing the version. Existing rows keep their text, IDs and checkpoints. No historical messages are fetched for this upgrade. A version 3 binary cannot open the upgraded cache. An explicit increase of `index.rebuild_generation` requests a reset before schema validation. Its applied value is stored outside SQLite in `search.db.generation`, not in an application table or `user_version`. Development changes update the current schema directly, with an explicit rebuild for incompatible disposable caches. Normal restarts preserve content and checkpoints while expiring search snapshots.
 
 For operations, follow [schema behavior](search-index.md#schema-and-rebuilds) and [recovery/rebuild](search-index.md#recovery). For schema changes, follow [development guidance](development.md#index-schema).
 

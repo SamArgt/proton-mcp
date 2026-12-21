@@ -5,8 +5,10 @@ description: Search Proton Mail, read messages and attachments, or retrieve orig
 
 Use the connected `mail_list_folders`, `mail_search`, `mail_read` and
 `mail_list_attachments`, `mail_read_attachment` and `mail_get_attachment` tools. Search with the user's filters, starting in
-Inbox unless another folder is requested. List folders to obtain a folder
-reference when needed. For the latest mail, omit `query` and use structured
+Inbox unless another folder is requested. Use `folder_role` for inbox, drafts, sent,
+archive, trash, spam, all or starred. For custom folders and labels, list
+folders and use a `folder_ref` instead. The sender filter matches a substring
+of the returned address, ignoring case. Use `query` for broader text searches. For the latest mail, omit `query` and use structured
 filters. Results default to `received_desc` by received time. Use `query`
 to search decoded subject, sender, recipients and body text. It defaults
 to `relevance`. Set `sort: "received_desc"` with a query when recency matters.
@@ -22,8 +24,15 @@ After `search_too_broad`, narrow the text query itself.
 All searches depend on the encrypted index. If `index_unavailable` is returned,
 explain that the index is unavailable and retry after it becomes ready.
 Check `index.state`, `last_synced_at` and pending, failed and truncated counts.
-Flag incomplete or stale results. A failed text extraction can still appear
-when browsing by date. Fresh arrivals and new backfill require a new search.
+Disclose incomplete or stale coverage even when there are no matches.
+If extraction failed, retry without `query` using relevant dates, sender or
+subject. This can recover candidates from live headers. It cannot establish
+that all message bodies were searched. Start a fresh search after backfill.
+After a write, use its returned reference for immediate verification.
+
+Use the default `unread`, `starred` and `has_attachments` fields for triage.
+A null attachment hint means unknown. Check with `mail_list_attachments`
+when the answer matters.
 
 Use attachment metadata for filename questions. Read message text only when
 it is useful for the request. Pass opaque references back unchanged. After
@@ -35,7 +44,9 @@ and call `mail_read_attachment`. Text and PDF previews may be truncated;
 `needs_ocr` means the PDF has no extracted text layer. OCR is not provided,
 and a nonempty text layer may still omit scanned pages. Unsupported formats
 can be retrieved with `mail_get_attachment`, which returns a complete original
-file as an embedded binary resource plus its decoded size and SHA-256. The
+file as an embedded binary resource plus its decoded size and SHA-256.
+Prefer `link_only: true` for size and hash checks or when the client can
+save a resource separately without passing the bytes to the model. The
 same bytes are available through `resources/read` using the returned
 `proton-mail://attachment/…` link when the client supports resources. These
 are authenticated MCP URIs, not browser download URLs. Do not invent a URL

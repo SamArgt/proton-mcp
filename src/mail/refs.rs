@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use super::MailError;
+use crate::index::Position;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -22,14 +23,14 @@ pub(super) enum Reference {
         uid: u32,
         path: String,
     },
-    IndexCursor {
-        folder: String,
-        generation: u32,
-        filter: String,
-        nonce: String,
-        session: i64,
-        position: crate::index::Position,
-    },
+}
+
+#[derive(Debug)]
+pub(super) struct Cursor {
+    pub generation: u32,
+    pub nonce: [u8; 32],
+    pub session: i64,
+    pub position: Position,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +47,7 @@ const COMPACT: u8 = 2;
 const FOLDER: u8 = 1;
 const MESSAGE: u8 = 2;
 const PART: u8 = 3;
+const CURSOR: u8 = 4;
 
 impl Reference {
     fn compact(&self) -> Option<Vec<u8>> {
@@ -53,7 +55,6 @@ impl Reference {
             Self::Folder { folder } => (FOLDER, folder),
             Self::Message { folder, .. } => (MESSAGE, folder),
             Self::Part { folder, .. } => (PART, folder),
-            Self::IndexCursor { .. } => return None,
         };
         let mut bytes = vec![COMPACT, kind];
         bytes.extend(u16::try_from(folder.len()).ok()?.to_be_bytes());
@@ -145,6 +146,75 @@ impl References {
         mac
     }
 
+    // The caller repeats the search. Authenticate its digest (including the
+    // folder) as associated data instead of echoing it in every cursor.
+    pub fn sign_cursor(&self, cursor: Cursor, digest: &[u8; 32]) -> String {
+        let mut body = vec![COMPACT, CURSOR];
+        body.extend(cursor.generation.to_be_bytes());
+        body.extend(cursor.nonce);
+        body.extend(cursor.session.to_be_bytes());
+        match cursor.position {
+            Position::Offset(offset) => body.extend((offset as u64).to_be_bytes()),
+            Position::Before(date, uid) => {
+                body.extend(date.to_be_bytes());
+                body.extend(uid.to_be_bytes());
+            }
+        }
+        let mut mac = self.mac(&body);
+        mac.update(digest);
+        body.extend(mac.finalize().into_bytes());
+        URL_SAFE_NO_PAD.encode(body)
+    }
+
+    pub fn verify_cursor(&self, input: &str, digest: &[u8; 32]) -> Result<Cursor, MailError> {
+        let invalid = MailError::InvalidReference;
+        if input.len() > self.max_bytes {
+            return Err(invalid);
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(input)
+            .map_err(|_| MailError::InvalidReference)?;
+        let (body, tag) = bytes
+            .split_last_chunk::<32>()
+            .ok_or(MailError::InvalidReference)?;
+        let mut mac = self.mac(body);
+        mac.update(digest);
+        mac.verify_slice(tag)
+            .map_err(|_| MailError::InvalidReference)?;
+        let [COMPACT, CURSOR, rest @ ..] = body else {
+            return Err(invalid);
+        };
+        let (generation, rest) = rest
+            .split_first_chunk()
+            .ok_or(MailError::InvalidReference)?;
+        let (nonce, rest) = rest
+            .split_first_chunk()
+            .ok_or(MailError::InvalidReference)?;
+        let (session, rest) = rest
+            .split_first_chunk()
+            .ok_or(MailError::InvalidReference)?;
+        let (value, rest) = rest
+            .split_first_chunk()
+            .ok_or(MailError::InvalidReference)?;
+        let position = if rest.is_empty() {
+            Position::Offset(
+                usize::try_from(u64::from_be_bytes(*value))
+                    .map_err(|_| MailError::InvalidReference)?,
+            )
+        } else {
+            Position::Before(
+                i64::from_be_bytes(*value),
+                u32::from_be_bytes(rest.try_into().map_err(|_| MailError::InvalidReference)?),
+            )
+        };
+        Ok(Cursor {
+            generation: u32::from_be_bytes(*generation),
+            nonce: *nonce,
+            session: i64::from_be_bytes(*session),
+            position,
+        })
+    }
+
     pub fn sign(&self, reference: Reference) -> String {
         let payload = reference.compact().unwrap_or_else(|| {
             serde_json::to_vec(&Payload {
@@ -177,7 +247,7 @@ impl References {
         if body.first() == Some(&COMPACT) {
             return Reference::from_compact(&body).ok_or(MailError::InvalidReference);
         }
-        // Existing references and all search cursors use the original JSON format.
+        // Existing references use the original JSON format.
         let payload: Payload =
             serde_json::from_slice(&body).map_err(|_| MailError::InvalidReference)?;
         if payload.version != 1 || payload.owner != self.owner {
@@ -326,35 +396,27 @@ mod tests {
     }
 
     #[test]
-    fn indexed_cursors_require_the_instance_nonce() {
+    fn cursors_bind_owner_search_and_position() {
         let refs = References::new("owner".into(), vec![7; 32]).unwrap();
-        let token = refs.sign(Reference::IndexCursor {
-            folder: "INBOX".into(),
-            generation: 1,
-            filter: "query".into(),
-            nonce: "instance".into(),
-            session: 1,
-            position: crate::index::Position::Offset(0),
-        });
-        let (body, _) = token.split_once('.').unwrap();
-        let mut payload: serde_json::Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
-        payload["reference"]
-            .as_object_mut()
-            .unwrap()
-            .remove("nonce");
-        let body = serde_json::to_vec(&payload).unwrap();
-        let mut mac = Hmac::<Sha256>::new_from_slice(&[7; 32]).unwrap();
-        mac.update(&body);
-        let malformed = format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(&body),
-            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
-        );
-        assert!(matches!(
-            refs.verify(&malformed),
-            Err(MailError::InvalidReference)
-        ));
+        let other = References::new("other".into(), vec![7; 32]).unwrap();
+        for position in [Position::Offset(100), Position::Before(-100, 42)] {
+            let token = refs.sign_cursor(
+                Cursor {
+                    generation: 7,
+                    nonce: [2; 32],
+                    session: 8,
+                    position,
+                },
+                &[1; 32],
+            );
+            assert!(token.len() <= 120);
+            assert!(refs.verify(&token).is_err());
+            assert!(other.verify_cursor(&token, &[1; 32]).is_err());
+            assert!(refs.verify_cursor(&token, &[2; 32]).is_err());
+            let cursor = refs.verify_cursor(&token, &[1; 32]).unwrap();
+            assert_eq!(cursor.nonce, [2; 32]);
+            assert_eq!(refs.sign_cursor(cursor, &[1; 32]), token);
+        }
     }
     #[test]
     fn references_bind_owner_type_folder_generation_and_uid() {

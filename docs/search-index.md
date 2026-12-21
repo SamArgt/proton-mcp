@@ -32,7 +32,7 @@ Indexing starts after the Bridge helper publishes the authoritative account iden
 
 SQLCipher encrypts SQLite FTS5 data with a randomly generated 32-byte key stored on a [separate volume](configuration.md#application-owned-settings). An account-binding record ties the cache to the configured mailbox owner and the published Proton account identity.
 
-Startup verifies the key, account and current schema. Without an explicit rebuild request, a nonempty database with a different schema is rejected. Error messages omit database content and search terms.
+Startup verifies the key, account and current schema. Without an explicit rebuild request, a nonempty database with an unsupported schema is rejected. Error messages omit database content and search terms.
 
 Both deployment platforms give only MCP access to the search database and its encryption key. The dashboard has read-only access to a separate sanitized progress snapshot. The tunnel receives only its own secrets. Temporary SQL data stays in memory; rollback journaling avoids an unbounded WAL. The configured database page budget bounds the main database; filesystem headroom is still required for journals, initialization and rebuilding.
 
@@ -109,6 +109,14 @@ Repeated `header_response` or `structure_missing` warnings can indicate [malform
 
 ### Reconciliation and status
 
+IMAP mutations queue affected folders for a priority refresh after the write
+lock releases. This also covers partial or uncertain mutations. Accepted SMTP
+submissions queue Sent. The worker coalesces requests for up to 64 distinct
+folders, checks between folders and wakes during its normal polling delay.
+Overflow, indirect views and delayed Bridge changes use regular reconciliation.
+Search remains eventually consistent. Use returned references for immediate
+verification and start a fresh search to see new matches.
+
 Local writes mark affected folders for reconciliation without dropping cached
 text, historical/arrival checkpoints or existing search snapshots. Before the
 mutation, a process-local revision invalidates the current worker pass; its
@@ -135,9 +143,13 @@ A successful empty search or absent `next_cursor` describes the indexed search s
 
 Every search covers one folder, defaulting to Inbox. MCP validates the folder generation, message existence and all structured filters against Bridge on each page. It returns authenticated message references and live headers. Missing dates sort last and ties use descending UID.
 
+For sender and subject filters, the server compares cached headers within each batch before submitting UIDs to Bridge. Failed, missing or truncated cache entries remain candidates for live verification. Empty batches advance the cursor without a UID search. For surviving candidates, Bridge checks existence, date, recipient and unread filters. MCP repeats the sender and subject checks against the live decoded headers before returning a hit. A text query still requires an indexed text match.
+
 Without `query`, `received_desc` orders messages by IMAP internal date. The snapshot captures the original maximum UID and the largest assigned document ID. A composite index lets each page resume below its last examined date and UID, without copying the folder into the session or scanning earlier pages.
 
 With `query`, ordinary words combine with AND and double quotes group a phrase. Unicode matching ignores case and diacritics. User text is quoted into a controlled FTS expression. The default `relevance` order uses FTS5 BM25 with weights 8 for subject, 2 each for sender and recipients, and 1 for body. Tied scores use `received_desc`. Clients can request `received_desc` directly. The snapshot retains at most 10,000 ordered UIDs before live filters. A larger match set produces `search_too_broad`. Narrow the text query itself. Only text searches provide snippets. MCP extracts them after live validation and header retrieval, using a matching body passage or the start of the body for a header match. Each snippet is capped at 512 UTF-8 bytes.
+
+Every result includes live unread and starred flags from the same IMAP fetch as its headers. The indexer records whether a MIME attachment exists during its bounded structure traversal. Search reads this indicator for the final page without fetching attachments. Failed extractions and older entries without an indicator return `has_attachments: null`.
 
 The result limit defaults to 10 and accepts 1 through 50. To fill a page, MCP checks up to eight batches of candidates in one Bridge session. Each batch contains up to 512 UIDs without `query` or 64 UIDs with `query`. This bounds each request to 4,096 or 512 candidate checks respectively, regardless of the requested result count. MCP stops when the page fills, the snapshot runs out or the batch budget is spent. The cursor resumes before the first matching candidate that did not fit. If a message disappears before its header arrives, MCP uses any remaining batches to fill the gap.
 
@@ -163,13 +175,13 @@ Increase `index.max_database_bytes` and recreate MCP, or free filesystem space a
 
 ## Schema and rebuilds
 
-The binary embeds one [current schema](../src/index/schema.sql), initialized and validated by [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **3**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
+The binary embeds the [base schema](../src/index/schema.sql) and applies the attachment column in [schema.rs](../src/index/schema.rs). SQLite's `PRAGMA user_version` identifies schema version **4**; the separate `account_binding` table stores the mailbox identity. These are implementation details, not operator settings.
 
 Fresh databases receive their schema, account binding and version in one transaction. An empty version-zero file left by interrupted initialization can retry. Initialization uses the unlocked SQLCipher connection under the exclusive writer lock and shares the internal operation deadline and configured database page budget. Failure rolls back the transaction and stops startup.
 
-Existing databases must match the current version, table/trigger definitions and account binding before any persistent settings or search sessions change. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
+Existing databases must match a supported version, its exact table/trigger definitions and account binding before any persistent settings or search sessions change. Version 3 upgrades in place without re-fetching existing mail. A rollback to a version 3 binary requires a compatible backup or an explicit rebuild of the search cache. Normal restarts reuse indexed content and folder checkpoints and expire indexed search cursors. Without an explicit rebuild request, a wrong key/account, unsupported schema or malformed database fails closed; the server never infers permission to delete or convert the cache from an error.
 
-During development, schema changes update the current definition directly. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
+Keep the version 3 base schema stable for in-place upgrades. Explicitly rebuild an incompatible disposable cache using the [recovery procedure](#recovery). Preserve Bridge state, persistent keys and send receipts. [Schema development](development.md#index-schema)
 
 ```mermaid
 flowchart LR

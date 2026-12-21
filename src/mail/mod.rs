@@ -189,6 +189,7 @@ pub enum MailError {
     ReceiptConflict,
     ReceiptUnavailable,
     InvalidArguments,
+    InvalidField(&'static str, &'static str),
     InvalidReference,
     StaleReference,
     MessageNotFound,
@@ -213,7 +214,7 @@ impl MailError {
             Self::RateLimited => "rate_limited",
             Self::ReceiptConflict => "idempotency_conflict",
             Self::ReceiptUnavailable => "receipt_unavailable",
-            Self::InvalidArguments => "invalid_arguments",
+            Self::InvalidArguments | Self::InvalidField(..) => "invalid_arguments",
             Self::InvalidReference => "invalid_reference",
             Self::StaleReference => "stale_reference",
             Self::MessageNotFound => "message_not_found",
@@ -247,6 +248,7 @@ impl std::fmt::Display for MailError {
             Self::ReceiptUnavailable => {
                 "Durable send receipts are unavailable. No new send was started."
             }
+            Self::InvalidField(_, message) => message,
             Self::InvalidArguments => "Input violates the mail tool contract.",
             Self::InvalidReference => "The reference is invalid for this mailbox owner or search.",
             Self::StaleReference => "The folder generation changed; repeat the search.",
@@ -284,6 +286,19 @@ pub enum SearchSort {
     Relevance,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderRole {
+    Inbox,
+    Drafts,
+    Sent,
+    Archive,
+    Trash,
+    Spam,
+    All,
+    Starred,
+}
+
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
@@ -291,12 +306,15 @@ pub struct SearchInput {
     pub sort: Option<SearchSort>,
     pub query: Option<String>,
     pub folder_ref: Option<String>,
+    /// Use instead of folder_ref. Omitting both selects Inbox.
+    pub folder_role: Option<FolderRole>,
     pub sender: Option<String>,
     pub recipient: Option<String>,
     pub subject: Option<String>,
     pub since: Option<String>,
     pub before: Option<String>,
     pub unread: Option<bool>,
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
@@ -351,7 +369,7 @@ pub struct Folders {
 #[derive(Debug, Serialize)]
 pub struct Folder {
     pub kind: &'static str,
-    pub role: Option<&'static str>,
+    pub role: Option<FolderRole>,
     pub folder_ref: String,
     pub name: String,
 }
@@ -371,6 +389,14 @@ pub struct SearchMessage {
     pub received_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    #[serde(flatten)]
+    pub details: Option<SearchDetails>,
+}
+#[derive(Debug, Serialize)]
+pub struct SearchDetails {
+    pub unread: bool,
+    pub starred: bool,
+    pub has_attachments: Option<bool>,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Envelope {

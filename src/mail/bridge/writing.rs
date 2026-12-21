@@ -38,17 +38,27 @@ impl Writes {
     }
 }
 
-/// Bridge's fixed English system names and namespace prefixes, not caller descriptions.
-pub(super) fn folder_kind(name: &str) -> (&'static str, Option<&'static str>) {
+/// Bridge's fixed English system names. Keep list and search resolution identical.
+pub(super) const SYSTEM_FOLDERS: &[(FolderRole, &str)] = &[
+    (FolderRole::Inbox, "INBOX"),
+    (FolderRole::Drafts, "Drafts"),
+    (FolderRole::Sent, "Sent"),
+    (FolderRole::Archive, "Archive"),
+    (FolderRole::Trash, "Trash"),
+    (FolderRole::Spam, "Spam"),
+    (FolderRole::All, "All Mail"),
+    (FolderRole::Starred, "Starred"),
+];
+
+pub(super) fn folder_kind(name: &str) -> (&'static str, Option<FolderRole>) {
+    if let Some(&(role, _)) = SYSTEM_FOLDERS.iter().find(|(_, wire)| *wire == name) {
+        let kind = match role {
+            FolderRole::All | FolderRole::Starred => "virtual",
+            _ => "folder",
+        };
+        return (kind, Some(role));
+    }
     match name {
-        "INBOX" => ("folder", Some("inbox")),
-        "Drafts" => ("folder", Some("drafts")),
-        "Sent" => ("folder", Some("sent")),
-        "Archive" => ("folder", Some("archive")),
-        "Trash" => ("folder", Some("trash")),
-        "Spam" => ("folder", Some("spam")),
-        "All Mail" => ("virtual", Some("all")),
-        "Starred" => ("virtual", Some("starred")),
         "All Drafts" | "All Sent" | "Scheduled" => ("virtual", None),
         n if n.starts_with("Labels/") => ("label", None),
         n if n.starts_with("Folders/") => ("folder", None),
@@ -125,7 +135,11 @@ impl MailAdapter {
         Ok(())
     }
     async fn invalidate(&self, folders: Vec<String>) -> Result<(), MailError> {
-        self.index.invalidate(folders).await
+        self.index.invalidate(folders.clone()).await?;
+        // Schedule before mutation so cancellation and partial writes also reconcile.
+        // The worker needs the read gate and cannot proceed until this write ends.
+        self.refresh.request(folders);
+        Ok(())
     }
     pub async fn set_read_state(&self, input: ReadStateInput) -> Result<WriteResult, MailError> {
         self.set_flag(
@@ -425,7 +439,7 @@ impl MailAdapter {
         });
         let mut result = WriteResult::applied(reference.clone());
         match self.draft_view(session, &reference).await {
-            Ok((view, _)) if view.content == *content && view.starred == starred => {
+            Ok((view, _)) if view.content.same_draft(content) && view.starred == starred => {
                 result.revision = Some(view.revision)
             }
             _ => result.outcome = "partial",
@@ -456,7 +470,7 @@ impl MailAdapter {
             }
             let original = view.content.clone();
             view.content.patch(input.patch);
-            if view.content == original {
+            if view.content.same_draft(&original) {
                 let mut r = WriteResult::applied(input.message_ref);
                 r.outcome = "unchanged";
                 r.revision = Some(view.revision);

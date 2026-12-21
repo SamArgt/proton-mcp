@@ -208,14 +208,19 @@ fn collapse_html_padding(text: &str) -> String {
 pub fn index_parts<'a>(
     structure: &'a BodyStructure<'a>,
     limits: &MailLimits,
-) -> Result<Vec<Part>, MailError> {
+) -> Result<(Vec<Part>, bool), MailError> {
+    #[derive(Default)]
+    struct Scan {
+        leaves: usize,
+        has_attachments: bool,
+    }
     fn select<'a>(
         node: &'a BodyStructure<'a>,
         path: Vec<u32>,
         attachment: bool,
         out: &mut Vec<Part>,
         limits: &MailLimits,
-        leaves: &mut usize,
+        scan: &mut Scan,
     ) -> Result<(), MailError> {
         if path.len() > limits.mime_depth || out.len() >= limits.mime_parts {
             return Err(MailError::Unavailable);
@@ -228,7 +233,7 @@ pub fn index_parts<'a>(
                     let mut p = path.clone();
                     p.push(i as u32 + 1);
                     let mut parts = Vec::new();
-                    select(body, p, attachment, &mut parts, limits, leaves)?;
+                    select(body, p, attachment, &mut parts, limits, scan)?;
                     options.push(parts);
                 }
                 if let Some(selected) = options
@@ -245,15 +250,16 @@ pub fn index_parts<'a>(
                 for (i, body) in bodies.iter().enumerate() {
                     let mut p = path.clone();
                     p.push(i as u32 + 1);
-                    select(body, p, attachment, out, limits, leaves)?;
+                    select(body, p, attachment, out, limits, scan)?;
                 }
             }
         } else {
-            *leaves += 1;
-            if *leaves > limits.mime_parts {
+            scan.leaves += 1;
+            if scan.leaves > limits.mime_parts {
                 return Err(MailError::Unavailable);
             }
             walk(node, path, attachment, out, limits)?;
+            scan.has_attachments |= out.last().is_some_and(|part| part.attachment);
         }
         if out.len() > limits.mime_parts {
             return Err(MailError::Unavailable);
@@ -261,9 +267,10 @@ pub fn index_parts<'a>(
         Ok(())
     }
     let mut out = Vec::new();
-    select(structure, Vec::new(), false, &mut out, limits, &mut 0)?;
+    let mut scan = Scan::default();
+    select(structure, Vec::new(), false, &mut out, limits, &mut scan)?;
     out.retain(|p| !p.attachment);
-    Ok(out)
+    Ok((out, scan.has_attachments))
 }
 
 #[cfg(test)]
@@ -286,7 +293,8 @@ mod indexing_tests {
         let AttributeValue::BodyStructure(structure) = &attributes[0] else {
             panic!("fixture structure")
         };
-        let parts = index_parts(structure, &MailLimits::default()).unwrap();
+        let (parts, has_attachments) = index_parts(structure, &MailLimits::default()).unwrap();
+        assert!(has_attachments);
         assert_eq!(
             parts.iter().map(Part::path_string).collect::<Vec<_>>(),
             ["1.1", "2"]

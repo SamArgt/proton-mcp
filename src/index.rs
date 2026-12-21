@@ -141,7 +141,7 @@ impl Drop for IndexLock {
 #[derive(Clone)]
 pub struct Index {
     pub config: IndexConfig,
-    cursor_nonce: String,
+    cursor_nonce: [u8; 32],
     db: Arc<Mutex<Connection>>,
     _lock: Arc<IndexLock>,
     queue: Arc<Semaphore>,
@@ -160,6 +160,7 @@ pub(crate) struct Document {
     pub recipients: String,
     pub body: String,
     pub truncated: bool,
+    pub has_attachments: bool,
 }
 fn unavailable<E>(_: E) -> MailError {
     MailError::IndexUnavailable
@@ -199,8 +200,8 @@ impl Index {
                 .and_then(|mut source| source.read_exact(&mut nonce))
                 .map_err(|_| "cannot generate index cursor nonce")?;
             let (db, lock) = open_database(&c, &owner)?;
-            let cursor_nonce = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-            Ok::<_, String>((db, lock, cursor_nonce))
+
+            Ok::<_, String>((db, lock, nonce))
         })
         .await
         .map_err(|_| "index initialization task failed")??;
@@ -226,8 +227,8 @@ impl Index {
     }
 
     /// Keep a restored or rebuilt database's reused session IDs from reviving old cursors.
-    pub(crate) fn cursor_nonce(&self) -> &str {
-        &self.cursor_nonce
+    pub(crate) fn cursor_nonce(&self) -> [u8; 32] {
+        self.cursor_nonce
     }
     async fn run<T: Send + 'static>(
         &self,
@@ -398,11 +399,12 @@ impl Index {
             // remain stable throughout this UID's lifetime, including on failure.
             db.execute(
                 "INSERT INTO documents(
-                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,failed
-                 ) VALUES(?,?,?,?,?,?,?,?,?,0)
+                     folder,generation,uid,received_at,subject,sender,recipients,body,truncated,failed,has_attachments
+                 ) VALUES(?,?,?,?,?,?,?,?,?,0,?)
                  ON CONFLICT(folder,generation,uid) DO UPDATE SET
                      subject=excluded.subject,sender=excluded.sender,
                      recipients=excluded.recipients,body=excluded.body,
+                     has_attachments=excluded.has_attachments,
                      truncated=excluded.truncated,failed=0,failed_at=NULL",
                 params![
                     folder,
@@ -413,7 +415,8 @@ impl Index {
                     document.sender,
                     document.recipients,
                     document.body,
-                    document.truncated
+                    document.truncated,
+                    document.has_attachments
                 ],
             )
             .map_err(sql_error)?;

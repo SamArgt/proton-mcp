@@ -17,6 +17,7 @@ fn document(uid: u32, body: &str) -> Document {
         recipients: "reader@example.invalid".into(),
         body: body.into(),
         truncated: false,
+        has_attachments: false,
     }
 }
 

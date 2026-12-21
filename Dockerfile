@@ -2,6 +2,7 @@ FROM rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019b
 
 FROM toolchain AS build
 ARG TARGETPLATFORM
+ARG PROTON_MCP_VERSION
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -30,6 +31,7 @@ COPY --from=planner /build/recipe.json ./
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+ARG PROTON_MCP_VERSION
 RUN cargo build --release --locked && install -D target/release/proton-mcp /out/proton-mcp
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime

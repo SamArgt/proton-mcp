@@ -1,21 +1,26 @@
 //! Initialize and validate the current encrypted search-cache schema.
 use rusqlite::Connection;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
+const ADD_ATTACHMENTS: &str = "ALTER TABLE documents ADD COLUMN has_attachments INTEGER";
 const SQL: &str = include_str!("schema.sql");
 const SCHEMA_ERROR: &str = "search index schema or account binding is invalid; restore matching state or rebuild the index";
 
 pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Result<(), String> {
-    if !validate(db, owner, existing)? {
+    let version = validate(db, owner, existing)?;
+    if version == VERSION {
         return Ok(());
     }
     let mut create = || -> rusqlite::Result<()> {
         let transaction = db.transaction()?;
-        transaction.execute_batch(SQL)?;
-        transaction.execute(
-            "INSERT INTO account_binding(singleton,owner) VALUES(1,?)",
-            [owner],
-        )?;
+        if version == 0 {
+            transaction.execute_batch(SQL)?;
+            transaction.execute(
+                "INSERT INTO account_binding(singleton,owner) VALUES(1,?)",
+                [owner],
+            )?;
+        }
+        transaction.execute_batch(ADD_ATTACHMENTS)?;
         transaction.pragma_update(None, "user_version", VERSION)?;
         transaction.commit()
     };
@@ -29,22 +34,27 @@ pub(super) fn initialize(db: &mut Connection, owner: &str, existing: bool) -> Re
 }
 
 /// Read-only preflight, also used before changing any persistent SQLite PRAGMA.
-pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<bool, String> {
+pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<i64, String> {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| SCHEMA_ERROR)?;
     let actual = schema_objects(db).map_err(|_| SCHEMA_ERROR)?;
     // An empty file left by interrupted initialization can safely retry.
     if version == 0 && actual.is_empty() {
-        return Ok(true);
+        return Ok(0);
     }
-    if !existing || version != VERSION {
+    if !existing || !matches!(version, 3 | VERSION) {
         return Err(SCHEMA_ERROR.into());
     }
 
     // Compare definitions, including constraints, FTS options and triggers.
     let expected = Connection::open_in_memory().map_err(|_| SCHEMA_ERROR)?;
     expected.execute_batch(SQL).map_err(|_| SCHEMA_ERROR)?;
+    if version == VERSION {
+        expected
+            .execute_batch(ADD_ATTACHMENTS)
+            .map_err(|_| SCHEMA_ERROR)?;
+    }
     if actual != schema_objects(&expected).map_err(|_| SCHEMA_ERROR)? {
         return Err(SCHEMA_ERROR.into());
     }
@@ -58,7 +68,7 @@ pub(super) fn validate(db: &Connection, owner: &str, existing: bool) -> Result<b
     if !valid {
         return Err(SCHEMA_ERROR.into());
     }
-    Ok(false)
+    Ok(version)
 }
 
 fn schema_objects(db: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {

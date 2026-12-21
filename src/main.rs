@@ -11,7 +11,7 @@ use proton_mcp::{
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Scoped Proton Mail MCP server")]
+#[command(version = proton_mcp::version(), about = "Scoped Proton Mail MCP server")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
