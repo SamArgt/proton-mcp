@@ -11,8 +11,9 @@ do not invent attachment, rich-text, reply-all or forwarding capabilities.
 For edits, call mail_read with draft=true. Use the returned complete content and
 revision with mail_update_draft; omitted patch fields are preserved. Ordinary
 mail_read text can be truncated and is not suitable for reconstructing a draft.
-If the draft is unread, contains unsupported MIME, display-name addresses or
-reply headers, explain the limitation. Never mark it read to get around that
+Bridge can add a sender display name and a reference to the draft itself.
+If the draft is unread or contains unsupported MIME, recipient display names
+or reply headers, explain the limitation. Never mark it read to get around that
 limitation. On draft_conflict, read again and reconcile the requested edit.
 Replacement saves a new draft and moves the previous draft to Trash only after
 verification. Inspect both references on a partial result; do not blindly retry.

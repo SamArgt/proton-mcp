@@ -66,10 +66,10 @@ fn draft_fetch(uid: u32, raw: &[u8], seen: bool) -> Step {
         ),
     )
 }
-fn append() -> Step {
+fn append(uid: u32) -> Step {
     Step {
         prefix: "APPEND \"Drafts\" (\\Draft \\Seen)".into(),
-        reply: "{tag} OK [APPENDUID 7 2] created\r\n".into(),
+        reply: format!("{{tag}} OK [APPENDUID 7 {uid}] created\r\n"),
         literal: true,
     }
 }
@@ -491,19 +491,64 @@ async fn draft_revision_conflicts_and_unread_replacement_reject_before_append() 
         );
     }
 }
+
+// Bridge rebuilds the message after APPEND instead of returning the client's literal.
+fn bridge_draft(id: &str, quoted_body: &str) -> Vec<u8> {
+    format!(
+        "References: <{id}@protonmail.internalid>\r\n\
+         X-Pm-Internal-Id: {id}\r\n\
+         From: \"Example Sender\" <me@example.org>\r\n\
+         To: <to@example.org>\r\n\
+         Bcc: <hidden@example.org>\r\n\
+         Subject: Synthetic draft\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\r\n{quoted_body}"
+    )
+    .into_bytes()
+}
+
 #[tokio::test]
-async fn replacement_is_verified_before_old_draft_moves_to_trash() {
-    let old = compose::encode(&content(), "me@example.org", "old", true);
-    let mut updated = content();
-    updated.body = "Changed body with a literal �".into();
-    let new = compose::encode(&updated, "me@example.org", "new", true);
+async fn bridge_draft_can_be_created_read_and_verified_before_retirement() {
+    let old = bridge_draft("old", "Synthetic body");
+    let creator = TestPeer::new(
+        vec![
+            caps(),
+            folders(),
+            append(1),
+            select("EXAMINE \"Drafts\""),
+            draft_fetch(1, &old, true),
+        ],
+        false,
+        permissions(),
+    )
+    .await;
+    let created = creator.adapter.create_draft(content()).await.unwrap();
+    assert_eq!(created.outcome, "applied");
+    creator.task.await.unwrap();
+
+    let reader = TestPeer::new(
+        vec![select("EXAMINE \"Drafts\""), draft_fetch(1, &old, true)],
+        false,
+        permissions(),
+    )
+    .await;
+    let view = reader
+        .adapter
+        .read_draft(created.message_ref)
+        .await
+        .unwrap();
+    assert_eq!(view.content, content());
+    assert_eq!(view.revision, created.revision.unwrap());
+    reader.task.await.unwrap();
+
+    let new = bridge_draft("new", "Changed body with a literal =EF=BF=BD");
     let peer = TestPeer::new(
         vec![
             caps(),
             folders(),
             select("EXAMINE \"Drafts\""),
             draft_fetch(1, &old, true),
-            append(),
+            append(2),
             select("EXAMINE \"Drafts\""),
             draft_fetch(2, &new, true),
             select("EXAMINE \"Drafts\""),
@@ -519,15 +564,13 @@ async fn replacement_is_verified_before_old_draft_moves_to_trash() {
         permissions(),
     )
     .await;
-    let reference = peer.reference("Drafts", 1);
-    let revision = crate::mail::receipts::digest(&[7; 32], "owner", &reference, &old);
     let result = peer
         .adapter
         .update_draft(UpdateDraftInput {
-            message_ref: reference,
-            expected_revision: revision,
+            message_ref: view.message_ref,
+            expected_revision: view.revision.clone(),
             patch: DraftPatch {
-                body: Some(updated.body),
+                body: Some("Changed body with a literal �".into()),
                 ..Default::default()
             },
         })
@@ -541,7 +584,11 @@ async fn replacement_is_verified_before_old_draft_moves_to_trash() {
             .unwrap(),
         ("Drafts".into(), 7, 2)
     );
-    assert!(result.revision.is_some());
+    assert_ne!(result.revision.unwrap(), view.revision);
+    assert_eq!(
+        result.previous_message_ref.unwrap(),
+        peer.reference("Trash", 42)
+    );
     peer.task.await.unwrap();
 }
 #[tokio::test]
@@ -672,7 +719,7 @@ async fn confirmed_replacement_survives_retirement_failure() {
             folders(),
             select("EXAMINE \"Drafts\""),
             draft_fetch(1, &old, true),
-            append(),
+            append(2),
             select("EXAMINE \"Drafts\""),
             draft_fetch(2, &new, true),
             select("EXAMINE \"Drafts\""),
@@ -813,7 +860,7 @@ async fn created_drafts_with_literal_replacement_characters_are_verified() {
         vec![
             caps(),
             folders(),
-            append(),
+            append(2),
             select("EXAMINE \"Drafts\""),
             draft_fetch(2, &raw, true),
         ],
