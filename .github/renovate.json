@@ -3,9 +3,12 @@
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "assignees": ["SamArgt"],
   "assignAutomerge": true,
+  "timezone": "Europe/Paris",
+  "schedule": ["* * * * 1"],
+  "updateNotScheduled": false,
   "automerge": false,
   "pinDigests": true,
-  "lockFileMaintenance": { "enabled": true },
+  "lockFileMaintenance": { "enabled": true, "schedule": ["* * * * 1"] },
   "packageRules": [
     {
       "description": "Track Debian release codenames while retaining the slim image variant",
@@ -36,6 +39,7 @@
       "description": "Automerge the combined minor and patch PR after checks pass on an up-to-date branch",
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "minor and patch dependencies",
+      "addLabels": ["autorelease"],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false,

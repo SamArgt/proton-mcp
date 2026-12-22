@@ -106,7 +106,9 @@ Follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deploymen
 
 ## Dependency updates
 
-Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) assigns new PRs to `SamArgt`. Renovate groups minor and patch updates into one PR, rebases it against `main` and automerges it after checks pass.
+Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) schedules routine branch creation and updates, including lockfile maintenance, for Mondays in Paris time. The hosted app can run several times during that day. A branch that needs a rebase after Monday may wait until the following week.
+
+Renovate assigns new PRs to `SamArgt`. It groups minor and patch updates into one PR, rebases it against `main` and automerges it after checks pass. Renovate adds the `autorelease` label to this PR so merging it into `main` triggers a [patch release](#stack-releases). The Monday schedule does not restrict when a merge can trigger publication.
 
 Renovate opens a separate PR for each major dependency upgrade and groups Docker digest updates into one PR. Both require review, as do new pins, other digest-only updates and weekly lockfile maintenance.
 
