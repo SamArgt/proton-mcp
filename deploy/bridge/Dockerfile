@@ -4,8 +4,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /package
 # Pin the package and signing material independently; fail before installation.
 # renovate: datasource=github-release-attachments depName=ProtonMail/proton-bridge
-ARG BRIDGE_VERSION=v3.27.2
-ARG BRIDGE_SHA256=cf08332dcc4a332c3592476855e2007e6daadbcdac11fab6af83470a3255a8dc
+ARG BRIDGE_VERSION=v3.27.3
+ARG BRIDGE_SHA256=ebdb6a5a7fbe0671e474f9be313c973efef13087fab8441ad89021fa90d8e789
 RUN curl --fail --location --proto '=https' --tlsv1.2 \
       "https://github.com/ProtonMail/proton-bridge/releases/download/${BRIDGE_VERSION}/protonmail-bridge_${BRIDGE_VERSION#v}-1_amd64.deb" -o bridge.deb \
     && curl --fail --location --proto '=https' https://proton.me/download/bridge/bridge_pubkey.gpg -o bridge_pubkey.gpg \
