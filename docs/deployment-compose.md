@@ -154,7 +154,7 @@ Repeat the export in new shells. On Windows, separate filenames with a semicolon
 
 After changing route, auth mode or tunnel settings, stop the whole stack with the old file selection and start it again with the new one. To return to direct access, set `route = "direct"` and remove `compose.tunnel.yaml` from the selection (use `unset COMPOSE_FILE` for the default stack).
 
-For **OAuth**, set `deployment.oauth_trusted_origins` to newline-separated authorization-server discovery origins. Set `oauth.metadata_url` to the metadata URL reachable by the tunnel client, and `oauth.resource` to the exact resource advertised after tunnel rewriting. Match that audience on the authorization server and keep browser login reachable. Validate discovery and an authenticated call through the hosted client. The initializer generates the pinned tunnel client's configuration from TOML. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md)
+For **OAuth**, set `deployment.oauth_trusted_origins` to newline-separated authorization-server discovery origins. Set `oauth.metadata_url` to the metadata URL reachable by the tunnel client, and `oauth.resource` to the exact resource advertised after tunnel rewriting. Match that audience on the authorization server and keep browser login reachable. Validate discovery and an authenticated call through the hosted client. The initializer generates the pinned tunnel client's configuration from TOML. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/configuration.md)
 
 ## Search index
 

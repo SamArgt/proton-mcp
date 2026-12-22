@@ -4,7 +4,7 @@ Start with the [documentation index](docs/README.md), [architecture](docs/archit
 
 ## Build and run
 
-- One Cargo package, Rust 1.97.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.
+- One Cargo package, Rust 1.100.1, Tokio, Axum and the official `rmcp` SDK. Commit `Cargo.lock` when dependencies change.
 - Build with `cargo build --locked` or `cargo build --release --locked`.
 - Use the [deployment guide](docs/deployment.md) to start the dashboard stack with `deploy/compose.yaml` and the selected Compose overrides. Kubernetes uses `kubectl apply -k deploy/kubernetes/local` after copying the example. Application settings belong in TOML and platform settings in Compose or Kustomize YAML. Internal limits, listeners and generated-file paths are owned by code. Keep secrets in private files. The helper publishes Bridge settings and MCP generates its persistent keys.
 - Local builds and tests must match the host/Docker engine architecture; emulate only Bridge on ARM. GitHub CI and release workflows must retain `linux/amd64` targets.

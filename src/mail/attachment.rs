@@ -4,8 +4,8 @@ use std::process::Stdio;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mail_parser::{
-    MessageParser, MimeHeaders,
-    decoders::{charsets::map::charset_decoder, html::html_to_text},
+    MessageParser,
+    decoders::{charsets::charset_decoder, html::html_to_text},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -23,6 +23,7 @@ pub(super) fn decode(
         .parse_headers(headers)
         .ok_or(MailError::InvalidAttachment)?;
     let encoding = message
+        .root_part()
         .content_transfer_encoding()
         .unwrap_or("7bit")
         .trim()

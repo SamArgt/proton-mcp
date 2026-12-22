@@ -57,6 +57,8 @@ Bridge can add a display name to the single matching `From` address and a
 `References` header pointing to the draft itself. MCP accepts that header only
 when its sole value is `<ID@protonmail.internalid>` and the ID matches the
 single `X-Pm-Internal-Id` header. The revision still covers the full message.
+MCP accepts the server-derived `$hasnoattachment` keyword and independently
+checks the MIME structure before editing.
 
 Attachments, rich text, recipient display names, replies, other references, unsupported
 flags, duplicate composition headers, non-UTF-8/ASCII body charsets and decoding
@@ -104,8 +106,8 @@ Gluon's destination replacement path can call Bridge deletion behavior there.
 Multiple label changes are sequential and can partially complete; duplicates or
 overlapping add/remove references are rejected before writes.
 
-These choices are based on pinned Bridge 3.27.2 and its Gluon commit
-`7e800978ab4a`. [Bridge connector](https://github.com/ProtonMail/proton-bridge/blob/v3.27.2/internal/services/imapservice/connector.go)
+These choices are based on pinned Bridge 3.27.3 and its Gluon commit
+`7e800978ab4a`. [Bridge connector](https://github.com/ProtonMail/proton-bridge/blob/v3.27.3/internal/services/imapservice/connector.go)
 · [Gluon actions](https://github.com/ProtonMail/gluon/blob/7e800978ab4a/internal/state/actions.go)
 · [Proton label behavior](https://proton.me/support/labels-in-bridge)
 

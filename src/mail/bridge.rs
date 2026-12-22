@@ -116,13 +116,14 @@ impl MailAdapter {
         {
             return Err("invalid bridge.credential_file".into());
         }
-        let tls =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|_| "invalid Bridge TLS configuration")?
-                .dangerous()
-                .with_custom_certificate_verifier(verifier)
-                .with_no_client_auth();
+        let tls = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "invalid Bridge TLS configuration")?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
         Ok(Self {
             config,
             credential: Arc::new(credential),
@@ -383,7 +384,7 @@ impl MailAdapter {
             filename: mime::filename(headers),
             mime_type: part.mime_type,
             size_bytes: bytes.len(),
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            sha256: hex::encode(Sha256::digest(&bytes)),
             bytes,
             charset,
         })
@@ -545,8 +546,11 @@ fn decode_folder(input: &str) -> Result<String, MailError> {
                 return Err(MailError::Unavailable);
             }
             let units: Vec<_> = bytes
-                .chunks_exact(2)
-                .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_be_bytes)
                 .collect();
             output.push_str(&String::from_utf16(&units).map_err(unavailable)?);
         }

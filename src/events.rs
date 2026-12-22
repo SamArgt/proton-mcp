@@ -195,7 +195,7 @@ impl Events {
             .to_string();
         // Typed serialization canonicalizes argument order and missing optional filters.
         let identity = json!([self.principal, url, EVENT, sub.arguments]).to_string();
-        let id = format!("sub_{:x}", Sha256::digest(identity));
+        let id = format!("sub_{}", hex::encode(Sha256::digest(identity)));
         let arguments = serde_json::to_string(&sub.arguments).map_err(|_| invalid())?;
         let search = sub.arguments.search();
         let folder = self.mail.event_folder(&search).map_err(|_| invalid())?;

@@ -140,7 +140,7 @@ pub fn install_logs() -> Result<tracing_appender::non_blocking::WorkerGuard, Str
 // Rebuild the HTTP request from explicitly configured values. The SDK's implicit
 // OTEL_* header environment handling cannot override credentials or destination.
 struct ConfiguredClient {
-    client: telemetry_http::blocking::Client,
+    client: reqwest::blocking::Client,
     endpoint: axum::http::Uri,
     token: Option<axum::http::HeaderValue>,
 }
@@ -211,7 +211,7 @@ impl SpanProcessor for Processor {
         if self.closed.load(Ordering::Acquire)
             || self
                 .pending
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                     (n < self.cap).then_some(n + 1)
                 })
                 .is_err()
@@ -340,20 +340,19 @@ impl Runtime {
 }
 
 fn provider(t: super::TraceConfig, component: &'static str) -> Result<SdkTracerProvider, String> {
-    // reqwest's no-provider feature requires an explicit process default.
     // Use the same crypto implementation as the Bridge TLS connections.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let timeout = Duration::from_millis(t.export_timeout_ms);
-    let mut client = telemetry_http::blocking::Client::builder()
+    let mut client = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .connect_timeout(timeout)
-        .redirect(telemetry_http::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
     if let Some(path) = t.ca_certificate_file {
         let pem =
             crate::config::read_bounded(&path, 65536, "observability.traces.ca_certificate_file")?;
-        let certificate = telemetry_http::Certificate::from_pem(&pem)
-            .map_err(|_| "invalid telemetry CA certificate")?;
+        let certificate =
+            reqwest::Certificate::from_pem(&pem).map_err(|_| "invalid telemetry CA certificate")?;
         client = client.add_root_certificate(certificate);
     }
     let token = if let Some(path) = t.bearer_token_file {

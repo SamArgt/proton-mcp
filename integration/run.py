@@ -17,10 +17,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+import httpx2
 from fixture import HERE, docker, eventually, mail_server, mailbox, process, response
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from pydantic import AnyUrl
 
 TOKEN = "synthetic-bearer-credential-for-tests-only"
 CONTENT = {
@@ -68,22 +68,22 @@ async def stack(root, ports, user="alice", token=TOKEN, **options):
             return json.loads(response(child, command))
 
         async with (
-            httpx.AsyncClient(
+            httpx2.AsyncClient(
                 headers={"Authorization": f"Bearer {token}"}, trust_env=False, timeout=40
             ) as http,
-            streamable_http_client(info["url"], http_client=http) as (read, write, _),
+            streamable_http_client(info["url"], http_client=http) as (read, write),
             ClientSession(read, write) as client,
         ):
             await client.initialize()
 
             async def call(name, error=None, **args):
                 result = await client.call_tool("mail_" + name, args)
-                assert bool(result.isError) == bool(error), (name, result.content)
+                assert bool(result.is_error) == bool(error), (name, result.content)
                 if error:
                     actual = json.loads(result.content[0].text)["code"]
                     assert actual == error, (name, actual, error)
-                assert json.loads(result.content[0].text) == result.structuredContent
-                return result.structuredContent
+                assert json.loads(result.content[0].text) == result.structured_content
+                return result.structured_content
 
             yield call, client, control, info, child
 
@@ -164,7 +164,7 @@ async def workflows(root, name, ports):
         async with stack(root, ports) as (call, client, control, info, child):
             tools = (await client.list_tools()).tools
             assert len(tools) == 13
-            assert all(t.outputSchema and t.outputSchema["type"] == "object" for t in tools)
+            assert all(t.output_schema and t.output_schema["type"] == "object" for t in tools)
             folders = {f["name"]: f for f in (await call("list_folders"))["folders"]}
             assert folders["Labels/Work"]["kind"] == "label" and "Folders/Café" in folders
             control("index")
@@ -182,7 +182,7 @@ async def workflows(root, name, ports):
             part = parts["attachments"][0]["part_ref"]
             assert "exact bytes" in (await call("read_attachment", part_ref=part))["text"]
             file = await call("get_attachment", part_ref=part)
-            resource = await client.read_resource(AnyUrl(file["uri"]))
+            resource = await client.read_resource(file["uri"])
             assert base64.b64decode(resource.contents[0].blob) == b"exact bytes\n"
             assert len(ids(m, "INBOX", "UNSEEN")) == 3
             control("index")
@@ -250,6 +250,8 @@ async def workflows(root, name, ports):
                 msg.replace_header("From", "bob@example.test")
                 smtp.send_message(msg)
             eventually(lambda: len(ids(m)) == 4)
+            # Stalwart makes new messages visible before its subject index catches up.
+            eventually(lambda: ids(m, "INBOX", "SUBJECT", "Incoming"))
             pending = control("queue")
             port = str(urlsplit(info["callback"]).port)
             child.kill()
@@ -398,7 +400,8 @@ async def recovery(root, ports):
         async with stack(root, ports, TEST_GENERATION="1") as (call, _, control, _, child):
             control("index")
             result = await call("search", query="orchid")
-            assert len(result["messages"]) == 4 and result["index"]["failed"] >= 1
+            assert len(result["messages"]) == 4
+            assert result["index"]["failed"] == 0, result["index"]
             assert (await call("send", **SEND))["replayed"]
             print("stop", file=child.stdin, flush=True)
             assert child.wait(timeout=5) == 0

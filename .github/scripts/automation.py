@@ -65,7 +65,7 @@ def classify(paths):
             suites.add("sdk")
         elif path == "integration/oauth.py":
             suites.add("oauth")
-        elif path.startswith("src/") or path == "integration/stalwart.toml":
+        elif path.startswith("src/"):
             suites.update(("mail", "oauth", "sdk"))
     # Both deployment suites share a single pair of image builds.
     bridge_only = not (kubernetes or compose) and any(p in (

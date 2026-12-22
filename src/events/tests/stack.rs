@@ -56,9 +56,6 @@ async fn mail_stack() {
     .unwrap();
     let index = Index::open(
         IndexConfig {
-            // Stalwart 0.15 omits 1.MIME for single-part messages. Exercise
-            // partial coverage across the three adjacent draft fixtures.
-            max_consecutive_failures: 8,
             rebuild_generation: env::var("TEST_GENERATION")
                 .unwrap_or_default()
                 .parse()
