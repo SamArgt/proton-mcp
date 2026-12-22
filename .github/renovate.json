@@ -15,13 +15,6 @@
       "versionCompatibility": "^(?<version>[^-]+)(?<compatibility>-slim)$"
     },
     {
-      "description": "Keep the CI compiler and Docker builder on the same Rust release",
-      "matchDatasources": ["docker", "rust-version"],
-      "matchPackageNames": ["rust"],
-      "groupName": "Rust toolchain",
-      "groupSlug": "rust-toolchain"
-    },
-    {
       "matchManagers": ["cargo"],
       "rangeStrategy": "update-lockfile"
     },
@@ -30,8 +23,19 @@
       "prBodyNotes": ["Before deploying, run the Bridge cold-restart acceptance test with a provisioned test account. Keep package, signing-key and policy verification enabled."]
     },
     {
-      "description": "Automerge minor and patch PRs after checks pass on an up-to-date branch",
+      "description": "Keep major upgrades separate even for dependencies grouped by presets",
+      "matchUpdateTypes": ["major"],
+      "groupName": null
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "Docker image digests"
+    },
+    {
+      "description": "Automerge the combined minor and patch PR after checks pass on an up-to-date branch",
       "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "minor and patch dependencies",
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false,

@@ -106,7 +106,9 @@ Follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deploymen
 
 ## Dependency updates
 
-Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) opens stable-release PRs, rebases them against `main` and automerges minor/patch updates after checks pass. Major updates, digest-only updates, new pins and lockfile maintenance require review. Weekly lockfile maintenance refreshes transitive dependencies.
+Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) assigns new PRs to `SamArgt`. Renovate groups minor and patch updates into one PR, rebases it against `main` and automerges it after checks pass.
+
+Renovate opens a separate PR for each major dependency upgrade and groups Docker digest updates into one PR. Both require review, as do new pins, other digest-only updates and weekly lockfile maintenance.
 
 | Dependency | Update source |
 |---|---|
