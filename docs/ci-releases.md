@@ -108,6 +108,8 @@ Follow the [Compose](deployment-compose.md#quickstart) or [Kubernetes](deploymen
 
 Enable the hosted Renovate GitHub App for the repository. The [configuration](../.github/renovate.json) schedules routine branch creation and updates, including lockfile maintenance, for Mondays in Paris time. The hosted app can run several times during that day. A branch that needs a rebase after Monday may wait until the following week.
 
+For the first run, open the GitHub **Dependency Dashboard** issue. Under **Rate-Limited**, select **Create all rate-limited PRs at once** to request the entire backlog in one run. This leaves the recurring schedule, rate limits and grouping rules unchanged.
+
 Renovate assigns new PRs to `SamArgt`. It groups minor and patch updates into one PR, rebases it against `main` and automerges it after checks pass. Renovate adds the `autorelease` label to this PR so merging it into `main` triggers a [patch release](#stack-releases). The Monday schedule does not restrict when a merge can trigger publication.
 
 Renovate opens a separate PR for each major dependency upgrade and groups Docker digest updates into one PR. Both require review, as do new pins, other digest-only updates and weekly lockfile maintenance.
@@ -117,6 +119,7 @@ Renovate opens a separate PR for each major dependency upgrade and groups Docker
 | Rust crates | Cargo manifest and lockfile. |
 | cargo-chef | Custom manager for the pinned install command in the root Dockerfile. |
 | MCP Inspector | npm development dependency and lockfile. |
+| Integration test dependencies | PyPI pins in `integration/requirements.txt`, npm manifest and lockfile in `integration/`, and container pins in `integration/prepare.py`. |
 | Rust compiler | Docker and CI pins, grouped with documentation versions. `Cargo.toml` defines the minimum compiler. |
 | Container base images | Pinned tags and digests in Dockerfiles. |
 | Tunnel image | `tunnel_image` in `deploy/release.json`; keep the Compose tunnel file and Kustomize component in sync with this pin. Each release records it in the image manifest. |
@@ -140,5 +143,13 @@ actionlint
 Tag creation and publication use separate [concurrency queues](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency). The [actionlint configuration](../.github/actionlint.yaml) filters only the unsupported queue key diagnostic for these workflows until the pinned linter supports it.
 
 For Renovate rule changes, run `renovate-config-validator --strict .github/renovate.json` and review custom-manager extraction in a dry run, especially Bridge checksums and tunnel pins.
+
+If the dashboard reports a PyPI `no-result` warning, reproduce the lookup from the repository root with Renovate installed. Inspect the dependency’s `currentVersion` and `warnings` in the debug output.
+
+```sh
+LOG_LEVEL=debug RENOVATE_ENABLED_MANAGERS=pip_requirements renovate --platform=local --dry-run=lookup
+```
+
+If the pin resolves locally, check the next dashboard refresh and the hosted job logs in the linked Mend portal before changing the requirement.
 
 [Documentation index](README.md) · [Deployment](deployment.md) · [Bridge image](bridge-image.md)
