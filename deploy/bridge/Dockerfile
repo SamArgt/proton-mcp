@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS verified
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS verified
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg debsig-verify libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /package
@@ -28,7 +28,7 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 \
 
 RUN printf '%s' "$BRIDGE_VERSION" > /stubs/bridge-version
 
-FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=verified /package/bridge.deb /tmp/bridge.deb
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && apt-get update \
