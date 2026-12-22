@@ -13,6 +13,7 @@ from functools import cache
 from ipaddress import ip_address
 from pathlib import Path
 
+import httpx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -128,21 +129,75 @@ def mailbox(root, port, user="alice"):
     return client
 
 
+def provision_mail(fixture, port):
+    with httpx.Client(
+        base_url=f"http://127.0.0.1:{port}", auth=("admin", "synthetic-only"), trust_env=False
+    ) as client:
+        def update(kind, **changes):
+            response = client.post("/jmap/", json={
+                "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
+                "methodCalls": [[f"x:{kind}/set", changes, "setup"]],
+            })
+            response.raise_for_status()
+            method, result, _ = response.json()["methodResponses"][0]
+            if method == "error" or result.get("notCreated") or result.get("notUpdated"):
+                raise RuntimeError(f"Stalwart failed to configure {kind}")
+            return result
+
+        def ready():
+            try:
+                return client.get("/.well-known/jmap").status_code < 500
+            except httpx.TransportError:
+                return False
+
+        eventually(ready)
+        domain = update("Domain", create={"test": {
+            "name": "example.test", "certificateManagement": {"@type": "Manual"},
+            "dnsManagement": {"@type": "Manual"},
+        }})["created"]["test"]["id"]
+        update("SystemSettings", update={"singleton": {
+            "defaultHostname": "mail.example.test", "defaultDomainId": domain,
+        }})
+        update("Certificate", create={"test": {
+            "certificate": {"@type": "Text", "value": (fixture / "cert.pem").read_text()},
+            "privateKey": {"@type": "Text", "secret": (fixture / "key.pem").read_text()},
+        }})
+        update("NetworkListener", create={
+            name: {"name": name, "protocol": protocol, "bind": {f"0.0.0.0:{port}": True}}
+            for name, protocol, port in [("imap", "imap", 1143), ("submission", "smtp", 587)]
+        })
+        update("Account", create={
+            user: {
+                "@type": "User", "name": user, "domainId": domain, "roles": {"@type": "User"},
+                "credentials": {"0": {"@type": "Password", "secret": "synthetic-only"}},
+            }
+            for user in ["alice", "bob"]
+        })
+
+
 @contextmanager
 def mail_server(root):
     fixture = root / "mail"
     fixture.mkdir()
     certificate(fixture)
-    (fixture / "config.toml").write_bytes((HERE / "stalwart.toml").read_bytes())
+    (fixture / "config.json").write_text('{"@type":"RocksDb","path":"/tmp/store"}')
     with container(
         fixture,
         MAIL,
-        [1143, 587],
-        "--config",
-        "/fixture/config.toml",
-        options=("--entrypoint", "/usr/local/bin/stalwart"),
+        [1143, 587, 8080],
+        "-c",
+        """
+        if [ ! -f /fixture/ready ]; then
+            export STALWART_RECOVERY_MODE=1 STALWART_RECOVERY_ADMIN=admin:synthetic-only
+        fi
+        exec /usr/local/bin/stalwart --config /fixture/config.json
+        """,
+        options=("--entrypoint", "/bin/sh"),
     ) as (name, ports):
-        imap, smtp = ports
+        imap, smtp, management = ports
+        provision_mail(fixture, management)
+        (fixture / "ready").touch()
+        docker("restart", name)
         with eventually(lambda: mailbox(fixture, imap)) as m:
             assert {b"MOVE", b"UIDPLUS"} <= set(m.capability()[1][0].split())
             for folder in (

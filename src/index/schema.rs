@@ -4,7 +4,7 @@ use rusqlite_migration::{Error, M, Migrations, SchemaVersion};
 
 const SQL: &str = include_str!("migrations/001_index.sql");
 // Independent of the schema. Bump when historical mail needs re-extraction.
-pub(super) const CONTENT_VERSION: i64 = 2;
+pub(super) const CONTENT_VERSION: i64 = 3;
 const SCHEMA_ERROR: &str = "search index schema or account binding is invalid; restore matching state or rebuild the index";
 
 fn migrations(owner: &str) -> Migrations<'static> {

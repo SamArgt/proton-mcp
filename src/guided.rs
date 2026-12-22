@@ -170,7 +170,7 @@ pub(crate) async fn activate(
     config.write.sender = mailbox.sender;
     config.index.bridge_version = mailbox.bridge_version;
     config.bridge = bridge;
-    Ok((format!("{:x}", hash.finalize()), generation, material))
+    Ok((hex::encode(hash.finalize()), generation, material))
 }
 
 /// End this MCP process when Bridge publishes a replacement. Compose starts it

@@ -25,6 +25,8 @@ This binding is separate from authentication credentials and contains neither th
 
 `index_content` contains one row. Startup rejects missing, malformed or future versions before a cache can be replaced automatically.
 
+Content version 3 uses mail-parser 1.x for MIME and address extraction. Opening an older cache triggers a one-time rebuild so historical and newly indexed messages use the same parser.
+
 | Column | SQL type and constraints | Meaning |
 |---|---|---|
 | `singleton` | `INTEGER PRIMARY KEY CHECK(singleton=1)` | Single metadata row. |

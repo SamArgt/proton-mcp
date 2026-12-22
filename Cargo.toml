@@ -2,7 +2,7 @@
 name = "proton-mcp"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.98"
 description = "Scoped Proton Mail access over the Model Context Protocol"
 license = "MIT"
 
@@ -10,40 +10,40 @@ license = "MIT"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 async-trait = "0.1"
 axum = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
-hmac = "0.12"
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+hex = "0.4"
+hmac = "0.13"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 libc = "0.2"
-mail-parser = "0.11.3"
+mail-parser = "1.0.0"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 opentelemetry-http = "0.33"
 prometheus-client = "0.26"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 rmcp = { version = "3.12", features = ["transport-streamable-http-server"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "hooks", "limits"] }
 rusqlite_migration = "2.9"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pemfile = "2"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "process"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = "0.7"
-toml = "0.9"
+toml = "1.0"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-opentelemetry = { version = "0.34", default-features = false }
-telemetry-http = { package = "reqwest", version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 url = "2"
 x509-parser = "0.18"
 

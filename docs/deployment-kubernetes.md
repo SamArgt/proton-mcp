@@ -169,7 +169,7 @@ The tunnel init container reads the same TOML, prepares the official image's con
 | `oauth` | OAuth | The caller's token is forwarded and validated by MCP. |
 | `none` | No authentication | MCP grants read-only access to callers admitted through the route. |
 
-The runtime key authenticates the tunnel process to OpenAI; MCP never consumes it. Tunnel access permissions and MCP authorization are separate. Static-token tunnel callers share the configured mailbox grants. Header injection is the official image's `mcp.extra_headers` feature, not a modified image. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md)
+The runtime key authenticates the tunnel process to OpenAI; MCP never consumes it. Tunnel access permissions and MCP authorization are separate. Static-token tunnel callers share the configured mailbox grants. Header injection is the official image's `mcp.extra_headers` feature, not a modified image. [Tunnel configuration](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/configuration.md)
 
 Direct access remains possible through the Pod, with the selected MCP authentication:
 

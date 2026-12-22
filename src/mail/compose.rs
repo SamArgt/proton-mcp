@@ -4,7 +4,7 @@ use super::{
     write::{DraftContent, WriteConfig},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 
 pub(super) fn encode(content: &DraftContent, sender: &str, id: &str, draft: bool) -> Vec<u8> {
     let mut output = format!(
@@ -58,17 +58,19 @@ pub(super) fn decode(
 ) -> Result<DraftContent, MailError> {
     let fail = MailError::UnsupportedOperation;
     let msg = MessageParser::default().parse(raw).ok_or(fail)?;
-    if msg.parts.len() != 1
-        || !msg.attachments.is_empty()
-        || msg.parts[0].is_encoding_problem
-        || !msg.parts[0].content_type().is_some_and(|t| {
-            t.attribute("charset").is_none_or(|charset| {
-                matches!(charset.to_ascii_lowercase().as_str(), "utf-8" | "us-ascii")
-            }) && t.c_type.eq_ignore_ascii_case("text")
-                && t.c_subtype
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("plain"))
-        })
+    let part = msg.root_part();
+    let headers = msg.headers();
+    let raw_header = |name: &str| {
+        std::str::from_utf8(headers.get(name).ok_or(fail)?.raw_value()).map_err(|_| fail)
+    };
+    if msg.parts().len() != 1
+        || msg.attachments().len() != 0
+        || part.has_problems()
+        || !part.is_content_type("text", "plain")
+        || part
+            .content_type()
+            .and_then(|t| t.attribute("charset"))
+            .is_some_and(|c| !matches!(c.to_ascii_lowercase().as_str(), "utf-8" | "us-ascii"))
     {
         return Err(fail);
     }
@@ -79,7 +81,7 @@ pub(super) fn decode(
         "Resent-From",
         "Disposition-Notification-To",
     ] {
-        if msg.header(header).is_some() {
+        if headers.get(header).is_some() {
             return Err(fail);
         }
     }
@@ -94,15 +96,15 @@ pub(super) fn decode(
         "References",
         "X-Pm-Internal-Id",
     ] {
-        if msg.header_values(name).nth(1).is_some() {
+        if headers.all(name).nth(1).is_some() {
             return Err(fail);
         }
     }
     // Bridge adds the draft's own ID even to standalone messages. Check the
     // entire raw field so an extra parent or malformed token cannot be lost.
-    if msg.header("References").is_some() {
-        let id = msg.header_raw("X-Pm-Internal-Id").ok_or(fail)?.trim_ascii();
-        let references = msg.header_raw("References").ok_or(fail)?.trim_ascii();
+    if headers.get("References").is_some() {
+        let id = raw_header("X-Pm-Internal-Id")?.trim_ascii();
+        let references = raw_header("References")?.trim_ascii();
         if id.is_empty()
             || !id
                 .bytes()
@@ -114,31 +116,28 @@ pub(super) fn decode(
     }
     // Bridge supplies the account display name. Only the mailbox determines
     // whether the configured sender can replace this draft.
-    let Some([from]) = msg.from().and_then(|a| a.as_list()) else {
-        return Err(fail);
-    };
-    if from.address() != Some(sender) {
+    let from = msg.from().ok_or(fail)?;
+    if from.has_groups()
+        || from.mailboxes().count() != 1
+        || from.first().and_then(|a| a.address()) != Some(sender)
+    {
         return Err(fail);
     }
-    let addresses = |value: Option<&mail_parser::Address<'_>>| -> Result<Vec<String>, MailError> {
-        value
-            .map(|a| {
-                a.iter()
-                    .map(|a| {
-                        if a.name.is_some() {
-                            return Err(fail);
-                        }
-                        a.address.as_ref().map(|v| v.to_string()).ok_or(fail)
-                    })
-                    .collect()
-            })
-            .unwrap_or(Ok(Vec::new()))
-    };
-    let part = &msg.parts[0];
-    let headers = raw.get(..part.offset_body as usize).ok_or(fail)?;
-    let transfer = raw
-        .get(part.offset_body as usize..part.offset_end as usize)
-        .ok_or(fail)?;
+    let addresses =
+        |value: Option<mail_parser::AddressList<'_>>| -> Result<Vec<String>, MailError> {
+            value
+                .into_iter()
+                .flat_map(|a| a.mailboxes())
+                .map(|a| {
+                    if a.name().is_some() {
+                        return Err(fail);
+                    }
+                    a.address().map(str::to_owned).ok_or(fail)
+                })
+                .collect()
+        };
+    let headers = part.raw_headers();
+    let transfer = part.raw_body();
     let (body, charset) =
         super::attachment::decode(headers, transfer, limits.message_bytes).map_err(|_| fail)?;
     if charset
@@ -158,7 +157,7 @@ pub(super) fn decode(
         body,
     };
     if content.subject.contains('\u{fffd}') {
-        validate_unicode_subject(msg.header_raw("Subject").ok_or(fail)?)?;
+        validate_unicode_subject(raw_header("Subject")?)?;
     }
     content.validate(limits, false).map_err(|_| fail)?;
     Ok(content)

@@ -371,7 +371,7 @@ impl Auth {
                 digest.update(json!(["oauth", c.issuer, c.subject, c.resource]).to_string());
             }
         }
-        Ok(format!("{:x}", digest.finalize()))
+        Ok(hex::encode(digest.finalize()))
     }
 
     async fn check(&self, headers: &HeaderMap) -> Result<Access, Rejection> {
@@ -802,7 +802,7 @@ pub(crate) async fn test_issuer(owner: String, config: OAuthConfig, pem: &[u8]) 
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .add_root_certificate(reqwest::Certificate::from_pem(pem).unwrap())
+        .tls_certs_only([reqwest::Certificate::from_pem(pem).unwrap()])
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
@@ -891,7 +891,7 @@ mod tests {
             rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
                 .unwrap();
         let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -1164,7 +1164,8 @@ mod tests {
         let confused = encode(
             &header,
             &claims(),
-            &EncodingKey::from_secret(include_bytes!("../tests/fixtures/auth/test-public.pem")),
+            &EncodingKey::from_secret(include_bytes!("../tests/fixtures/auth/test-public.pem"))
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(oauth.verify(&confused).await, Err(Rejection::Unauthorized));

@@ -44,6 +44,13 @@
       "automergeType": "pr",
       "platformAutomerge": false,
       "rebaseWhen": "behind-base-branch"
+    },
+    {
+      "description": "Isolate SQLite compatibility conflicts from other Cargo updates",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["rusqlite", "rusqlite_migration"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "SQLite dependencies"
     }
   ],
   "customManagers": [

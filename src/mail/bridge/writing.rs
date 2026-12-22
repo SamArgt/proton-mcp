@@ -342,10 +342,13 @@ impl MailAdapter {
         if raw.len() > max || entry.size != Some(raw.len() as u32) {
             return Err(MailError::UnsupportedOperation);
         }
-        if entry
-            .flags()
-            .any(|f| !matches!(f, Flag::Seen | Flag::Draft | Flag::Flagged | Flag::Recent))
-        {
+        // Stalwart derives this keyword from the body. The MIME decoder below
+        // still rejects attachments, irrespective of any server flags.
+        if entry.flags().any(|flag| match flag {
+            Flag::Seen | Flag::Draft | Flag::Flagged | Flag::Recent => false,
+            Flag::Custom(name) => !name.eq_ignore_ascii_case("$hasnoattachment"),
+            _ => true,
+        }) {
             return Err(MailError::UnsupportedOperation);
         }
         let starred = entry.flags().any(|f| matches!(f, Flag::Flagged));

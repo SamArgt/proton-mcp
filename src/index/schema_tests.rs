@@ -238,13 +238,14 @@ async fn failed_account_binding_rolls_back_schema_and_version_and_can_retry() {
 
 #[tokio::test]
 async fn upgrade_rebuilds_only_stale_content_and_resumes_after_restart() {
-    for stale in [true, false] {
+    for version in 1..=super::CONTENT_VERSION {
+        let stale = version < super::CONTENT_VERSION;
         let root = tempfile::tempdir().unwrap();
         let config = configuration(root.path());
         populated_database(&config).await;
         if stale {
             connection(&config)
-                .execute_batch("UPDATE index_content SET version=1")
+                .execute("UPDATE index_content SET version=?", [version])
                 .unwrap();
         } else {
             connection(&config)

@@ -11,6 +11,6 @@
     "inspector:cli": "mcp-inspector --cli"
   },
   "devDependencies": {
-    "@modelcontextprotocol/inspector": "2.17.0"
+    "@modelcontextprotocol/inspector": "2.20.0"
   }
 }

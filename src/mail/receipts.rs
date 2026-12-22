@@ -2,7 +2,7 @@
 //! Each INSERT/UPDATE commits with synchronous=FULL before returning to SMTP.
 use super::{MailError, write::SendOutcome};
 use crate::{observability as obs, storage::State};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::Sha256;
 

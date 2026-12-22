@@ -74,7 +74,7 @@ impl Fixture {
         )
         .unwrap();
         let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -1465,7 +1465,7 @@ async fn attachment_download_and_preview_preserve_bytes_and_unread_commands() {
         .unwrap();
     assert_eq!(file.bytes, original);
     assert_eq!(file.size_bytes, original.len());
-    assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&original)));
+    assert_eq!(file.sha256, hex::encode(Sha256::digest(&original)));
     let preview = fixture
         .adapter
         .read_attachment(PartInput { part_ref })

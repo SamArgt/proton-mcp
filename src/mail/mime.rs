@@ -1,5 +1,5 @@
 use async_imap::imap_proto::{BodyContentCommon, BodyStructure};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 
 use super::{Envelope, MailError, MailLimits};
 
@@ -113,7 +113,7 @@ pub(super) fn envelope(headers: &[u8]) -> Envelope {
             .to()
             .into_iter()
             .chain(message.cc())
-            .flat_map(|a| a.iter())
+            .flat_map(|a| a.mailboxes())
             .filter_map(|a| a.address().map(str::to_owned))
             .collect(),
         subject: message.subject().map(str::to_owned),

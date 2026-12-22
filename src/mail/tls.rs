@@ -44,7 +44,8 @@ impl BridgeCertificate {
         }
         Ok(Arc::new(Self {
             pins,
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         }))
     }
 }

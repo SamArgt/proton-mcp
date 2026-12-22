@@ -12,7 +12,7 @@ use axum::{
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
@@ -39,7 +39,7 @@ impl Receiver {
     async fn listen(port: u16) -> Self {
         let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
